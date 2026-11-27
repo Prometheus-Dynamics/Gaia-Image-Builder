@@ -26,34 +26,35 @@ use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
     BundleVerifyReport, CALIBRATION_BIN_BYTES, CALIBRATION_BUNDLE_FORMAT,
     CALIBRATION_BUNDLE_VERSION, CALIBRATION_VERIFY_FORMAT, CALIBRATION_VERIFY_VERSION,
-    CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION,
-    CalibrationBundleManifest, CalibrationVerifyReport, CargoSbom, CargoSbomDiff, ClipManifest,
-    ClipVerifyReport, FIRMWARE_SBOM_FORMAT, FIRMWARE_SBOM_VERIFY_FORMAT,
-    FIRMWARE_SBOM_VERIFY_VERSION, FIRMWARE_SBOM_VERSION, FLASH_MANIFEST_FILE,
-    FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION,
-    FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION,
-    FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FirmwareSbom,
-    FirmwareSbomVerifyReport, FlashManifest, FlashManifestVerifyReport, FleetHtmlArtifacts,
-    FleetMatrixReport, FleetPolicyReport, FleetSizeDiff, HARDWARE_PROOF_FORMAT,
-    HARDWARE_PROOF_VERIFY_FORMAT, HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION,
-    HardwareProofReport, HardwareProofVerifyReport, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT,
-    OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog,
-    OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
-    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
-    ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
-    SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
-    UsbMatch, WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION,
-    WEB_BUNDLE_VERSION, WebBundleManifest, WebBundleVerifyReport, build_firmware_release,
-    build_firmware_release_full, build_firmware_release_with_extras,
-    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_html,
-    build_fleet_matrix, build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle,
-    check_clip_bundle, check_flash_manifest, check_hardware_proof, check_ota_manifest,
-    check_release_verify, check_sbom, check_web_bundle, evaluate_fleet_policy,
-    firmware_calibration_bundle, firmware_clip_bundle, firmware_sbom, firmware_soak_summary,
-    firmware_web_bundle, report_cargo_sbom, report_hardware_proof, report_release_diff,
-    report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
-    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
-    verify_release_dir,
+    CHANGELOG_FORMAT, CHANGELOG_VERSION, CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION,
+    CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION, CalibrationBundleManifest, CalibrationVerifyReport,
+    CargoSbom, CargoSbomDiff, ChangelogReport, ClipManifest, ClipVerifyReport,
+    FIRMWARE_SBOM_FORMAT, FIRMWARE_SBOM_VERIFY_FORMAT, FIRMWARE_SBOM_VERIFY_VERSION,
+    FIRMWARE_SBOM_VERSION, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
+    FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
+    FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION,
+    FirmwareBundle, FirmwareSbom, FirmwareSbomVerifyReport, FlashManifest,
+    FlashManifestVerifyReport, FleetHtmlArtifacts, FleetMatrixReport, FleetPolicyReport,
+    FleetSizeDiff, HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT,
+    HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION, HardwareProofReport,
+    HardwareProofVerifyReport, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT,
+    OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogVerifyReport,
+    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
+    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseExtras,
+    ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
+    SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport, UsbMatch,
+    WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
+    WebBundleManifest, WebBundleVerifyReport, build_firmware_release, build_firmware_release_full,
+    build_firmware_release_with_extras, build_firmware_release_with_section_map,
+    build_flash_manifest_artifact, build_fleet_html, build_fleet_matrix,
+    build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle, check_clip_bundle,
+    check_flash_manifest, check_hardware_proof, check_ota_manifest, check_release_verify,
+    check_sbom, check_web_bundle, evaluate_fleet_policy, firmware_calibration_bundle,
+    firmware_changelog, firmware_clip_bundle, firmware_proof_ingest, firmware_sbom,
+    firmware_soak_summary, firmware_web_bundle, report_cargo_sbom, report_hardware_proof,
+    report_release_diff, report_release_html, report_sbom_diff, size_fleet_diff,
+    verify_clip_bundle_dir, verify_firmware_bundle, verify_flash_manifest_in_tree,
+    verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -8367,4 +8368,176 @@ target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
     assert!(!fleet_html.contains("MIN (us)"));
     assert!(!fleet_html.contains("min (us)"));
     assert!(!fleet_html.contains(&root.display().to_string()));
+
+    // Verify `gaia.firmware.proof-ingest` + `gaia.firmware.changelog` drop straight into
+    // `gaia.report.fleet-html` with ZERO glue scripts and reproduce across fresh stores!
+    let proof_dir = root.join("proof-bundle");
+    std::fs::create_dir_all(proof_dir.join("captures")).expect("mkdir cap");
+    std::fs::write(proof_dir.join("captures/rv.log"), b"seq=1 boot ok\n").expect("w log");
+    std::fs::write(
+        proof_dir.join("soak-gate.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "passed": true,
+            "boards": [{
+                "board": "rv_node",
+                "file": "captures/rv.log",
+                "line_count": 200,
+                "soak_duration_ms": 30000,
+                "max_heartbeat_gap_ms": 200,
+                "frame_count": 900,
+                "fps": 30.0,
+                "avg_us": 26500,
+                "p50_us": 26100,
+                "p90_us": 27200,
+                "p99_us": 28000,
+                "max_us": 29500,
+                "faults": {"panics": 0, "backtraces": 0, "underruns": 0, "drops": 0, "csi_errors": 0, "seq_gaps": 0},
+                "passed": true
+            }]
+        }))
+        .expect("json"),
+    )
+    .expect("w soak");
+    std::fs::write(
+        proof_dir.join("bench-table.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "passed": true,
+            "rows": [{
+                "board": "rv_node",
+                "width": 160,
+                "height": 120,
+                "fourcc": "R8",
+                "baseline": {"fps_x10": 240, "avg_us": 36000, "p50_us": 35500, "p90_us": 37000, "p99_us": 38200, "max_us": 39500},
+                "candidate": {"fps_x10": 300, "avg_us": 26500, "p50_us": 26100, "p90_us": 27200, "p99_us": 28000, "max_us": 29500},
+                "fps_ratio": "1.25x",
+                "passed": true
+            }]
+        }))
+        .expect("json"),
+    )
+    .expect("w bench");
+    let h_cap = gaia_store::file_digest(&proof_dir.join("captures/rv.log"))
+        .expect("h cap")
+        .hex();
+    let h_soak = gaia_store::file_digest(&proof_dir.join("soak-gate.json"))
+        .expect("h soak")
+        .hex();
+    let h_bench = gaia_store::file_digest(&proof_dir.join("bench-table.json"))
+        .expect("h bench")
+        .hex();
+    std::fs::write(
+        proof_dir.join("proof-summary.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "product": "multi-target-fleet-release",
+            "passed": true,
+            "files": [
+                {"path": "captures/rv.log", "sha256": h_cap},
+                {"path": "soak-gate.json", "sha256": h_soak},
+                {"path": "bench-table.json", "sha256": h_bench}
+            ]
+        }))
+        .expect("json"),
+    )
+    .expect("w proof sum");
+
+    let run_exec = |store_path: &Path| {
+        let store = Store::open(store_path).expect("open store");
+        let sp = store_path.display().to_string();
+        let proof_tree = Tree {
+            object: store.put_tree(&proof_dir).expect("put proof").into(),
+            entries: Vec::new(),
+        };
+        let (hw, soak, bench) =
+            firmware_proof_ingest(&sp, proof_tree, "", "", true, &Ctx::new()).expect("ingest");
+        let mat_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.fleet_matrix"])
+                .expect("put mat")
+                .into(),
+        };
+        let bd_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.bloat_diff"])
+                .expect("put bd")
+                .into(),
+        };
+        let sbom_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.firmware_sbom"])
+                .expect("put sbom")
+                .into(),
+        };
+        let pol_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.policy_report"])
+                .expect("put pol")
+                .into(),
+        };
+        let (cl_json, cl_md) = firmware_changelog(
+            &sp,
+            mat_art.clone(),
+            mat_art.clone(),
+            "v3.0.0",
+            Some(&bd_art),
+            Some(&sbom_art),
+            Some(&sbom_art),
+            Some(&bench),
+            Some(&pol_art),
+            &Ctx::new(),
+        )
+        .expect("changelog");
+        let exec_html = build_fleet_html(
+            &sp,
+            &mat_art,
+            &FleetHtmlArtifacts {
+                policy_report: Some(&pol_art),
+                hardware_proof: Some(&hw),
+                bench_compare: Some(&bench),
+                soak_summary: Some(&soak),
+                changelog: Some(&cl_json),
+                ..Default::default()
+            },
+            &Ctx::new(),
+        )
+        .expect("fleet html w/ proof-ingest + changelog");
+        (hw, soak, bench, cl_json, cl_md, exec_html)
+    };
+
+    let (hw1, sk1, bn1, cl1, clm1, eh1) = run_exec(&root.join("exec-a/store"));
+    let (hw2, sk2, bn2, cl2, clm2, eh2) = run_exec(&root.join("exec-b/store"));
+    assert_eq!(hw1.object, hw2.object);
+    assert_eq!(sk1.object, sk2.object);
+    assert_eq!(bn1.object, bn2.object);
+    assert_eq!(cl1.object, cl2.object);
+    assert_eq!(clm1.object, clm2.object);
+    assert_eq!(eh1.object, eh2.object);
+
+    let es = Store::open(root.join("exec-a/store")).expect("open exec a");
+    let cl_parsed: ChangelogReport = serde_json::from_slice(
+        &std::fs::read(cl1.object.path_in(&es).expect("cl")).expect("read cl"),
+    )
+    .expect("parse cl");
+    assert_eq!(cl_parsed.format, CHANGELOG_FORMAT);
+    assert_eq!(cl_parsed.version, CHANGELOG_VERSION);
+    assert_eq!(cl_parsed.release_tag.as_deref(), Some("v3.0.0"));
+    assert!(cl_parsed.gates.overall_passed);
+    assert_eq!(cl_parsed.benchmarks.len(), 1);
+    assert_eq!(cl_parsed.benchmarks[0].fps_ratio.as_deref(), Some("1.25x"));
+
+    let eh_txt = std::fs::read_to_string(eh1.object.path_in(&es).expect("eh")).expect("read eh");
+    assert!(eh_txt.contains("HW-PROOF: PASS"));
+    assert!(eh_txt.contains("SOAK: PASS (30000 ms, 0 faults)"));
+    assert!(eh_txt.contains("CHANGELOG: v3.0.0"));
+    assert!(eh_txt.contains("Release Changelog"));
+    assert!(eh_txt.contains("1.25x"));
+    assert!(!eh_txt.contains("<script"));
+    assert!(!eh_txt.contains("http://"));
+    assert!(!eh_txt.contains("https://"));
+    assert!(!eh_txt.contains("MIN (us)"));
+    assert!(!eh_txt.contains("min (us)"));
+    assert!(!eh_txt.contains(&root.display().to_string()));
 }

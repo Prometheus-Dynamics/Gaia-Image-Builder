@@ -16,6 +16,7 @@
 //! zero-host-path, zero-timestamp HTML that is fan-in order independent and
 //! reproduces byte-for-byte across fresh stores.
 
+use crate::changelog::{CHANGELOG_FORMAT, CHANGELOG_VERSION, ChangelogReport};
 use crate::fleet_matrix::{FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FleetMatrixReport};
 use crate::fleet_policy::{FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FleetPolicyReport};
 use crate::release_html::{escape_html, sanitize_inline_svg};
@@ -35,7 +36,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.fleet-html";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const HTML_FILE: &str = "fleet-dossier.html";
 
 const DARK_CSS: &str = r#":root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--pass:#2ea043;--fail:#f85149;--warn:#d29922;--accent:#58a6ff;--text-seg:#58a6ff;--rodata-seg:#a371f7;--data-seg:#f0883e;--bss-seg:#3fb950}
@@ -151,6 +152,7 @@ pub struct FleetHtmlInputs<'a> {
     pub image_inspect_svgs: &'a [String],
     pub memory_budgets: &'a [DigestedJsonSummary],
     pub memory_budget_svgs: &'a [String],
+    pub changelog: Option<&'a ChangelogReport>,
     pub sha256sums: Option<&'a BTreeMap<String, String>>,
     pub provenance: &'a [FleetProvenanceEntry],
 }
@@ -163,6 +165,7 @@ pub struct FleetHtmlArtifacts<'a> {
     pub bench_compare: Option<&'a Artifact>,
     pub bench_compare_svg: Option<&'a Artifact>,
     pub soak_summary: Option<&'a Artifact>,
+    pub changelog: Option<&'a Artifact>,
     pub release_verifies: &'a [Artifact],
     pub symbol_audits: &'a [Artifact],
     pub bloat_diffs: &'a [Artifact],
@@ -173,8 +176,8 @@ pub struct FleetHtmlArtifacts<'a> {
     pub memory_budget_svgs: &'a [Artifact],
     /// Unified fan-in of mixed per-target JSON (`gaia.release-verify`,
     /// `gaia.symbol-audit`, `gaia.bloat-diff`, `gaia.image-inspect`,
-    /// `gaia.memory-budget`) and inline SVG artifacts (dispatched
-    /// automatically and sorted canonically).
+    /// `gaia.memory-budget`, `gaia.changelog`) and inline SVG artifacts
+    /// (dispatched automatically and sorted canonically).
     pub target_reports: &'a [Artifact],
     pub sha256sums: Option<&'a Artifact>,
 }
@@ -484,6 +487,16 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">MEM-BUDGET: {txt} ({ok_cnt}/{})</span>",
             inputs.memory_budgets.len()
+        );
+    }
+    if let Some(cl) = inputs.changelog {
+        let tag = cl.release_tag.as_deref().unwrap_or("delta");
+        let _ = write!(
+            out,
+            "<span class=\"pill info\">CHANGELOG: {} (flash {:+} B, RAM {:+} B)</span>",
+            escape_html(tag),
+            cl.total_flash_delta,
+            cl.total_ram_delta
         );
     }
     out.push_str("</div></header>\n");
@@ -1160,6 +1173,122 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 8c) Release Changelog (`gaia.changelog` v1)
+    if let Some(cl) = inputs.changelog {
+        let (cls, txt) = if cl.gates.overall_passed {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let tag = cl
+            .release_tag
+            .as_deref()
+            .map(|t| format!(" <code>{}</code>", escape_html(t)))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Release Changelog (<code>gaia.changelog</code> v1){tag} <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Targets: {} -&gt; {} | Total Flash Delta: <code>{:+} B</code> | Total RAM Delta: <code>{:+} B</code> | Packed Image Delta: <code>{:+} B</code></p>",
+            cl.baseline_target_count,
+            cl.candidate_target_count,
+            cl.total_flash_delta,
+            cl.total_ram_delta,
+            cl.total_image_delta
+        );
+        if !cl.targets.is_empty() {
+            out.push_str("<table><thead><tr><th>Target</th><th>Status</th><th>Chip</th><th class=\"num\">Flash (B)</th><th class=\"num\">Flash Delta</th><th class=\"num\">RAM (B)</th><th class=\"num\">RAM Delta</th><th class=\"num\">Image Delta</th></tr></thead><tbody>\n");
+            for t in &cl.targets {
+                let tcls = match t.kind {
+                    crate::changelog::ChangelogTargetChangeKind::Added => "info",
+                    crate::changelog::ChangelogTargetChangeKind::Removed => "warn",
+                    crate::changelog::ChangelogTargetChangeKind::Changed => "info",
+                    crate::changelog::ChangelogTargetChangeKind::Unchanged => "pass",
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><span class=\"pill {tcls}\">{}</span></td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{:+}</td><td class=\"num\">{}</td><td class=\"num\">{:+}</td><td class=\"num\">{:+}</td></tr>",
+                    escape_html(&t.name),
+                    t.kind.badge(),
+                    escape_html(t.chip.as_deref().unwrap_or("-")),
+                    t.candidate_flash_bytes,
+                    t.flash_delta,
+                    t.candidate_ram_bytes,
+                    t.ram_delta,
+                    t.image_delta
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        if let Some(sb) = &cl.sbom {
+            let _ = writeln!(
+                out,
+                "<h3>Dependency Changes (CycloneDX SBOM: {} -&gt; {} components)</h3>",
+                sb.baseline_component_count, sb.candidate_component_count
+            );
+            if !sb.changes.is_empty() {
+                out.push_str("<table><thead><tr><th>Change</th><th>Crate</th><th>Origin</th><th>Baseline</th><th>Candidate</th></tr></thead><tbody>\n");
+                for c in &sb.changes {
+                    let ccls = match c.change.as_str() {
+                        "added" => "info",
+                        "upgraded" => "pass",
+                        "downgraded" | "removed" => "warn",
+                        _ => "info",
+                    };
+                    let _ = writeln!(
+                        out,
+                        "<tr><td><span class=\"pill {ccls}\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                        escape_html(&c.change.to_ascii_uppercase()),
+                        escape_html(&c.name),
+                        escape_html(&c.origin),
+                        escape_html(c.baseline_version.as_deref().unwrap_or("-")),
+                        escape_html(c.candidate_version.as_deref().unwrap_or("-"))
+                    );
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        if !cl.benchmarks.is_empty() {
+            out.push_str("<h3>Benchmark Deltas (AVG / P50 / P90 / P99 / MAX)</h3>\n");
+            out.push_str("<table><thead><tr><th>Board</th><th>Resolution</th><th>FPS (Base -&gt; Cand)</th><th>Speedup</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th>Status</th></tr></thead><tbody>\n");
+            for b in &cl.benchmarks {
+                let res = match &b.fourcc {
+                    Some(f) => format!("{}x{} {f}", b.width, b.height),
+                    None => format!("{}x{}", b.width, b.height),
+                };
+                let fps_txt = match b.baseline_fps_x10 {
+                    Some(bf) => format!(
+                        "{} -&gt; {}",
+                        fmt_fps_x10(u64::from(bf)),
+                        fmt_fps_x10(u64::from(b.candidate_fps_x10))
+                    ),
+                    None => fmt_fps_x10(u64::from(b.candidate_fps_x10)),
+                };
+                let (bcls, btxt) = if b.passed {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{fps_txt}</td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><span class=\"pill {bcls}\">{btxt}</span></td></tr>",
+                    escape_html(&b.board),
+                    escape_html(&res),
+                    escape_html(b.fps_ratio.as_deref().unwrap_or("-")),
+                    b.avg_us,
+                    b.p50_us,
+                    b.p90_us,
+                    b.p99_us,
+                    b.max_us
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 9) Fleet Policy Scorecard (`gaia.fleet-policy` v1)
     if let Some(pol) = inputs.policy {
         out.push_str("<section class=\"card\">\n<h2>Fleet Policy Scorecard (<code>gaia.fleet-policy</code> v1)</h2>\n");
@@ -1273,6 +1402,7 @@ pub fn build_fleet_html(
     let bc_obj = opt_obj("bench_compare", extras.bench_compare)?;
     let bc_svg_obj = opt_obj("bench_compare_svg", extras.bench_compare_svg)?;
     let soak_obj = opt_obj("soak_summary", extras.soak_summary)?;
+    let cl_obj = opt_obj("changelog", extras.changelog)?;
     let sums_obj = opt_obj("sha256sums", extras.sha256sums)?;
 
     let rv_objs = collect_sorted_refs("release_verifies", extras.release_verifies, &fail)?;
@@ -1301,6 +1431,9 @@ pub fn build_fleet_html(
     }
     if let Some(o) = soak_obj {
         key = key.input("soak_summary", o.digest);
+    }
+    if let Some(o) = cl_obj {
+        key = key.input("changelog", o.digest);
     }
     if let Some(o) = sums_obj {
         key = key.input("sha256sums", o.digest);
@@ -1446,6 +1579,28 @@ pub fn build_fleet_html(
                     {
                         return Err(fail(format!(
                             "soak_summary has format `{}` version {}, expected `{SOAK_SUMMARY_FORMAT}` version {SOAK_SUMMARY_VERSION}",
+                            parsed.format, parsed.version
+                        )));
+                    }
+                    Some(parsed)
+                }
+                None => None,
+            };
+
+            let mut changelog: Option<ChangelogReport> = match cl_obj {
+                Some(o) => {
+                    provenance.push(FleetProvenanceEntry {
+                        entry: "release-notes.json".into(),
+                        role: "input:changelog".into(),
+                        sha256: o.digest.hex(),
+                    });
+                    let raw = std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading changelog: {e}")))?;
+                    let parsed: ChangelogReport = serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing changelog: {e}")))?;
+                    if parsed.format != CHANGELOG_FORMAT || parsed.version != CHANGELOG_VERSION {
+                        return Err(fail(format!(
+                            "changelog has format `{}` version {}, expected `{CHANGELOG_FORMAT}` version {CHANGELOG_VERSION}",
                             parsed.format, parsed.version
                         )));
                     }
@@ -1717,9 +1872,20 @@ pub fn build_fleet_html(
                             value: val,
                         });
                     }
+                    (CHANGELOG_FORMAT, Some(v)) if v == u64::from(CHANGELOG_VERSION) => {
+                        let parsed: ChangelogReport = serde_json::from_value(val).map_err(|e| {
+                            fail(format!("parsing target_reports[{idx}] changelog: {e}"))
+                        })?;
+                        provenance.push(FleetProvenanceEntry {
+                            entry: format!("target-report[{idx}].release-notes.json"),
+                            role: "input:changelog".into(),
+                            sha256: hex,
+                        });
+                        changelog = Some(parsed);
+                    }
                     _ => {
                         return Err(fail(format!(
-                            "target_reports[{idx}] has unsupported format `{fmt}` version {ver:?} (expected gaia.release-verify, gaia.symbol-audit, gaia.bloat-diff, gaia.image-inspect, gaia.memory-budget v1, or sanitized SVG)"
+                            "target_reports[{idx}] has unsupported format `{fmt}` version {ver:?} (expected gaia.release-verify, gaia.symbol-audit, gaia.bloat-diff, gaia.image-inspect, gaia.memory-budget, gaia.changelog v1, or sanitized SVG)"
                         )));
                     }
                 }
@@ -1740,6 +1906,7 @@ pub fn build_fleet_html(
                 image_inspect_svgs: &image_inspect_svgs,
                 memory_budgets: &memory_budgets,
                 memory_budget_svgs: &memory_budget_svgs,
+                changelog: changelog.as_ref(),
                 sha256sums: sha256sums.as_ref(),
                 provenance: &provenance,
             });
@@ -2221,6 +2388,7 @@ mod tests {
                     bench_compare: Some(&bc_art),
                     bench_compare_svg: Some(&bsvg_art),
                     soak_summary: Some(&sk_art),
+                    changelog: None,
                     release_verifies: &[rv_art],
                     symbol_audits: &sas,
                     bloat_diffs: &[bd_art],

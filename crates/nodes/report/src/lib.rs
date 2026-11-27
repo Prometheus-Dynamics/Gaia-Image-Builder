@@ -20,6 +20,7 @@
 mod bundle;
 mod bundle_check;
 mod calibration_bundle;
+mod changelog;
 mod clip_bundle;
 mod collect;
 mod delta;
@@ -61,6 +62,12 @@ pub use calibration_bundle::{
     check_calibration_bundle, decode_calibration_bin, encode_calibration_bin,
     firmware_calibration_bundle, parse_calibration_spec, quantize_calibration,
     render_calibration_const_rs, verify_calibration_bundle_dir,
+};
+pub use changelog::{
+    CHANGELOG_FORMAT, CHANGELOG_VERSION, ChangelogBenchDelta, ChangelogBloatCrate,
+    ChangelogBloatSummary, ChangelogCrateDiff, ChangelogGateSummary, ChangelogInputs,
+    ChangelogReport, ChangelogSbomSummary, ChangelogTargetChangeKind, ChangelogTargetDelta,
+    assemble_changelog, firmware_changelog, render_changelog_markdown,
 };
 pub use clip_bundle::{
     CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION,
@@ -200,7 +207,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 30] = [
+pub const NODES: [&NodeRecord; 31] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -210,6 +217,7 @@ pub const NODES: [&NodeRecord; 30] = [
     &ota_manifest::FIRMWARE_OTA_MANIFEST_NODE,
     &ota_manifest::CHECK_OTA_MANIFEST_NODE,
     &proof_ingest::FIRMWARE_PROOF_INGEST_NODE,
+    &changelog::FIRMWARE_CHANGELOG_NODE,
     &calibration_bundle::FIRMWARE_CALIBRATION_BUNDLE_NODE,
     &calibration_bundle::CHECK_CALIBRATION_BUNDLE_NODE,
     &clip_bundle::FIRMWARE_CLIP_BUNDLE_NODE,
