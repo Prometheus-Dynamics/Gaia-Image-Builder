@@ -24,6 +24,131 @@ pub const FORMAT: &str = "gaia.elf-size";
 /// Schema version for [`ElfReport`].
 pub const VERSION: u32 = 1;
 
+/// Standard ELF `e_machine` constants for target-architecture validation.
+pub const EM_386: u16 = 3;
+pub const EM_ARM: u16 = 40;
+pub const EM_X86_64: u16 = 62;
+pub const EM_XTENSA: u16 = 94;
+pub const EM_AARCH64: u16 = 183;
+pub const EM_RISCV: u16 = 243;
+
+/// Expected ELF header fields derived from a target triple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedElfTarget {
+    pub machine: u16,
+    pub class: &'static str,
+    pub endian: &'static str,
+}
+
+/// Human-readable name for common ELF `e_machine` values.
+pub fn machine_name(machine: u16) -> &'static str {
+    match machine {
+        EM_386 => "x86",
+        EM_ARM => "ARM",
+        EM_X86_64 => "x86-64",
+        EM_XTENSA => "Xtensa",
+        EM_AARCH64 => "AArch64",
+        EM_RISCV => "RISC-V",
+        _ => "unknown",
+    }
+}
+
+/// Maps a Rust/LLVM target triple (e.g. `riscv32imac-unknown-none-elf`,
+/// `xtensa-unknown-none-elf`, `thumbv7em-none-eabihf`, `aarch64-unknown-linux-musl`,
+/// `x86_64-unknown-linux-gnu`) to its expected ELF `e_machine`, `EI_CLASS`, and `EI_DATA`.
+pub fn expected_elf_target(target_triple: &str) -> Result<ExpectedElfTarget, String> {
+    let triple = target_triple.trim();
+    let arch = triple.split('-').next().unwrap_or("").to_ascii_lowercase();
+    let expected = if arch.starts_with("riscv32") {
+        ExpectedElfTarget {
+            machine: EM_RISCV,
+            class: "elf32",
+            endian: "le",
+        }
+    } else if arch.starts_with("riscv64") {
+        ExpectedElfTarget {
+            machine: EM_RISCV,
+            class: "elf64",
+            endian: "le",
+        }
+    } else if arch.starts_with("xtensa") {
+        ExpectedElfTarget {
+            machine: EM_XTENSA,
+            class: "elf32",
+            endian: "le",
+        }
+    } else if arch.starts_with("aarch64_be") {
+        ExpectedElfTarget {
+            machine: EM_AARCH64,
+            class: "elf64",
+            endian: "be",
+        }
+    } else if arch.starts_with("aarch64") {
+        ExpectedElfTarget {
+            machine: EM_AARCH64,
+            class: "elf64",
+            endian: "le",
+        }
+    } else if arch.starts_with("armeb") || arch.starts_with("thumbeb") {
+        ExpectedElfTarget {
+            machine: EM_ARM,
+            class: "elf32",
+            endian: "be",
+        }
+    } else if arch.starts_with("arm") || arch.starts_with("thumb") {
+        ExpectedElfTarget {
+            machine: EM_ARM,
+            class: "elf32",
+            endian: "le",
+        }
+    } else if arch == "x86_64" || arch == "amd64" {
+        ExpectedElfTarget {
+            machine: EM_X86_64,
+            class: "elf64",
+            endian: "le",
+        }
+    } else if matches!(arch.as_str(), "i386" | "i586" | "i686") {
+        ExpectedElfTarget {
+            machine: EM_386,
+            class: "elf32",
+            endian: "le",
+        }
+    } else {
+        return Err(format!(
+            "unsupported target_triple `{triple}` for ELF target validation"
+        ));
+    };
+    Ok(expected)
+}
+
+/// Validates that `report`'s ELF header (`e_machine`, `EI_CLASS`, `EI_DATA`)
+/// matches `target_triple`. Empty `target_triple` disables the check.
+pub fn check_target(report: &ElfReport, target_triple: &str) -> Result<(), String> {
+    let triple = target_triple.trim();
+    if triple.is_empty() {
+        return Ok(());
+    }
+    let expected = expected_elf_target(triple)?;
+    if report.machine == expected.machine
+        && report.class == expected.class
+        && report.endian == expected.endian
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "ELF `{}` target mismatch for `{triple}`: expected e_machine={} ({}), class={}, endian={}; got e_machine={} ({}), class={}, endian={}",
+        report.elf,
+        expected.machine,
+        machine_name(expected.machine),
+        expected.class,
+        expected.endian,
+        report.machine,
+        machine_name(report.machine),
+        report.class,
+        report.endian,
+    ))
+}
+
 const SHT_SYMTAB: u32 = 2;
 const SHT_NOBITS: u32 = 8;
 const PT_LOAD: u32 = 1;

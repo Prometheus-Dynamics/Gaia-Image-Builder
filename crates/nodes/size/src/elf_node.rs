@@ -6,7 +6,7 @@
 //! `max_ram_bytes` budgets, and emits both `elf-size.json` (`report`) and
 //! `elf-size.txt` (`summary`).
 
-use crate::elf::{analyze, check_budget, render_text};
+use crate::elf::{analyze, check_budget, check_target, render_text};
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_store::file_digest;
@@ -78,17 +78,27 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
     }
 }
 
-/// Checks an ELF file's flash and static-RAM budgets and emits JSON + text
-/// size reports.
+/// Checks an ELF file's target architecture (when `target_triple` is
+/// non-empty) and flash/static-RAM budgets, and emits JSON + text size reports.
 #[node(
     id = "gaia.size.elf",
-    inputs(store, tree, elf, max_flash_bytes, max_ram_bytes, top_symbols),
+    inputs(
+        store,
+        tree,
+        elf,
+        target_triple,
+        max_flash_bytes,
+        max_ram_bytes,
+        top_symbols
+    ),
     outputs(report, summary)
 )]
+#[allow(clippy::too_many_arguments)]
 pub fn size_elf(
     store: &str,
     tree: Tree,
     elf: &str,
+    target_triple: &str,
     max_flash_bytes: u64,
     max_ram_bytes: u64,
     top_symbols: u64,
@@ -103,16 +113,19 @@ pub fn size_elf(
     let (elf_rel, elf_path) = resolve_elf(&tree_dir, elf).map_err(fail)?;
     let digest = file_digest(&elf_path).map_err(|e| fail(format!("elf `{elf_rel}`: {e}")))?;
     let top_n = usize::try_from(top_symbols).unwrap_or(usize::MAX);
+    let triple = target_triple.trim();
 
-    let key = KeyBuilder::new(NAME, RECIPE_VERSION)
+    let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .config("elf", &elf_rel)
         .config("max_flash_bytes", max_flash_bytes.to_string())
         .config("max_ram_bytes", max_ram_bytes.to_string())
         .config("top_symbols", top_symbols.to_string())
-        .input("elf", digest)
-        .finish();
+        .input("elf", digest);
+    if !triple.is_empty() {
+        key = key.config("target_triple", triple);
+    }
 
-    let made = Step::new(&store, cx, NAME, key).look_up_or_make(
+    let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
         &[
             ("report", Path::new(REPORT_FILE)),
             ("summary", Path::new(SUMMARY_FILE)),
@@ -121,6 +134,7 @@ pub fn size_elf(
             let bytes =
                 std::fs::read(&elf_path).map_err(|e| fail(format!("reading `{elf_rel}`: {e}")))?;
             let report = analyze(&elf_rel, &digest.hex(), &bytes, top_n).map_err(fail)?;
+            check_target(&report, triple).map_err(fail)?;
             check_budget(&report, max_flash_bytes, max_ram_bytes).map_err(fail)?;
             let json = serde_json::to_vec_pretty(&report)
                 .map_err(|e| fail(format!("serializing report: {e}")))?;

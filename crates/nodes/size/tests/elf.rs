@@ -3,7 +3,10 @@
 //! budget enforcement, store caching, and byte-reproducibility across fresh
 //! stores.
 
-use gaia_size::{ElfReport, SectionCategory, size_elf};
+use gaia_size::{
+    EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA, ElfReport, ExpectedElfTarget,
+    SectionCategory, check_target, expected_elf_target, size_elf,
+};
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
 use gaia_types::{ArtifactKind, Tree};
@@ -395,11 +398,12 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     let tree_a = put_tree(&store_a, &[("bin/app", &bytes)]);
     let tree_b = put_tree(&store_b, &[("bin/app", &bytes)]);
 
-    let run = |store_dir: &Path, tree: Tree, max_flash: u64, max_ram: u64| {
+    let run = |store_dir: &Path, tree: Tree, triple: &str, max_flash: u64, max_ram: u64| {
         size_elf(
             &store_dir.display().to_string(),
             tree,
             "",
+            triple,
             max_flash,
             max_ram,
             10,
@@ -407,15 +411,16 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
         )
     };
 
-    let (rep_a1, sum_a1) = run(&store_a_path, tree_a.clone(), 8192, 16384).expect("within budget");
+    let (rep_a1, sum_a1) =
+        run(&store_a_path, tree_a.clone(), "", 8192, 16384).expect("within budget");
     assert_eq!(rep_a1.kind, ArtifactKind::Other("report".into()));
     assert_eq!(sum_a1.kind, ArtifactKind::Other("text".into()));
 
-    let (rep_a2, sum_a2) = run(&store_a_path, tree_a.clone(), 8192, 16384).expect("cache hit");
+    let (rep_a2, sum_a2) = run(&store_a_path, tree_a.clone(), "", 8192, 16384).expect("cache hit");
     assert_eq!(rep_a1.object, rep_a2.object);
     assert_eq!(sum_a1.object, sum_a2.object);
 
-    let (rep_b, sum_b) = run(&store_b_path, tree_b, 8192, 16384).expect("fresh store");
+    let (rep_b, sum_b) = run(&store_b_path, tree_b, "", 8192, 16384).expect("fresh store");
     assert_eq!(rep_a1.object, rep_b.object);
     assert_eq!(sum_a1.object, sum_b.object);
 
@@ -430,8 +435,35 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     let made: Vec<bool> = records.iter().map(|r| r.made).collect();
     assert_eq!(made, [true, false]);
 
+    // Matching target_triple passes.
+    run(
+        &store_a_path,
+        tree_a.clone(),
+        "riscv32imac-unknown-none-elf",
+        8192,
+        16384,
+    )
+    .expect("matching riscv32 target");
+
+    // Mismatched target_triple fails deterministically naming expected vs actual.
+    let mismatch = run(
+        &store_a_path,
+        tree_a.clone(),
+        "xtensa-unknown-none-elf",
+        8192,
+        16384,
+    )
+    .expect_err("xtensa mismatch");
+    let mismatch_msg = mismatch.to_string();
+    assert!(
+        mismatch_msg.contains("target mismatch")
+            && mismatch_msg.contains("e_machine=94 (Xtensa)")
+            && mismatch_msg.contains("e_machine=243 (RISC-V)"),
+        "{mismatch_msg}"
+    );
+
     // Over flash budget fails naming the budget and top symbols.
-    let err = run(&store_a_path, tree_a.clone(), 4096, 0).expect_err("over flash");
+    let err = run(&store_a_path, tree_a.clone(), "", 4096, 0).expect_err("over flash");
     let msg = err.to_string();
     assert!(
         msg.contains("max_flash_bytes") && msg.contains("FRAMEBUFFER"),
@@ -439,7 +471,72 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     );
 
     // Over RAM budget fails naming the budget.
-    let err = run(&store_a_path, tree_a, 0, 4096).expect_err("over ram");
+    let err = run(&store_a_path, tree_a, "", 0, 4096).expect_err("over ram");
     let msg = err.to_string();
     assert!(msg.contains("max_ram_bytes"), "{msg}");
+}
+
+#[test]
+fn target_triple_validation_covers_architectures_class_and_endianness() {
+    let cases = [
+        ("riscv32imac-unknown-none-elf", EM_RISCV, "elf32", "le"),
+        ("riscv64gc-unknown-linux-gnu", EM_RISCV, "elf64", "le"),
+        ("xtensa-unknown-none-elf", EM_XTENSA, "elf32", "le"),
+        ("thumbv7em-none-eabihf", EM_ARM, "elf32", "le"),
+        ("armebv7r-none-eabihf", EM_ARM, "elf32", "be"),
+        ("aarch64-unknown-linux-musl", EM_AARCH64, "elf64", "le"),
+        ("aarch64_be-unknown-linux-gnu", EM_AARCH64, "elf64", "be"),
+        ("x86_64-unknown-linux-gnu", EM_X86_64, "elf64", "le"),
+        ("i686-unknown-linux-gnu", EM_386, "elf32", "le"),
+    ];
+    for (triple, machine, class, endian) in cases {
+        let got = expected_elf_target(triple).expect(triple);
+        assert_eq!(
+            got,
+            ExpectedElfTarget {
+                machine,
+                class,
+                endian
+            },
+            "{triple}"
+        );
+    }
+    assert!(expected_elf_target("unknownarch-none-elf").is_err());
+
+    let elf32_le = build_synthetic_elf(false, false);
+    let rep32 = gaia_size::elf::analyze("bin/app", "a", &elf32_le, 5).expect("analyze 32");
+    assert!(check_target(&rep32, "").is_ok());
+    assert!(check_target(&rep32, "riscv32imc-unknown-none-elf").is_ok());
+    // Class mismatch: elf32 vs riscv64.
+    let err64 = check_target(&rep32, "riscv64gc-unknown-none-elf").expect_err("class mismatch");
+    assert!(
+        err64.contains("class=elf64") && err64.contains("class=elf32"),
+        "{err64}"
+    );
+    // Machine mismatch: RISC-V ELF checked against Xtensa / ARM / x86_64.
+    assert!(check_target(&rep32, "xtensa-unknown-none-elf").is_err());
+    assert!(check_target(&rep32, "thumbv7em-none-eabihf").is_err());
+    assert!(check_target(&rep32, "x86_64-unknown-linux-gnu").is_err());
+
+    // Endianness mismatch: ELF64 BE RISC-V checked against LE riscv64.
+    let mut elf64_be = build_synthetic_elf(true, true);
+    let rep64_riscv =
+        gaia_size::elf::analyze("bin/app64", "b", &elf64_be, 5).expect("analyze 64 riscv");
+    let err_rv_be = check_target(&rep64_riscv, "riscv64gc-unknown-linux-gnu")
+        .expect_err("riscv64 endian mismatch");
+    assert!(
+        err_rv_be.contains("endian=le") && err_rv_be.contains("endian=be"),
+        "{err_rv_be}"
+    );
+    // Patch e_machine to EM_AARCH64 (BE) -> matches aarch64_be, fails LE aarch64.
+    elf64_be[18..20].copy_from_slice(&EM_AARCH64.to_be_bytes());
+    let rep64_arm =
+        gaia_size::elf::analyze("bin/app64", "c", &elf64_be, 5).expect("analyze 64 aarch64");
+    assert!(check_target(&rep64_arm, "aarch64_be-unknown-linux-gnu").is_ok());
+    let err_le =
+        check_target(&rep64_arm, "aarch64-unknown-linux-musl").expect_err("endian mismatch");
+    assert!(
+        err_le.contains("endian=le") && err_le.contains("endian=be"),
+        "{err_le}"
+    );
 }

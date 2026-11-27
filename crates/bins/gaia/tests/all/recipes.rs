@@ -569,7 +569,7 @@ cat "$elf" >> "$out"
     std::fs::create_dir_all(root.join("boards/mcu-16mb")).expect("mkdir");
     std::fs::write(
         root.join("boards/mcu-16mb/board.toml"),
-        "version = 1\nname = \"mcu-16mb\"\n[target]\narch = \"other32\"\nos = \"none\"\ntriple = \"custom-mcu-none-elf\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+        "version = 1\nname = \"mcu-16mb\"\n[target]\narch = \"other32\"\nos = \"none\"\ntriple = \"xtensa-unknown-none-elf\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
     )
     .expect("board 16mb");
 
@@ -626,7 +626,7 @@ recipe = "esp-flash-prebuilt"
 
 [images.settings]
 chip = "esp32s3"
-target_triple = "custom-mcu-none-elf"
+target_triple = "xtensa-unknown-none-elf"
 flash_size = "16mb"
 flash_mode = "qio"
 flash_freq = "80mhz"

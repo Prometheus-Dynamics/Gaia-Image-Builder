@@ -30,7 +30,11 @@ pub use diff::{
     DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, MetricDelta, SectionDelta, SymbolDelta,
     check_regression, diff_reports, render_diff_text, size_diff,
 };
-pub use elf::{ElfReport, SectionCategory, SectionSummary, SymbolSummary, render_text};
+pub use elf::{
+    EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA, ElfReport, ExpectedElfTarget,
+    SectionCategory, SectionSummary, SymbolSummary, check_target, expected_elf_target,
+    machine_name, render_text,
+};
 pub use elf_node::size_elf;
 
 use daedalus::prelude::NodeRecord;

@@ -35,8 +35,8 @@ sets = ["pack.chip", "manifest.chip"]
 [parameters.target_triple]
 type = "string"
 default = ""
-description = "Optional target triple recorded in the firmware manifest."
-sets = ["manifest.target_triple"]
+description = "Optional target triple validated against the ELF header (e_machine, class, endian) and recorded in the firmware manifest."
+sets = ["size.target_triple", "manifest.target_triple"]
 
 [parameters.elf]
 type = "string"
