@@ -9,9 +9,9 @@
 
 use gaia_firmware_elf::{
     EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
-    OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, OtaManifest,
-    OtaVerifyReport, check_firmware_image, check_ota_bundle, crc32c, firmware_ota_bundle,
-    verify_ota_bundle_dir,
+    OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location,
+    OtaManifest, OtaVerifyReport, check_firmware_image, check_ota_bundle, crc32c,
+    firmware_ota_bundle, firmware_ota_header, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -3863,4 +3863,310 @@ fn fleet_policy_aggregates_real_gate_reports_and_verifies_standalone_esp_ota() {
     .expect("json");
     assert!(!fail_pol.passed);
     assert_eq!(fail_pol.missing_formats, vec!["gaia.release-verify"]);
+}
+
+#[test]
+fn firmware_fleet_ci_recipe_passes_reproducibly_refuses_policy_violations_and_stamps_ofw1() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[77; 32], [7, 6, 5, 4, 3, 2, 1, 0]);
+    let pub_line = secret.public().to_line();
+    let key_path = root.join("ci.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write key");
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 512, 64, 256),
+    )
+    .expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 640, 48, 192),
+    )
+    .expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::create_dir_all(root.join("components/lock-src/files")).expect("mkdir");
+    std::fs::write(
+        root.join("components/lock-src/files/Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"hal\"\nversion = \"2.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+    )
+    .expect("cargo lock");
+    std::fs::write(
+        root.join("components/lock-src/component.toml"),
+        "version = 1\nname = \"lock-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp lock");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("gaia lock");
+
+    let write_product = |filename: &str, extra_ci_settings: &str| {
+        std::fs::write(
+            root.join(filename),
+            format!(
+                r#"version = 1
+name = "ci-gated-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+lock_src = "components/lock-src/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "ota-bundle"
+
+[images.settings]
+board = "cortex_node"
+target_triple = "thumbv7em-none-eabihf"
+firmware_version = "2.0.0"
+chunk_size = 256
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+target_triple = "riscv32imac-unknown-none-elf"
+
+[[images]]
+name = "sbom_img"
+board = "boards/rv-mcu/board.toml"
+components = ["lock_src"]
+recipe = "cargo-sbom"
+
+[[images]]
+name = "fleet_ci"
+board = "boards/rv-mcu/board.toml"
+components = []
+recipe = "firmware-fleet-ci"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_CI_KEY"
+trusted = "{pub_line}"
+{extra_ci_settings}
+"#
+            ),
+        )
+        .expect("write product");
+    };
+
+    write_product("product-pass.toml", "");
+    write_product(
+        "product-strict-fail.toml",
+        "required_formats = \"gaia.firmware-bundle-verify,gaia.fleet-budget,gaia.release-verify,gaia.fleet-bench-gate\"\nfail_on_policy_violation = true\n",
+    );
+    write_product(
+        "product-report-only.toml",
+        "required_formats = \"gaia.firmware-bundle-verify,gaia.fleet-budget,gaia.release-verify,gaia.fleet-bench-gate\"\nfail_on_policy_violation = false\n",
+    );
+
+    let run_cli = |product: &str, store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                product,
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_CI_KEY", &key_path)
+            .output()
+            .expect("gaia build")
+    };
+    let parse_outputs = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = run_cli("product-pass.toml", &store_a_path);
+    assert!(
+        out_a.status.success(),
+        "product-pass (a) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_a.stdout),
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    let out_b = run_cli("product-pass.toml", &store_b_path);
+    assert!(
+        out_b.status.success(),
+        "product-pass (b) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_b.stdout),
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    let map_a = parse_outputs(&out_a.stdout);
+    let map_b = parse_outputs(&out_b.stdout);
+
+    // Cross-store byte-reproducibility across all CI gate outputs.
+    for key in [
+        "fleet_ci.policy_report",
+        "fleet_ci.policy_summary",
+        "fleet_ci.release_verify",
+        "fleet_ci.budget_report",
+        "fleet_ci.sha256sums_signature",
+    ] {
+        let a_bytes = std::fs::read(&map_a[key]).expect("read a");
+        let b_bytes = std::fs::read(&map_b[key]).expect("read b");
+        assert_eq!(a_bytes, b_bytes, "mismatch on {key}");
+    }
+
+    let pol: FleetPolicyReport =
+        serde_json::from_slice(&std::fs::read(&map_a["fleet_ci.policy_report"]).expect("read pol"))
+            .expect("pol json");
+    assert_eq!(pol.format, FLEET_POLICY_FORMAT);
+    assert_eq!(pol.version, FLEET_POLICY_VERSION);
+    assert_eq!(pol.product, "ci-gated-fleet");
+    assert!(pol.passed);
+    assert_eq!(pol.total_gates, 3);
+    assert_eq!(pol.passed_gates, 3);
+    assert_eq!(pol.failed_gates, 0);
+
+    let rel_ver: ReleaseVerifyReport = serde_json::from_slice(
+        &std::fs::read(&map_a["fleet_ci.release_verify"]).expect("read rel_ver"),
+    )
+    .expect("rel_ver json");
+    assert!(rel_ver.verified);
+    assert!(rel_ver.signature_verified);
+    assert!(rel_ver.sbom_verified);
+    assert_eq!(rel_ver.sbom_package_count, Some(1));
+
+    let md = std::fs::read_to_string(&map_a["fleet_ci.policy_summary"]).expect("read md");
+    assert!(md.contains("**Verdict:** PASS (3/3 gates passed"), "{md}");
+    assert!(md.contains("`gaia.firmware-bundle-verify` | PASS"), "{md}");
+    assert!(md.contains("`gaia.fleet-budget` | PASS"), "{md}");
+    assert!(md.contains("`gaia.release-verify` | PASS"), "{md}");
+    assert!(!md.contains(&root.display().to_string()));
+
+    // Fail-closed strict policy violation when a required gate is absent.
+    let fail_out = run_cli("product-strict-fail.toml", &store_a_path);
+    assert!(
+        !fail_out.status.success(),
+        "strict policy violation must fail gaia build"
+    );
+    let fail_stderr = String::from_utf8_lossy(&fail_out.stderr);
+    assert!(
+        fail_stderr.contains("gaia.fleet-bench-gate [missing]"),
+        "{fail_stderr}"
+    );
+
+    // Report-only mode succeeds and emits the failed scorecard cleanly.
+    let rep_out = run_cli("product-report-only.toml", &store_a_path);
+    assert!(
+        rep_out.status.success(),
+        "report-only failed:\n{}",
+        String::from_utf8_lossy(&rep_out.stderr)
+    );
+    let rep_map = parse_outputs(&rep_out.stdout);
+    let rep_pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(&rep_map["fleet_ci.policy_report"]).expect("read rep pol"),
+    )
+    .expect("json");
+    assert!(!rep_pol.passed);
+    assert_eq!(rep_pol.passed_gates, 3);
+    assert_eq!(rep_pol.failed_gates, 1);
+    assert_eq!(rep_pol.missing_formats, vec!["gaia.fleet-bench-gate"]);
+    let rep_md = std::fs::read_to_string(&rep_map["fleet_ci.policy_summary"]).expect("read rep md");
+    assert!(
+        rep_md.contains("**Verdict:** FAIL (3/4 gates passed"),
+        "{rep_md}"
+    );
+    assert!(
+        rep_md.contains("`gaia.fleet-bench-gate` | MISSING"),
+        "{rep_md}"
+    );
+
+    // Stamp the built riscv_node flat .bin with a 40-byte OFW1 trailer, wrap it
+    // in gaia.firmware.ota-bundle -> gaia.check.ota-bundle, and verify it shows
+    // up cleanly in gaia.check.fleet-policy!
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let sa = store_a_path.display().to_string();
+    let rv_bin = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store_a
+            .put_file(&map_a["riscv_node.image"])
+            .expect("put rv")
+            .into(),
+    };
+    let (ofw_bin, _) =
+        firmware_ota_header(&sa, rv_bin, "riscv_node", 1, 3, 200, "trailer", &Ctx::new())
+            .expect("ofw1 trailer");
+    let (ofw_bun, _) = firmware_ota_bundle(
+        &sa,
+        ofw_bin,
+        "riscv_node",
+        "riscv32imac-unknown-none-elf",
+        "2.0.0",
+        256,
+        &Ctx::new(),
+    )
+    .expect("ota bundle");
+    let want = "riscv_node".to_string();
+    let ofw_ver = check_ota_bundle(&sa, ofw_bun, Some(&want), None, &Ctx::new())
+        .expect("check_ota_bundle ofw1");
+    let ofw_rep: OtaVerifyReport = serde_json::from_slice(
+        &std::fs::read(ofw_ver.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert_eq!(
+        ofw_rep
+            .ofw1
+            .as_ref()
+            .map(|o| (o.location, o.firmware_version)),
+        Some((Ofw1Location::Trailer, 200))
+    );
+
+    let (_pol2, md2) = evaluate_fleet_policy(
+        &sa,
+        "ci-gated-fleet",
+        &[ofw_ver],
+        "gaia.ota-bundle-verify",
+        true,
+        &Ctx::new(),
+    )
+    .expect("policy with ofw1 ota verify");
+    let md2_text =
+        std::fs::read_to_string(md2.object.path_in(&store_a).expect("in store")).expect("read md2");
+    assert!(md2_text.contains("ofw1=riscv_node@v200"), "{md2_text}");
 }

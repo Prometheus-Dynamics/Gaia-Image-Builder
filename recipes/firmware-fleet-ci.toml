@@ -1,0 +1,180 @@
+# End-to-end signed multi-board firmware fleet CI gate recipe.
+#
+# Aggregates prior board firmware images (`esp-flash`, `esp-flash-prebuilt`,
+# `mcu-firmware`, `mcu-firmware-prebuilt`, `ota-bundle`, or `ota-bundle-signed`)
+# and an optional `cargo-sbom` image into:
+# 1. `gaia.report.firmware-bundle` (`fleet-manifest.json` + `fleet-summary.md`),
+# 2. `gaia.check.firmware-bundle` (`bundle-verify.json` + fleet byte ceilings),
+# 3. `gaia.check.fleet-budget` (`fleet-budget.json` + ISA/ABI `fleet-summary.md`),
+# 4. `gaia.report.firmware-release` (content-addressed `release/` + `SHA256SUMS`),
+# 5. `gaia.sign` + `gaia.verify.key` over `fleet-manifest.json` and `SHA256SUMS`,
+# 6. `gaia.check.release-verify` (fail-closed offline release tree + signature +
+#    optional SBOM verification), and
+# 7. `gaia.check.fleet-policy` (unified compliance gate emitting deterministic
+#    `policy-report.json` + PR-ready `policy-report.md` scorecard).
+version = 1
+name = "firmware-fleet-ci"
+description = "Builds a signed multi-board firmware release tree and runs fleet bundle verification, ELF footprint budget, offline release verification, and the unified fleet policy compliance gate."
+
+[stages]
+bundle = "gaia.report.firmware-bundle"
+verify = "gaia.check.firmware-bundle"
+budget = "gaia.check.fleet-budget"
+release = "gaia.report.firmware-release"
+sign_bundle = "gaia.sign"
+verify_bundle = "gaia.verify.key"
+sign_sums = "gaia.sign"
+verify_sums = "gaia.verify.key"
+release_verify = "gaia.check.release-verify"
+policy = "gaia.check.fleet-policy"
+
+[[connects]]
+from = "bundle.bundle"
+to = "verify.bundle"
+
+[[connects]]
+from = "bundle.bundle"
+to = "release.bundle"
+
+[[connects]]
+from = "bundle.summary"
+to = "release.summary"
+
+[[connects]]
+from = "verify.report"
+to = "release.verify"
+
+[[connects]]
+from = "bundle.bundle"
+to = "sign_bundle.artifact"
+
+[[connects]]
+from = "bundle.bundle"
+to = "verify_bundle.artifact"
+
+[[connects]]
+from = "sign_bundle.signature"
+to = "verify_bundle.signature"
+
+[[connects]]
+from = "release.sha256sums"
+to = "sign_sums.artifact"
+
+[[connects]]
+from = "release.sha256sums"
+to = "verify_sums.artifact"
+
+[[connects]]
+from = "sign_sums.signature"
+to = "verify_sums.signature"
+
+[[connects]]
+from = "release.release"
+to = "release_verify.release"
+
+[[connects]]
+from = "sign_sums.signature"
+to = "release_verify.signature"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "budget.report"
+to = "policy.gates1"
+
+[[connects]]
+from = "release_verify.report"
+to = "policy.gates2"
+
+[inputs]
+"fleet.manifest" = ["bundle.manifests"]
+"fleet.image" = ["verify.images", "release.images"]
+"fleet.size_report" = ["budget.reports"]
+"fleet.sbom" = ["release.sbom"]
+"fleet-names" = ["bundle.names", "verify.names", "budget.names", "release.names"]
+"fleet-product" = ["bundle.product", "budget.product", "policy.product"]
+
+[outputs]
+bundle = "verify_bundle.artifact"
+bundle_signature = "sign_bundle.signature"
+summary = "bundle.summary"
+verify = "verify.report"
+budget_report = "budget.report"
+budget_summary = "budget.summary"
+release = "release.release"
+release_verify = "release_verify.report"
+sha256sums = "verify_sums.artifact"
+sha256sums_signature = "sign_sums.signature"
+policy_report = "policy.report"
+policy_summary = "policy.summary"
+
+[parameters.max_total_flash_bytes]
+type = "int"
+default = 0
+description = "Optional fleet-wide static flash ceiling in bytes across all images; 0 disables the check."
+sets = ["verify.max_total_flash_bytes"]
+
+[parameters.max_total_ram_bytes]
+type = "int"
+default = 0
+description = "Optional fleet-wide static RAM ceiling in bytes across all images; 0 disables the check."
+sets = ["verify.max_total_ram_bytes"]
+
+[parameters.max_flash_growth_bytes]
+type = "int"
+default = -1
+description = "Optional per-board flash growth cap in bytes vs baseline (-1 disables, 0 forbids growth)."
+sets = ["budget.max_flash_growth_bytes"]
+
+[parameters.max_ram_growth_bytes]
+type = "int"
+default = -1
+description = "Optional per-board RAM growth cap in bytes vs baseline (-1 disables, 0 forbids growth)."
+sets = ["budget.max_ram_growth_bytes"]
+
+[parameters.max_total_flash_growth_bytes]
+type = "int"
+default = -1
+description = "Optional fleet-wide flash growth cap in bytes vs baseline (-1 disables, 0 forbids growth)."
+sets = ["budget.max_total_flash_growth_bytes"]
+
+[parameters.max_total_ram_growth_bytes]
+type = "int"
+default = -1
+description = "Optional fleet-wide RAM growth cap in bytes vs baseline (-1 disables, 0 forbids growth)."
+sets = ["budget.max_total_ram_growth_bytes"]
+
+[parameters.max_pct_growth]
+type = "float"
+default = -1.0
+description = "Optional percentage growth cap vs baseline (-1.0 disables, 0.0 forbids growth)."
+sets = ["budget.max_pct_growth"]
+
+[parameters.public_key]
+type = "string"
+description = "The minisign public key that signs fleet-manifest.json and SHA256SUMS."
+sets = ["sign_bundle.public_key", "sign_sums.public_key"]
+
+[parameters.key_env]
+type = "string"
+description = "The environment variable holding the unencrypted minisign secret key file path or text."
+sets = ["sign_bundle.key_env", "sign_sums.key_env"]
+
+[parameters.trusted]
+type = "string"
+description = "Trusted minisign public key(s) checked by gaia.verify.key and gaia.check.release-verify."
+sets = ["verify_bundle.trusted", "verify_sums.trusted", "release_verify.trusted"]
+
+[parameters.required_formats]
+type = "string"
+default = "gaia.firmware-bundle-verify,gaia.fleet-budget,gaia.release-verify"
+description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
+sets = ["policy.required_formats"]
+
+[parameters.fail_on_policy_violation]
+type = "bool"
+default = true
+description = "When true, any failed or missing required gate fails the build; when false, emits a passed=false scorecard."
+sets = ["policy.fail_on_policy_violation"]
