@@ -10,16 +10,17 @@
 use gaia_firmware_elf::{
     ELF_REPRO_FORMAT, ELF_REPRO_VERSION, ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION,
     ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, IMAGE_COMPOSE_FORMAT,
-    IMAGE_COMPOSE_VERSION, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageComposeManifest,
-    ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_DELTA_FORMAT,
-    OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT,
-    OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest,
-    OtaVerifyReport, PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT,
-    PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION, PartitionPlanManifest,
-    PartitionPlanVerifyReport, SectionReproStatus, apply_and_verify_ota_delta_dir, check_elf_repro,
-    check_esp_merged, check_firmware_image, check_ota_bundle, check_ota_delta,
-    check_partition_plan, compose_image_artifacts, crc32c, firmware_ota_bundle, firmware_ota_delta,
-    firmware_ota_header, firmware_partition_plan, md5_digest, verify_ota_bundle_dir,
+    IMAGE_COMPOSE_VERSION, IMAGE_INSPECT_FORMAT, IMAGE_INSPECT_VERSION, IMAGE_VERIFY_FORMAT,
+    IMAGE_VERIFY_VERSION, ImageComposeManifest, ImageInspectReport, ImageVerifyReport,
+    OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT,
+    OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION,
+    Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest, OtaVerifyReport,
+    PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT, PARTITION_PLAN_VERIFY_VERSION,
+    PARTITION_PLAN_VERSION, PartitionPlanManifest, PartitionPlanVerifyReport, SectionReproStatus,
+    apply_and_verify_ota_delta_dir, check_elf_repro, check_esp_merged, check_firmware_image,
+    check_ota_bundle, check_ota_delta, check_partition_plan, compose_image_artifacts, crc32c,
+    firmware_ota_bundle, firmware_ota_delta, firmware_ota_header, firmware_partition_plan,
+    md5_digest, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -6175,8 +6176,8 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             object: store.put_tree(&web_src_dir).expect("put matrix web").into(),
             entries: Vec::new(),
         };
-        let (_, web_man, _) =
-            firmware_web_bundle(sp, web_src_tree, 4096, &Ctx::new()).expect("matrix web bundle");
+        let (_, _, web_man, _) = firmware_web_bundle(sp, web_src_tree, None, 4096, &Ctx::new())
+            .expect("matrix web bundle");
 
         let (rel, _) = build_firmware_release_with_extras(
             sp,
@@ -7144,8 +7145,8 @@ trusted = "{pub_line}"
             object: store.put_tree(&web_src).expect("put web src").into(),
             entries: Vec::new(),
         };
-        let (bundle, man, idx_rs) =
-            firmware_web_bundle(sp, src_tree, 4096, &Ctx::new()).expect("web bundle");
+        let (bundle, _, man, idx_rs) =
+            firmware_web_bundle(sp, src_tree, None, 4096, &Ctx::new()).expect("web bundle");
         let wver = check_web_bundle(sp, bundle, 4096, &Ctx::new()).expect("check web bundle");
         let (wpol, wpol_md) = evaluate_fleet_policy(
             sp,
@@ -7306,15 +7307,8 @@ trusted = "{pub_line}"
             object: store.put_tree(&web_src).expect("put web").into(),
             entries: Vec::new(),
         };
-        let (wbun, _, _) =
-            firmware_web_bundle(sp, web_tree, 4096, &Ctx::new()).expect("compose web");
-        let wbin = Artifact {
-            kind: ArtifactKind::parse("bin"),
-            object: store
-                .put_file(&wbun.object.path_in(store).expect("wb").join("assets.bin"))
-                .expect("put assets.bin")
-                .into(),
-        };
+        let (_, wbin, _, _) =
+            firmware_web_bundle(sp, web_tree, None, 4096, &Ctx::new()).expect("compose web");
         let clip_frames = Artifact {
             kind: ArtifactKind::parse("bin"),
             object: store
@@ -7412,4 +7406,269 @@ trusted = "{pub_line}"
     assert!(ipmd.contains("gaia.calibration-bundle-verify"), "{ipmd}");
     assert!(ipmd.contains("gaia.image-compose"), "{ipmd}");
     assert!(ipmd.contains("gaia.esp-merged-verify"), "{ipmd}");
+}
+
+#[test]
+fn firmware_composed_device_recipe_assembles_verifies_inspects_offline_reproducibly() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let recipes_dir = repo().join("recipes");
+
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board");
+
+    // Single device component containing ELF, bootloader, app, clip fixture, and static Web UI.
+    std::fs::create_dir_all(root.join("components/device-src/files/bin")).expect("mkdir bin");
+    std::fs::create_dir_all(root.join("components/device-src/files/web/assets"))
+        .expect("mkdir web");
+    let rv_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1024, 128, 256);
+    std::fs::write(
+        root.join("components/device-src/files/bin/app.elf"),
+        &rv_elf,
+    )
+    .expect("elf");
+    let boot_bin = build_standalone_esp_ota_app(9, "bootloader", "1.0.0");
+    let app_bin = build_standalone_esp_ota_app(9, "vision-fw", "2.4.0");
+    std::fs::write(root.join("components/device-src/files/boot.bin"), &boot_bin).expect("boot");
+    std::fs::write(root.join("components/device-src/files/app.bin"), &app_bin).expect("app");
+    let clip_bytes: Vec<u8> = (0..(160 * 120 * 2))
+        .map(|i| ((i * 29 + 3) & 0xFF) as u8)
+        .collect();
+    std::fs::write(
+        root.join("components/device-src/files/clip.bin"),
+        &clip_bytes,
+    )
+    .expect("clip");
+    std::fs::write(
+        root.join("components/device-src/files/web/index.html"),
+        b"<!doctype html><html><body><h1>Device UI</h1></body></html>",
+    )
+    .expect("index");
+    std::fs::write(
+        root.join("components/device-src/files/web/assets/app.js"),
+        b"console.log('composed-ok');\n",
+    )
+    .expect("js");
+    std::fs::write(
+        root.join("components/device-src/component.toml"),
+        "version = 1\nname = \"device-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp");
+
+    let part_spec = r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"128K"},{"name":"web_assets","type":"data","subtype":"spiffs","size":"16K","flags":["readonly"]},{"name":"clip_fixture","type":"data","subtype":"0x40","size":"64K","flags":["readonly"]},{"name":"calibration","type":"data","subtype":"0x41","size":"4K","flags":["readonly"]},{"name":"coredump","type":"data","subtype":"coredump","size":"64K"}]"#;
+    let cal_spec = r#"{"name":"mono-gs-640x480","width":640,"height":480,"fx":512.25,"fy":511.75,"cx":320.5,"cy":240.25,"k1":-0.125,"k2":0.0625,"p1":0.001,"p2":-0.002,"k3":-0.015625,"tag_size_mm":165.1,"reprojection_error_px":0.24}"#;
+
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "composed-edge-device"
+
+[components]
+device_src = "components/device-src/component.toml"
+
+[[images]]
+name = "device"
+board = "boards/rv-mcu/board.toml"
+components = ["device_src"]
+recipe = "firmware-composed-device"
+
+[images.settings]
+product_name = "composed-edge-device"
+image_name = "device"
+chip = "rv32-soc"
+target_triple = "riscv32imac-unknown-none-elf"
+flash_size_bytes = 524288
+flash_size_label = "512KB"
+expected_chip_id = 9
+partition_spec = '{part_spec}'
+calibration_spec = '{cal_spec}'
+cal_expected_width = 640
+cal_expected_height = 480
+clip_name = "corridor-r8"
+clip_width = 160
+clip_height = 120
+clip_fourcc = "R8"
+clip_frame_count = 2
+clip_fps_x10 = 300
+flash_hints = '{{"device":{{"flash_offset_hex":"0x0","image_format":"esp-merged"}}}}'
+"#
+        ),
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    // 1) `gaia plan` succeeds completely offline with PATH="".
+    let plan = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "plan",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("plan-store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia plan");
+    assert!(
+        plan.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan_stdout = String::from_utf8_lossy(&plan.stdout);
+    for stage in [
+        "device::partition_plan",
+        "device::partition_verify",
+        "device::web_bundle",
+        "device::web_verify",
+        "device::clip_bundle",
+        "device::clip_verify",
+        "device::cal_bundle",
+        "device::cal_verify",
+        "device::image_compose",
+        "device::esp_merged_verify",
+        "device::image_inspect",
+        "device::flash_manifest",
+        "device::release",
+        "device::release_verify",
+        "device::policy",
+        "device::release_html",
+    ] {
+        assert!(
+            plan_stdout.contains(stage),
+            "missing stage `{stage}` in plan:\n{plan_stdout}"
+        );
+    }
+
+    // 2) `gaia build` across two fresh stores with PATH="" reproduces every output byte-for-byte!
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("a/store"));
+    let out_b = run_build(&root.join("b/store"));
+
+    for key in [
+        "device.image",
+        "device.compose_manifest",
+        "device.partitions_bin",
+        "device.partitions_csv",
+        "device.partition_plan",
+        "device.partition_verify",
+        "device.web_manifest",
+        "device.web_index_rs",
+        "device.web_verify",
+        "device.clip_manifest",
+        "device.clip_verify",
+        "device.cal_bin",
+        "device.cal_manifest",
+        "device.cal_const_rs",
+        "device.cal_verify",
+        "device.esp_merged_verify",
+        "device.image_inspect",
+        "device.image_inspect_md",
+        "device.image_inspect_svg",
+        "device.flash_manifest",
+        "device.release_verify",
+        "device.policy_report",
+        "device.policy_summary",
+        "device.release_html",
+    ] {
+        let bytes_a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let bytes_b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(
+            bytes_a, bytes_b,
+            "{key} must be byte-identical across fresh stores with PATH=\"\""
+        );
+    }
+
+    let pol: FleetPolicyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["device.policy_report"]).expect("pol"))
+            .expect("parse pol");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 9);
+    assert_eq!(pol.failed_gates, 0);
+
+    let insp: ImageInspectReport =
+        serde_json::from_slice(&std::fs::read(&out_a["device.image_inspect"]).expect("insp"))
+            .expect("parse insp");
+    assert_eq!(insp.format, IMAGE_INSPECT_FORMAT);
+    assert_eq!(insp.version, IMAGE_INSPECT_VERSION);
+    assert!(insp.verified);
+    assert!(insp.partition_table_md5_verified);
+    assert_eq!(insp.bootloader_chip_id, 9);
+    assert_eq!(insp.partition_count, 7);
+    assert_eq!(insp.populated_partition_count, 4);
+    assert!(insp.partitions.iter().any(|p| {
+        p.label == "ota_0"
+            && p.app_desc.as_ref().map(|d| d.project_name.as_str()) == Some("vision-fw")
+    }));
+    assert!(insp.partitions.iter().any(|p| {
+        p.label == "calibration"
+            && p.detected_payload
+                .as_ref()
+                .is_some_and(|d| d.kind == "gcal-v1" && d.crc32c_verified == Some(true))
+    }));
+    assert!(insp.partitions.iter().any(|p| {
+        p.label == "web_assets"
+            && p.detected_payload
+                .as_ref()
+                .is_some_and(|d| d.kind == "web-assets")
+    }));
+    assert!(insp.partitions.iter().any(|p| {
+        p.label == "clip_fixture"
+            && p.detected_payload
+                .as_ref()
+                .is_some_and(|d| d.kind == "clip-fixture")
+    }));
+
+    let svg = std::fs::read_to_string(&out_a["device.image_inspect_svg"]).expect("svg");
+    assert!(svg.starts_with("<svg "));
+    assert!(svg.contains("#0d1117"));
+    assert!(svg.contains("Gaia Espressif Flash Map"));
+    assert!(svg.contains("gcal-v1"));
+    assert!(!svg.contains(&root.display().to_string()));
+
+    let html = std::fs::read_to_string(&out_a["device.release_html"]).expect("html");
+    assert!(html.contains("POLICY PASS (9/9)"));
+    assert!(html.contains("FLASH-MANIFEST"));
+    assert!(html.contains("CLIP: corridor-r8 (160x120 R8, 2f)"));
+    assert!(html.contains("WEB-UI: 2 assets"));
+    assert!(html.contains("Embedded Web UI Bundle"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("MIN (us)"));
+    assert!(!html.contains(&root.display().to_string()));
 }

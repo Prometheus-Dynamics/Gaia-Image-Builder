@@ -30,7 +30,7 @@ use std::path::{Component, Path};
 
 const MAKE_NAME: &str = "gaia.firmware.web-bundle";
 const CHECK_NAME: &str = "gaia.check.web-bundle";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const BUNDLE_DIR: &str = "web-bundle";
 const ASSETS_FILE: &str = "assets.bin";
 const MANIFEST_FILE: &str = "web-bundle.json";
@@ -610,41 +610,78 @@ pub fn verify_web_bundle_dir(
     })
 }
 
+fn resolve_web_subdir(base: &Path, subdir: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let Some(raw) = subdir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(base.to_path_buf());
+    };
+    let mut cur = base.to_path_buf();
+    let mut saw_any = false;
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(seg) => {
+                saw_any = true;
+                cur.push(seg);
+                let meta = std::fs::symlink_metadata(&cur)
+                    .map_err(|e| format!("stat web subdir `{raw}`: {e}"))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("symlink in web subdir `{raw}` is forbidden"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "`subdir` (`{raw}`) must be a plain relative path without `.` or `..`"
+                ));
+            }
+        }
+    }
+    if !saw_any {
+        Ok(base.to_path_buf())
+    } else {
+        Ok(cur)
+    }
+}
+
 /// Deterministic static web UI asset bundler node emitting `web-bundle/` `Tree`
 /// (`assets.bin`, `web-bundle.json`, `web_bundle_index.rs`) plus standalone
-/// `manifest` and `index_rs` `Artifact`s.
+/// `assets_bin`, `manifest`, and `index_rs` `Artifact`s.
 #[node(
     id = "gaia.firmware.web-bundle",
-    inputs(store, assets, max_total_bytes),
-    outputs(bundle, manifest, index_rs)
+    inputs(store, assets, subdir, max_total_bytes),
+    outputs(bundle, assets_bin, manifest, index_rs)
 )]
 pub fn firmware_web_bundle(
     store: &str,
     assets: Tree,
+    subdir: Option<&String>,
     max_total_bytes: u64,
     cx: &Ctx,
-) -> Result<(Tree, Artifact, Artifact), StepError> {
+) -> Result<(Tree, Artifact, Artifact, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(MAKE_NAME))?;
     let fail = |msg: String| StepError::body(MAKE_NAME, msg);
     let src_obj = assets
         .object
         .object_ref()
         .ok_or_else(|| fail("`assets` tree is not in the store".into()))?;
+    let clean_subdir = subdir.map(|s| s.trim()).filter(|s| !s.is_empty());
 
-    let key = KeyBuilder::new(MAKE_NAME, RECIPE_VERSION)
+    let mut key = KeyBuilder::new(MAKE_NAME, RECIPE_VERSION)
         .config("max_total_bytes", max_total_bytes.to_string())
-        .input("assets", src_obj.digest)
-        .finish();
+        .input("assets", src_obj.digest);
+    if let Some(sub) = clean_subdir {
+        key = key.config("subdir", sub);
+    }
 
-    let made = Step::new(&store, cx, MAKE_NAME, key).look_up_or_make(
+    let made = Step::new(&store, cx, MAKE_NAME, key.finish()).look_up_or_make(
         &[
             ("bundle", Path::new(BUNDLE_DIR)),
+            ("assets_bin", Path::new(ASSETS_FILE)),
             ("manifest", Path::new(MANIFEST_FILE)),
             ("index_rs", Path::new(INDEX_RS_FILE)),
         ],
         |work| {
+            let src_root = resolve_web_subdir(&store.path(&src_obj), clean_subdir).map_err(fail)?;
             let (manifest, blob, index_rs) =
-                build_web_bundle_from_dir(&store.path(&src_obj), max_total_bytes).map_err(fail)?;
+                build_web_bundle_from_dir(&src_root, max_total_bytes).map_err(fail)?;
             let json = serde_json::to_vec_pretty(&manifest)
                 .map_err(|e| fail(format!("serializing {MANIFEST_FILE}: {e}")))?;
 
@@ -653,6 +690,7 @@ pub fn firmware_web_bundle(
             write_file_0644(&root.join(ASSETS_FILE), &blob).map_err(fail)?;
             write_file_0644(&root.join(MANIFEST_FILE), &json).map_err(fail)?;
             write_file_0644(&root.join(INDEX_RS_FILE), index_rs.as_bytes()).map_err(fail)?;
+            write_file_0644(&work.dir().join(ASSETS_FILE), &blob).map_err(fail)?;
             write_file_0644(&work.dir().join(MANIFEST_FILE), &json).map_err(fail)?;
             write_file_0644(&work.dir().join(INDEX_RS_FILE), index_rs.as_bytes()).map_err(fail)
         },
@@ -662,6 +700,10 @@ pub fn firmware_web_bundle(
         Tree {
             object: made.outputs["bundle"].into(),
             entries: Vec::new(),
+        },
+        Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: made.outputs["assets_bin"].into(),
         },
         Artifact {
             kind: ArtifactKind::parse("manifest"),
@@ -758,15 +800,16 @@ mod tests {
                 object: store.put_tree(&ui_dir).expect("put ui").into(),
                 entries: Vec::new(),
             };
-            let (bun, man, idx) =
-                firmware_web_bundle(sp, tree, 4096, &Ctx::new()).expect("web bundle");
+            let (bun, blob_art, man, idx) =
+                firmware_web_bundle(sp, tree, None, 4096, &Ctx::new()).expect("web bundle");
             let ver = check_web_bundle(sp, bun.clone(), 4096, &Ctx::new()).expect("verify web");
-            (bun, man, idx, ver)
+            (bun, blob_art, man, idx, ver)
         };
 
-        let (bun_a, man_a, idx_a, ver_a) = run(&store_a, &sa);
-        let (bun_b, man_b, idx_b, ver_b) = run(&store_b, &sb);
+        let (bun_a, blob_a, man_a, idx_a, ver_a) = run(&store_a, &sa);
+        let (bun_b, blob_b, man_b, idx_b, ver_b) = run(&store_b, &sb);
         assert_eq!(bun_a.object, bun_b.object);
+        assert_eq!(blob_a.object, blob_b.object);
         assert_eq!(man_a.object, man_b.object);
         assert_eq!(idx_a.object, idx_b.object);
         assert_eq!(ver_a.object, ver_b.object);

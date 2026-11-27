@@ -1,0 +1,486 @@
+# Complete zero-external-tool single-device multi-partition firmware product recipe.
+#
+# Takes one device source component (holding `bin/app.elf`, `boot.bin`, `app.bin`,
+# `clip.bin`, and `web/` static UI assets) plus declarative partition-table and
+# camera-calibration specs, and produces with ZERO external tools (`PATH=""`):
+#  1. `gaia.size.elf` (ELF target-arch & flash/RAM footprint analysis)
+#  2. `gaia.firmware.partition-plan` + `gaia.check.partition-plan` (canonical 3072 B MD5 `partitions.bin` + CSV + JSON)
+#  3. `gaia.firmware.web-bundle` + `gaia.check.web-bundle` (`assets.bin` + `web-bundle.json` + zero-alloc `no_std` `web_bundle_index.rs`)
+#  4. `gaia.firmware.clip-bundle` + `gaia.check.clip-bundle` (verified vision clip fixture)
+#  5. `gaia.firmware.calibration-bundle` + `gaia.check.calibration-bundle` (64 B `GCAL` v1 EEPROM/flash binary + `no_std` `calibration_const.rs`)
+#  6. `gaia.firmware.image-compose` (pure-Rust multi-partition `esp-merged` `merged.bin` assembly + self-verification)
+#  7. `gaia.check.esp-merged` (deep fail-closed merged flash verification)
+#  8. `gaia.firmware.image-inspect` (`image-inspect.json` + `image-inspect.md` + dark-mode `image-inspect.svg` visual flash map)
+#  9. `gaia.report.firmware` + `gaia.report.firmware-bundle` + `gaia.check.firmware-bundle` + `gaia.firmware.flash-manifest`
+# 10. `gaia.report.firmware-release` + `gaia.check.release-verify` (content-addressed release tree + `SHA256SUMS`)
+# 11. `gaia.check.fleet-policy` (unified 9-gate compliance scorecard)
+# 12. `gaia.report.release-html` (standalone dark-mode `release-report.html`)
+#
+# Reproduces byte-for-byte across fresh stores with `PATH=""`.
+version = 1
+name = "firmware-composed-device"
+description = "Complete zero-external-tool single-device multi-partition Espressif firmware product uniting partition-plan, web-bundle, clip-bundle, calibration-bundle, image-compose, check.esp-merged, image-inspect, flash-manifest, fleet-policy, and dark-mode release-html."
+
+[stages]
+size = "gaia.size.elf"
+partition_plan = "gaia.firmware.partition-plan"
+partition_verify = "gaia.check.partition-plan"
+web_bundle = "gaia.firmware.web-bundle"
+web_verify = "gaia.check.web-bundle"
+pick_boot = "gaia.tree.pick"
+art_boot = "gaia.tree.artifact"
+pick_app = "gaia.tree.pick"
+art_app = "gaia.tree.artifact"
+pick_clip = "gaia.tree.pick"
+art_clip = "gaia.tree.artifact"
+clip_bundle = "gaia.firmware.clip-bundle"
+clip_verify = "gaia.check.clip-bundle"
+cal_bundle = "gaia.firmware.calibration-bundle"
+cal_verify = "gaia.check.calibration-bundle"
+image_compose = "gaia.firmware.image-compose"
+esp_merged_verify = "gaia.check.esp-merged"
+image_inspect = "gaia.firmware.image-inspect"
+fw_manifest = "gaia.report.firmware"
+bundle = "gaia.report.firmware-bundle"
+bundle_verify = "gaia.check.firmware-bundle"
+flash_manifest = "gaia.firmware.flash-manifest"
+release = "gaia.report.firmware-release"
+release_verify = "gaia.check.release-verify"
+policy = "gaia.check.fleet-policy"
+release_html = "gaia.report.release-html"
+
+[consts]
+"art_boot.kind" = "bin"
+"art_app.kind" = "bin"
+"art_clip.kind" = "bin"
+"size.expected_float_abi" = ""
+"size.forbid_symbols" = ""
+"size.section_caps" = ""
+"size.top_symbols" = 15
+"fw_manifest.flash_mode" = "dio"
+"fw_manifest.flash_freq" = "80m"
+"fw_manifest.xtal_freq" = ""
+"bundle_verify.max_total_flash_bytes" = 0
+"bundle_verify.max_total_ram_bytes" = 0
+
+[[connects]]
+from = "partition_plan.plan"
+to = "partition_verify.plan"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "web_verify.bundle"
+
+[[connects]]
+from = "pick_boot.tree"
+to = "art_boot.tree"
+
+[[connects]]
+from = "pick_app.tree"
+to = "art_app.tree"
+
+[[connects]]
+from = "pick_clip.tree"
+to = "art_clip.tree"
+
+[[connects]]
+from = "art_clip.artifact"
+to = "clip_bundle.frames"
+
+[[connects]]
+from = "clip_bundle.bundle"
+to = "clip_verify.bundle"
+
+[[connects]]
+from = "cal_bundle.bundle"
+to = "cal_verify.bundle"
+
+[[connects]]
+from = "art_boot.artifact"
+to = "image_compose.bootloader"
+
+[[connects]]
+from = "partition_plan.bin"
+to = "image_compose.partition_table"
+
+[[connects]]
+from = "art_app.artifact"
+to = "image_compose.app"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "image_compose.data_payloads0"
+
+[[connects]]
+from = "art_clip.artifact"
+to = "image_compose.data_payloads1"
+
+[[connects]]
+from = "cal_bundle.bin"
+to = "image_compose.data_payloads2"
+
+[[connects]]
+from = "image_compose.image"
+to = "esp_merged_verify.image"
+
+[[connects]]
+from = "image_compose.image"
+to = "image_inspect.image"
+
+[[connects]]
+from = "size.report"
+to = "fw_manifest.elf_report"
+
+[[connects]]
+from = "image_compose.image"
+to = "fw_manifest.image"
+
+[[connects]]
+from = "fw_manifest.manifest"
+to = "bundle.manifests0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "bundle_verify.bundle"
+
+[[connects]]
+from = "image_compose.image"
+to = "bundle_verify.images0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "flash_manifest.bundle"
+
+[[connects]]
+from = "image_compose.image"
+to = "flash_manifest.images0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "release.bundle"
+
+[[connects]]
+from = "bundle.summary"
+to = "release.summary"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "release.verify"
+
+[[connects]]
+from = "image_compose.image"
+to = "release.images0"
+
+[[connects]]
+from = "flash_manifest.manifest"
+to = "release.flash_manifest"
+
+[[connects]]
+from = "clip_bundle.manifest"
+to = "release.clip_bundle_manifest"
+
+[[connects]]
+from = "web_bundle.manifest"
+to = "release.web_bundle_manifest"
+
+[[connects]]
+from = "release.release"
+to = "release_verify.release"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "partition_verify.report"
+to = "policy.gates1"
+
+[[connects]]
+from = "web_verify.report"
+to = "policy.gates2"
+
+[[connects]]
+from = "clip_verify.report"
+to = "policy.gates3"
+
+[[connects]]
+from = "cal_verify.report"
+to = "policy.gates4"
+
+[[connects]]
+from = "image_compose.manifest"
+to = "policy.gates5"
+
+[[connects]]
+from = "esp_merged_verify.report"
+to = "policy.gates6"
+
+[[connects]]
+from = "image_inspect.report"
+to = "policy.gates7"
+
+[[connects]]
+from = "release_verify.report"
+to = "policy.gates8"
+
+[[connects]]
+from = "release.release"
+to = "release_html.release"
+
+[[connects]]
+from = "policy.report"
+to = "release_html.policy_report"
+
+[inputs]
+source = ["size.tree", "web_bundle.assets", "pick_boot.tree", "pick_app.tree", "pick_clip.tree"]
+
+[outputs]
+image = "image_compose.image"
+compose_manifest = "image_compose.manifest"
+partitions_bin = "partition_plan.bin"
+partitions_csv = "partition_plan.csv"
+partition_plan = "partition_plan.manifest"
+partition_verify = "partition_verify.report"
+web_bundle = "web_bundle.bundle"
+web_manifest = "web_bundle.manifest"
+web_index_rs = "web_bundle.index_rs"
+web_verify = "web_verify.report"
+clip_bundle = "clip_bundle.bundle"
+clip_manifest = "clip_bundle.manifest"
+clip_verify = "clip_verify.report"
+cal_bin = "cal_bundle.bin"
+cal_manifest = "cal_bundle.manifest"
+cal_const_rs = "cal_bundle.const_rs"
+cal_verify = "cal_verify.report"
+esp_merged_verify = "esp_merged_verify.report"
+image_inspect = "image_inspect.report"
+image_inspect_md = "image_inspect.summary"
+image_inspect_svg = "image_inspect.svg"
+size_report = "size.report"
+manifest = "fw_manifest.manifest"
+flash_manifest = "flash_manifest.manifest"
+release = "release.release"
+release_verify = "release_verify.report"
+policy_report = "policy.report"
+policy_summary = "policy.summary"
+release_html = "release_html.html"
+
+[parameters.product_name]
+type = "string"
+default = "composed-device"
+description = "Logical product identifier recorded in fleet-manifest.json and policy scorecard."
+sets = ["bundle.product", "policy.product"]
+
+[parameters.image_name]
+type = "string"
+default = "device"
+description = "Logical firmware image name used inside release/images/<name>.bin and flash-manifest.json."
+sets = ["bundle.names", "bundle_verify.names", "flash_manifest.names", "release.names"]
+
+[parameters.chip]
+type = "string"
+default = ""
+description = "MCU/SoC family identifier recorded in manifest.json."
+sets = ["fw_manifest.chip"]
+
+[parameters.target_triple]
+type = "string"
+default = ""
+description = "Target triple validated against the ELF header."
+sets = ["size.target_triple", "fw_manifest.target_triple"]
+
+[parameters.elf]
+type = "string"
+default = "bin/app.elf"
+description = "Relative path to the firmware ELF inside the device component."
+sets = ["size.elf"]
+
+[parameters.max_flash_bytes]
+type = "int"
+default = 0
+description = "Optional static ELF flash ceiling in bytes; 0 disables."
+sets = ["size.max_flash_bytes"]
+
+[parameters.max_ram_bytes]
+type = "int"
+default = 0
+description = "Optional static ELF RAM ceiling in bytes; 0 disables."
+sets = ["size.max_ram_bytes"]
+
+[parameters.flash_size_bytes]
+type = "int"
+default = 4194304
+description = "Target flash size in bytes (must be 4 KiB aligned; default 4 MiB)."
+sets = ["partition_plan.flash_size_bytes", "partition_verify.expected_flash_size_bytes", "image_compose.flash_size_bytes", "esp_merged_verify.flash_size_bytes", "image_inspect.flash_size_bytes"]
+
+[parameters.flash_size_label]
+type = "string"
+default = "4MB"
+description = "Human flash size label recorded in manifest.json."
+sets = ["fw_manifest.flash_size"]
+
+[parameters.table_offset]
+type = "int"
+default = 32768
+description = "Espressif partition table offset in flash (default 0x8000 / 32768)."
+sets = ["partition_plan.table_offset"]
+
+[parameters.partition_spec]
+type = "string"
+description = "Declarative JSON or CSV partition-table specification compiled by gaia.firmware.partition-plan."
+sets = ["partition_plan.spec"]
+
+[parameters.bootloader_path]
+type = "string"
+default = "boot.bin"
+description = "Relative path to the 2nd-stage bootloader .bin inside the device component."
+sets = ["pick_boot.path"]
+
+[parameters.bootloader_offset]
+type = "int"
+default = 0
+description = "Numeric bootloader offset in flash (0, 4096, or 8192)."
+sets = ["image_compose.bootloader_offset"]
+
+[parameters.expected_bootloader_offset]
+type = "string"
+default = "0x0"
+description = "Hex bootloader offset verified by gaia.check.esp-merged (`0x0`, `0x1000`, or `0x2000`)."
+sets = ["esp_merged_verify.expected_bootloader_offset"]
+
+[parameters.expected_chip_id]
+type = "int"
+default = 0
+description = "Expected Espressif numeric chip_id verified by gaia.check.esp-merged (0 disables)."
+sets = ["esp_merged_verify.expected_chip_id"]
+
+[parameters.require_app_desc]
+type = "bool"
+default = true
+description = "When true, gaia.check.esp-merged requires a valid esp_app_desc_t in the app image."
+sets = ["esp_merged_verify.require_app_desc"]
+
+[parameters.require_app_sha256]
+type = "bool"
+default = true
+description = "When true, gaia.check.esp-merged requires a verified appended SHA-256 footer on the app."
+sets = ["esp_merged_verify.require_app_sha256"]
+
+[parameters.require_partition_table_md5]
+type = "bool"
+default = true
+description = "When true, gaia.check.esp-merged requires a verified 0xEB 0xEB MD5 terminator on the partition table."
+sets = ["esp_merged_verify.require_partition_table_md5"]
+
+[parameters.app_path]
+type = "string"
+default = "app.bin"
+description = "Relative path to the standalone 0xE9 app .bin inside the device component."
+sets = ["pick_app.path"]
+
+[parameters.app_partition]
+type = "string"
+default = "ota_0"
+description = "Partition label where app.bin is placed by gaia.firmware.image-compose."
+sets = ["image_compose.app_partition"]
+
+[parameters.data_names]
+type = "string"
+default = "web_assets,clip_fixture,calibration"
+description = "Comma-separated data partition labels matching [web_bundle.assets_bin, clip, calibration]."
+sets = ["image_compose.data_names"]
+
+[parameters.pad_to_flash_size]
+type = "bool"
+default = false
+description = "When true, pads merged.bin with 0xFF up to flash_size_bytes; when false, trims to highest written byte."
+sets = ["image_compose.pad_to_flash_size"]
+
+[parameters.web_subdir]
+type = "string"
+default = "web"
+description = "Relative subdirectory inside the device component holding static Web UI assets."
+sets = ["web_bundle.subdir"]
+
+[parameters.web_max_bytes]
+type = "int"
+default = 16384
+description = "Flash byte budget enforced by gaia.firmware.web-bundle and gaia.check.web-bundle."
+sets = ["web_bundle.max_total_bytes", "web_verify.max_total_bytes"]
+
+[parameters.clip_path]
+type = "string"
+default = "clip.bin"
+description = "Relative path to the raw camera/vision clip stream inside the device component."
+sets = ["pick_clip.path"]
+
+[parameters.clip_name]
+type = "string"
+default = "bench-clip"
+description = "Logical name recorded in clip-manifest.json."
+sets = ["clip_bundle.name"]
+
+[parameters.clip_width]
+type = "int"
+default = 160
+description = "Clip frame width in pixels."
+sets = ["clip_bundle.width", "clip_verify.expected_width"]
+
+[parameters.clip_height]
+type = "int"
+default = 120
+description = "Clip frame height in pixels."
+sets = ["clip_bundle.height", "clip_verify.expected_height"]
+
+[parameters.clip_fourcc]
+type = "string"
+default = "R8"
+description = "Clip pixel format / FourCC (R8, BAYER8, RGGB, BTC4X4)."
+sets = ["clip_bundle.fourcc"]
+
+[parameters.clip_frame_count]
+type = "int"
+default = 2
+description = "Number of frames in the clip stream."
+sets = ["clip_bundle.frame_count"]
+
+[parameters.clip_fps_x10]
+type = "int"
+default = 300
+description = "Nominal frame rate in tenths of FPS."
+sets = ["clip_bundle.fps_x10"]
+
+[parameters.calibration_spec]
+type = "string"
+description = "Declarative JSON camera intrinsics & distortion spec for gaia.firmware.calibration-bundle."
+sets = ["cal_bundle.spec"]
+
+[parameters.cal_expected_width]
+type = "int"
+default = 0
+description = "Optional expected sensor width checked by gaia.check.calibration-bundle (0 disables)."
+sets = ["cal_verify.expected_width"]
+
+[parameters.cal_expected_height]
+type = "int"
+default = 0
+description = "Optional expected sensor height checked by gaia.check.calibration-bundle (0 disables)."
+sets = ["cal_verify.expected_height"]
+
+[parameters.flash_hints]
+type = "string"
+default = ""
+description = "Optional JSON map of flash-manifest.json hints."
+sets = ["flash_manifest.hints"]
+
+[parameters.required_formats]
+type = "string"
+default = "gaia.firmware-bundle-verify,gaia.partition-plan-verify,gaia.web-bundle-verify,gaia.clip-bundle-verify,gaia.calibration-bundle-verify,gaia.image-compose,gaia.esp-merged-verify,gaia.image-inspect,gaia.release-verify"
+description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
+sets = ["policy.required_formats"]
+
+[parameters.fail_on_policy_violation]
+type = "bool"
+default = true
+description = "When true, any failed or missing gate fails the build."
+sets = ["policy.fail_on_policy_violation"]
