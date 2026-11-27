@@ -1,53 +1,73 @@
-# A merged flashable ESP firmware image: takes a built component's ELF tree
-# (no OS) and packs it with a pinned `espflash save-image --merge` into one
-# `.bin` artifact ready for `espflash write-bin 0x0`.
+# A merged flashable ESP firmware image: analyzes the built ELF's flash/RAM
+# footprint and top symbols (`gaia.size.elf`), packs it with pinned
+# `espflash save-image --merge` (`gaia.firmware.espflash`), and emits a
+# deterministic OTA/flashing manifest (`gaia.report.firmware`).
 version = 1
 name = "esp-flash"
-description = "A built firmware ELF packed into a single merged flashable .bin via espflash."
+description = "A built firmware ELF analyzed for flash/RAM budgets, packed into a merged .bin via espflash, with a deterministic firmware manifest."
 
 [stages]
+size = "gaia.size.elf"
 pack = "gaia.firmware.espflash"
+manifest = "gaia.report.firmware"
+
+[[connects]]
+from = "size.report"
+to = "manifest.elf_report"
+
+[[connects]]
+from = "pack.image"
+to = "manifest.image"
 
 [inputs]
-build = ["pack.tree"]
+build = ["size.tree", "pack.tree"]
 
 [outputs]
 image = "pack.image"
+size_report = "size.report"
+size_summary = "size.summary"
+manifest = "manifest.manifest"
 
 [parameters.chip]
 type = "string"
 description = "Target chip name for espflash --chip (for example, esp32c5, esp32s3, esp32c3, esp32p4)."
-sets = ["pack.chip"]
+sets = ["pack.chip", "manifest.chip"]
+
+[parameters.target_triple]
+type = "string"
+default = ""
+description = "Optional target triple recorded in the firmware manifest."
+sets = ["manifest.target_triple"]
 
 [parameters.elf]
 type = "string"
 default = ""
 description = "Relative path of the ELF inside the tree; empty picks the single file under bin/ or the tree root."
-sets = ["pack.elf"]
+sets = ["size.elf", "pack.elf"]
 
 [parameters.flash_size]
 type = "string"
 default = ""
 description = "Flash size token for --flash-size (for example, 4mb, 16mb, 32mb); also caps the output size."
-sets = ["pack.flash_size"]
+sets = ["pack.flash_size", "manifest.flash_size"]
 
 [parameters.flash_mode]
 type = "string"
 default = ""
 description = "Flash mode for --flash-mode (qio, qout, dio, dout); empty uses espflash's default."
-sets = ["pack.flash_mode"]
+sets = ["pack.flash_mode", "manifest.flash_mode"]
 
 [parameters.flash_freq]
 type = "string"
 default = ""
 description = "Flash frequency for --flash-freq (for example, 40mhz, 80mhz); empty uses espflash's default."
-sets = ["pack.flash_freq"]
+sets = ["pack.flash_freq", "manifest.flash_freq"]
 
 [parameters.xtal_freq]
 type = "string"
 default = ""
 description = "Crystal frequency for --xtal-freq (for example, 40mhz, 48mhz); empty uses espflash's default."
-sets = ["pack.xtal_freq"]
+sets = ["pack.xtal_freq", "manifest.xtal_freq"]
 
 [parameters.min_chip_rev]
 type = "string"
@@ -88,5 +108,23 @@ sets = ["pack.partition_table_offset"]
 [parameters.max_bytes]
 type = "int"
 default = 0
-description = "Optional maximum merged image size in bytes; 0 enforces only flash_size."
+description = "Optional maximum merged .bin size in bytes; 0 enforces only flash_size."
 sets = ["pack.max_bytes"]
+
+[parameters.max_flash_bytes]
+type = "int"
+default = 0
+description = "Optional ELF static flash budget in bytes (text + rodata + data); 0 disables the check."
+sets = ["size.max_flash_bytes"]
+
+[parameters.max_ram_bytes]
+type = "int"
+default = 0
+description = "Optional ELF static RAM budget in bytes (data + bss); 0 disables the check."
+sets = ["size.max_ram_bytes"]
+
+[parameters.top_symbols]
+type = "int"
+default = 15
+description = "Number of largest ELF symbols included in size_report and size_summary (0 omits symbols)."
+sets = ["size.top_symbols"]

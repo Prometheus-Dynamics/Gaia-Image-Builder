@@ -311,7 +311,8 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
     )
     .expect("board");
     std::fs::create_dir_all(root.join("components/app/elf")).expect("mkdir");
-    std::fs::write(root.join("components/app/elf/app"), b"DUMMY-ELF-BYTES").expect("elf");
+    let elf = minimal_elf32(243, 0x4080_0000, [0x13; 16]);
+    std::fs::write(root.join("components/app/elf/app"), &elf).expect("elf");
     std::fs::write(
         root.join("components/app/component.toml"),
         "version = 1\nname = \"app\"\n[sources.elf]\npath = \"elf\"\n",
@@ -319,12 +320,12 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
     .expect("component");
     std::fs::write(
         root.join("product.toml"),
-        "version = 1\nname = \"mcu-demo\"\n[components]\napp = \"components/app/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"app\"]\nrecipe = \"esp-flash-prebuilt\"\n\n[images.settings]\nchip = \"esp32c5\"\nflash_size = \"4mb\"\nflash_mode = \"dio\"\nflash_freq = \"40mhz\"\nxtal_freq = \"48mhz\"\nskip_padding = true\nmax_bytes = 4194304\n",
+        "version = 1\nname = \"mcu-demo\"\n[components]\napp = \"components/app/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"app\"]\nrecipe = \"esp-flash-prebuilt\"\n\n[images.settings]\nchip = \"esp32c5\"\ntarget_triple = \"riscv32imac-unknown-none-elf\"\nflash_size = \"4mb\"\nflash_mode = \"dio\"\nflash_freq = \"40mhz\"\nxtal_freq = \"48mhz\"\nskip_padding = true\nmax_bytes = 4194304\nmax_flash_bytes = 4096\nmax_ram_bytes = 4096\n",
     )
     .expect("product");
     std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
 
-    let build_in = |store: &Path| -> Vec<u8> {
+    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
             .args([
                 "build",
@@ -345,21 +346,40 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
             String::from_utf8_lossy(&out.stderr)
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let line = stdout
-            .lines()
-            .find(|l| l.starts_with("fw.image"))
-            .unwrap_or_else(|| panic!("no fw.image line in stdout:\n{stdout}"));
-        let path = line
-            .split_whitespace()
-            .nth(1)
-            .expect("output path after port name");
-        std::fs::read(path).expect("read output bin")
+        let take = |port: &str| {
+            let line = stdout
+                .lines()
+                .find(|l| l.starts_with(port))
+                .unwrap_or_else(|| panic!("no {port} line in stdout:\n{stdout}"));
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .expect("output path after port name");
+            std::fs::read(path).expect("read output")
+        };
+        (
+            take("fw.image"),
+            take("fw.size_report"),
+            take("fw.size_summary"),
+            take("fw.manifest"),
+        )
     };
 
-    let bytes_a = build_in(&root.join("store-a"));
-    let bytes_b = build_in(&root.join("store-b"));
-    assert_eq!(bytes_a, b"MERGED:DUMMY-ELF-BYTES");
-    assert_eq!(bytes_a, bytes_b);
+    let (img_a, rep_a, sum_a, man_a) = build_in(&root.join("a/store"));
+    let (img_b, rep_b, sum_b, man_b) = build_in(&root.join("b/store"));
+    let mut expected = b"MERGED:".to_vec();
+    expected.extend_from_slice(&elf);
+    assert_eq!(img_a, expected);
+    assert_eq!(img_a, img_b);
+    assert_eq!(rep_a, rep_b);
+    assert_eq!(sum_a, sum_b);
+    assert_eq!(man_a, man_b);
+    let manifest: serde_json::Value = serde_json::from_slice(&man_a).expect("manifest json");
+    assert_eq!(manifest["format"], "gaia.firmware-manifest");
+    assert_eq!(manifest["target_triple"], "riscv32imac-unknown-none-elf");
+    assert_eq!(manifest["chip"], "esp32c5");
+    assert_eq!(manifest["elf"]["flash_bytes"], 16);
+    assert_eq!(manifest["image"]["size_bytes"], expected.len());
 }
 
 /// A `no_std` RISC-V board stating `[target].triple` wires a Rust component
@@ -553,8 +573,11 @@ cat "$elf" >> "$out"
     )
     .expect("board 16mb");
 
+    let elf_4mb = minimal_elf32(243, 0x4080_0000, [0x13; 16]);
+    let elf_16mb = minimal_elf32(94, 0x4037_8000, [0x20; 16]);
+
     std::fs::create_dir_all(root.join("components/app-4mb/elf")).expect("mkdir");
-    std::fs::write(root.join("components/app-4mb/elf/app"), b"RISCV-ELF-4MB").expect("elf 4mb");
+    std::fs::write(root.join("components/app-4mb/elf/app"), &elf_4mb).expect("elf 4mb");
     std::fs::write(
         root.join("components/app-4mb/component.toml"),
         "version = 1\nname = \"app-4mb\"\n[sources.elf]\npath = \"elf\"\n",
@@ -562,14 +585,14 @@ cat "$elf" >> "$out"
     .expect("comp 4mb");
 
     std::fs::create_dir_all(root.join("components/app-16mb/elf")).expect("mkdir");
-    std::fs::write(root.join("components/app-16mb/elf/app"), b"SECOND-ELF-16MB").expect("elf 16mb");
+    std::fs::write(root.join("components/app-16mb/elf/app"), &elf_16mb).expect("elf 16mb");
     std::fs::write(
         root.join("components/app-16mb/component.toml"),
         "version = 1\nname = \"app-16mb\"\n[sources.elf]\npath = \"elf\"\n",
     )
     .expect("comp 16mb");
 
-    let product = |small_cap: u64| {
+    let product = |small_cap: u64, small_flash_cap: u64| {
         format!(
             r#"version = 1
 name = "multi-mcu"
@@ -586,12 +609,14 @@ recipe = "esp-flash-prebuilt"
 
 [images.settings]
 chip = "esp32c5"
+target_triple = "riscv32imac-unknown-none-elf"
 flash_size = "4mb"
 flash_mode = "dio"
 flash_freq = "40mhz"
 xtal_freq = "48mhz"
 skip_padding = true
 max_bytes = {small_cap}
+max_flash_bytes = {small_flash_cap}
 
 [[images]]
 name = "mcu_large"
@@ -601,18 +626,20 @@ recipe = "esp-flash-prebuilt"
 
 [images.settings]
 chip = "esp32s3"
+target_triple = "custom-mcu-none-elf"
 flash_size = "16mb"
 flash_mode = "qio"
 flash_freq = "80mhz"
 skip_padding = true
 max_bytes = 16777216
+max_flash_bytes = 4096
 "#
         )
     };
-    std::fs::write(root.join("product.toml"), product(4_194_304)).expect("product");
+    std::fs::write(root.join("product.toml"), product(4_194_304, 4096)).expect("product");
     std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
 
-    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>) {
+    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
             .args([
                 "build",
@@ -639,20 +666,31 @@ max_bytes = 16777216
                 .find(|l| l.starts_with(port))
                 .unwrap_or_else(|| panic!("missing {port} in stdout:\n{stdout}"));
             let path = line.split_whitespace().nth(1).expect("output path");
-            std::fs::read(path).expect("read output bin")
+            std::fs::read(path).expect("read output")
         };
-        (take("mcu_small.image"), take("mcu_large.image"))
+        (
+            take("mcu_small.image"),
+            take("mcu_large.image"),
+            take("mcu_small.manifest"),
+            take("mcu_large.manifest"),
+        )
     };
 
-    let (small_a, large_a) = build_in(&root.join("a/store"));
-    let (small_b, large_b) = build_in(&root.join("b/store"));
-    assert_eq!(small_a, b"CHIP=esp32c5 SIZE=4mb ELF=RISCV-ELF-4MB");
-    assert_eq!(large_a, b"CHIP=esp32s3 SIZE=16mb ELF=SECOND-ELF-16MB");
+    let (small_a, large_a, small_man_a, large_man_a) = build_in(&root.join("a/store"));
+    let (small_b, large_b, small_man_b, large_man_b) = build_in(&root.join("b/store"));
+    let mut expect_small = b"CHIP=esp32c5 SIZE=4mb ELF=".to_vec();
+    expect_small.extend_from_slice(&elf_4mb);
+    let mut expect_large = b"CHIP=esp32s3 SIZE=16mb ELF=".to_vec();
+    expect_large.extend_from_slice(&elf_16mb);
+    assert_eq!(small_a, expect_small);
+    assert_eq!(large_a, expect_large);
     assert_eq!(small_a, small_b);
     assert_eq!(large_a, large_b);
+    assert_eq!(small_man_a, small_man_b);
+    assert_eq!(large_man_a, large_man_b);
 
-    // Lowering only mcu_small's cap fails that image's step by name.
-    std::fs::write(root.join("product.toml"), product(16)).expect("tight cap");
+    // Lowering only mcu_small's max_bytes cap fails that image's pack step.
+    std::fs::write(root.join("product.toml"), product(16, 4096)).expect("tight cap");
     let failed = Command::new(env!("CARGO_BIN_EXE_gaia"))
         .args([
             "build",
@@ -666,9 +704,31 @@ max_bytes = 16777216
         .env("GAIA_STORE", root.join("c/store"))
         .output()
         .expect("gaia build");
-    assert!(!failed.status.success(), "tight cap must fail");
+    assert!(!failed.status.success(), "tight max_bytes must fail");
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(stderr.contains("over max_bytes"), "{stderr}");
+
+    // Lowering only mcu_small's ELF max_flash_bytes fails gaia.size.elf.
+    std::fs::write(root.join("product.toml"), product(4_194_304, 8)).expect("tight flash");
+    let failed_elf = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+            "--tool",
+            &format!("espflash={}", stub.display()),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("d/store"))
+        .output()
+        .expect("gaia build");
+    assert!(
+        !failed_elf.status.success(),
+        "tight max_flash_bytes must fail"
+    );
+    let stderr = String::from_utf8_lossy(&failed_elf.stderr);
+    assert!(stderr.contains("max_flash_bytes"), "{stderr}");
 }
 
 /// Real `espflash` (when installed on PATH) packs a 4 MiB RISC-V ELF and a
@@ -782,7 +842,7 @@ max_bytes = 16777216
     .expect("product");
     std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
 
-    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>) {
+    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
             .args([
                 "build",
@@ -807,16 +867,29 @@ max_bytes = 16777216
                 .find(|l| l.starts_with(port))
                 .unwrap_or_else(|| panic!("missing {port} in stdout:\n{stdout}"));
             let path = line.split_whitespace().nth(1).expect("output path");
-            std::fs::read(path).expect("read output bin")
+            std::fs::read(path).expect("read output")
         };
-        (take("mcu_4mb.image"), take("mcu_16mb.image"))
+        (
+            take("mcu_4mb.image"),
+            take("mcu_16mb.image"),
+            take("mcu_4mb.manifest"),
+            take("mcu_16mb.manifest"),
+        )
     };
 
-    let (img_4mb_a, img_16mb_a) = build_in(&root.join("a/store"));
-    let (img_4mb_b, img_16mb_b) = build_in(&root.join("b/store"));
+    let (img_4mb_a, img_16mb_a, man_4mb_a, man_16mb_a) = build_in(&root.join("a/store"));
+    let (img_4mb_b, img_16mb_b, man_4mb_b, man_16mb_b) = build_in(&root.join("b/store"));
     assert!(img_4mb_a.len() > 1024 && img_4mb_a.len() <= 4_194_304);
     assert!(img_16mb_a.len() > 1024 && img_16mb_a.len() <= 16_777_216);
     assert_ne!(img_4mb_a, img_16mb_a);
     assert_eq!(img_4mb_a, img_4mb_b);
     assert_eq!(img_16mb_a, img_16mb_b);
+    assert_eq!(man_4mb_a, man_4mb_b);
+    assert_eq!(man_16mb_a, man_16mb_b);
+    let m4: serde_json::Value = serde_json::from_slice(&man_4mb_a).expect("4mb manifest");
+    let m16: serde_json::Value = serde_json::from_slice(&man_16mb_a).expect("16mb manifest");
+    assert_eq!(m4["chip"], "esp32c5");
+    assert_eq!(m4["image"]["size_bytes"], img_4mb_a.len());
+    assert_eq!(m16["chip"], "esp32s3");
+    assert_eq!(m16["image"]["size_bytes"], img_16mb_a.len());
 }
