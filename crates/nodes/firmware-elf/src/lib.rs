@@ -10,6 +10,7 @@ pub mod convert;
 pub mod elf_repro;
 pub mod esp_merged;
 pub mod image_compose;
+pub mod image_inspect;
 pub mod ofw1;
 pub mod ota;
 pub mod ota_delta;
@@ -35,6 +36,11 @@ pub use image_compose::{
     ComposedImageSegment, IMAGE_COMPOSE_FORMAT, IMAGE_COMPOSE_VERSION, ImageComposeInputs,
     ImageComposeManifest, compose_esp_merged_image, compose_image_artifacts,
     firmware_image_compose,
+};
+pub use image_inspect::{
+    DetectedPartitionPayload, IMAGE_INSPECT_FORMAT, IMAGE_INSPECT_VERSION, ImageInspectReport,
+    InspectedPartition, firmware_image_inspect, inspect_esp_merged_bytes,
+    render_image_inspect_markdown, render_image_inspect_svg,
 };
 pub use ofw1::{
     OFW1_HEADER_LEN, OFW1_HEADER_VERSION, OFW1_MAGIC, OFW1_META_FORMAT, OFW1_META_VERSION,
@@ -81,12 +87,13 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 12] = [
+pub const NODES: [&NodeRecord; 13] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
     &esp_merged::CHECK_ESP_MERGED_NODE,
     &image_compose::FIRMWARE_IMAGE_COMPOSE_NODE,
+    &image_inspect::FIRMWARE_IMAGE_INSPECT_NODE,
     &ofw1::FIRMWARE_OTA_HEADER_NODE,
     &ota::FIRMWARE_OTA_BUNDLE_NODE,
     &ota::CHECK_OTA_BUNDLE_NODE,
