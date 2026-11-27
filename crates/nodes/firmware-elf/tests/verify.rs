@@ -4,21 +4,28 @@
 //! auto-detection, store caching, and cross-store reproducibility.
 
 use gaia_firmware_elf::{
-    ElfLoadImage, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, LoadSegment,
-    PartitionVerifyEntry, check_firmware_image, md5_digest, to_intel_hex, to_srec, to_uf2,
-    verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
+    ElfLoadImage, EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
+    LoadSegment, OtaVerifyReport, PartitionVerifyEntry, check_firmware_image, check_ota_bundle,
+    firmware_ota_bundle, md5_digest, to_intel_hex, to_srec, to_uf2, verify_esp_bin,
+    verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::{Digest, Store};
 use gaia_types::{Artifact, ArtifactKind};
 
-fn build_esp_image(entry_addr: u32, segments: &[(u32, &[u8])], append_hash: bool) -> Vec<u8> {
+fn build_esp_image_with_chip(
+    chip_id: u16,
+    entry_addr: u32,
+    segments: &[(u32, &[u8])],
+    append_hash: bool,
+) -> Vec<u8> {
     let mut out = vec![0u8; 24];
     out[0] = 0xE9;
     out[1] = segments.len() as u8;
     out[2] = 0x02; // DIO
     out[3] = 0x20;
     out[4..8].copy_from_slice(&entry_addr.to_le_bytes());
+    out[12..14].copy_from_slice(&chip_id.to_le_bytes());
     out[23] = u8::from(append_hash);
 
     let mut xor_sum = 0xEFu8;
@@ -40,6 +47,36 @@ fn build_esp_image(entry_addr: u32, segments: &[(u32, &[u8])], append_hash: bool
         out.extend_from_slice(digest.as_bytes());
     }
     out
+}
+
+fn build_esp_image(entry_addr: u32, segments: &[(u32, &[u8])], append_hash: bool) -> Vec<u8> {
+    build_esp_image_with_chip(0x0000, entry_addr, segments, append_hash)
+}
+
+fn build_esp_app_desc(
+    secure_version: u32,
+    version: &str,
+    project_name: &str,
+    compile_time: &str,
+    compile_date: &str,
+    idf_ver: &str,
+    elf_sha256: [u8; 32],
+) -> [u8; 256] {
+    let mut desc = [0u8; 256];
+    desc[0..4].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    desc[4..8].copy_from_slice(&secure_version.to_le_bytes());
+    let put = |dst: &mut [u8], s: &str| {
+        let b = s.as_bytes();
+        let n = b.len().min(dst.len() - 1);
+        dst[..n].copy_from_slice(&b[..n]);
+    };
+    put(&mut desc[16..48], version);
+    put(&mut desc[48..80], project_name);
+    put(&mut desc[80..96], compile_time);
+    put(&mut desc[96..112], compile_date);
+    put(&mut desc[112..144], idf_ver);
+    desc[144..176].copy_from_slice(&elf_sha256);
+    desc
 }
 
 fn build_esp_merged_image(boot_offset: usize, app_offset: usize) -> Vec<u8> {
@@ -443,5 +480,139 @@ fn verifies_espressif_partition_table_md5_overlaps_and_app_bounds() {
     assert!(
         err_low.contains("overlaps partition table sector"),
         "{err_low}"
+    );
+}
+
+#[test]
+fn verifies_espressif_standalone_ota_app_desc_and_ota_bundle_integration() {
+    let elf_sha = [0xABu8; 32];
+    let app_desc = build_esp_app_desc(
+        3,
+        "2.1.0-rc1",
+        "sensor-node",
+        "12:34:56",
+        "Nov 26 2026",
+        "v5.3.1",
+        elf_sha,
+    );
+    let mut rodata = Vec::with_capacity(320);
+    rodata.extend_from_slice(&app_desc);
+    rodata.extend_from_slice(&[0x55; 64]);
+
+    let app = build_esp_image_with_chip(
+        0x0017,
+        0x4200_0020,
+        &[(0x3C00_0020, &rodata), (0x4080_0000, &[0x99; 128])],
+        true,
+    );
+    let sha = Digest::of_bytes(&app).hex();
+    let rep = verify_image_bytes(&app, &sha, "auto", 0).expect("valid standalone esp-app");
+    assert_eq!(rep.image_format, "esp-app");
+    assert_eq!(rep.esp_chip_id, Some(0x0017));
+    assert_eq!(rep.esp_segment_count, Some(2));
+    assert_eq!(rep.esp_images_verified, Some(1));
+    assert_eq!(rep.esp_hash_verified, Some(true));
+    assert_eq!(rep.entry_point.as_deref(), Some("0x42000020"));
+    assert_eq!(rep.payload_bytes, Some(448));
+
+    let expected_desc = EspAppDescriptor {
+        secure_version: 3,
+        version: "2.1.0-rc1".into(),
+        project_name: "sensor-node".into(),
+        compile_time: Some("12:34:56".into()),
+        compile_date: Some("Nov 26 2026".into()),
+        idf_ver: Some("v5.3.1".into()),
+        app_elf_sha256: Some("ab".repeat(32)),
+    };
+    assert_eq!(rep.esp_app_desc.as_ref(), Some(&expected_desc));
+
+    // Non-0xFF trailing byte after standalone app image fails closed.
+    let mut bad_tail = app.clone();
+    bad_tail.push(0x00);
+    let err_tail = verify_esp_bin(&bad_tail, &sha).expect_err("non-0xFF trailing bytes");
+    assert!(err_tail.contains("non-0xFF trailing bytes"), "{err_tail}");
+
+    // 0xFF-padded standalone OTA app image still verifies cleanly.
+    let mut padded = app.clone();
+    padded.extend_from_slice(&[0xFF; 16]);
+    let pad_rep = verify_esp_bin(&padded, &sha).expect("0xFF-padded standalone app");
+    assert_eq!(pad_rep.esp_app_desc.as_ref(), Some(&expected_desc));
+
+    // Malformed non-UTF-8 version string in esp_app_desc_t fails closed.
+    let mut bad_rodata = rodata.clone();
+    bad_rodata[16] = 0xFF;
+    let bad_utf8_app =
+        build_esp_image_with_chip(0x0017, 0x4200_0020, &[(0x3C00_0020, &bad_rodata)], true);
+    let err_utf8 = verify_esp_bin(&bad_utf8_app, &sha).expect_err("invalid utf8 in esp_app_desc");
+    assert!(
+        err_utf8.contains("esp_app_desc_t `version` is not valid UTF-8"),
+        "{err_utf8}"
+    );
+
+    // Packaging the standalone Espressif app into an OTA bundle verifies both
+    // the OTA CRC-32C/SHA-256 chunks AND the Espressif app header + esp_app_desc_t!
+    let work = tempfile::tempdir().expect("tempdir");
+    let store_path = work.path().join("store");
+    let store = Store::open(&store_path).expect("store");
+    let sp = store_path.display().to_string();
+
+    let app_file = work.path().join("app.bin");
+    std::fs::write(&app_file, &app).expect("write app");
+    let app_art = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store.put_file(&app_file).expect("put app").into(),
+    };
+    let (bundle, _manifest) = firmware_ota_bundle(
+        &sp,
+        app_art,
+        "mcu-alpha",
+        "riscv32imac-unknown-none-elf",
+        "2.1.0-rc1",
+        256,
+        &Ctx::new(),
+    )
+    .expect("ota bundle");
+    let want_board = "mcu-alpha".to_string();
+    let ver = check_ota_bundle(&sp, bundle, Some(&want_board), None, &Ctx::new())
+        .expect("check_ota_bundle");
+    let ver_report: OtaVerifyReport = serde_json::from_slice(
+        &std::fs::read(ver.object.path_in(&store).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert!(ver_report.verified);
+    assert_eq!(ver_report.esp_image_format.as_deref(), Some("esp-app"));
+    assert_eq!(ver_report.esp_chip_id, Some(0x0017));
+    assert_eq!(ver_report.esp_hash_verified, Some(true));
+    assert_eq!(ver_report.esp_app_desc.as_ref(), Some(&expected_desc));
+
+    // Packaging an Espressif app with a broken XOR checksum produces a valid
+    // OTA manifest hash, yet `gaia.check.ota-bundle` MUST fail closed on the
+    // corrupt Espressif header!
+    let mut corrupt_esp = app.clone();
+    corrupt_esp[40] ^= 0x01;
+    let corrupt_file = work.path().join("corrupt-app.bin");
+    std::fs::write(&corrupt_file, &corrupt_esp).expect("write corrupt");
+    let corrupt_art = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store.put_file(&corrupt_file).expect("put corrupt").into(),
+    };
+    let (corrupt_bundle, _) = firmware_ota_bundle(
+        &sp,
+        corrupt_art,
+        "mcu-alpha",
+        "riscv32imac-unknown-none-elf",
+        "2.1.0-rc1",
+        256,
+        &Ctx::new(),
+    )
+    .expect("bundle wraps bytes");
+    let err_ota = check_ota_bundle(&sp, corrupt_bundle, Some(&want_board), None, &Ctx::new())
+        .expect_err("check_ota_bundle must reject corrupt Espressif app");
+    assert!(
+        err_ota
+            .to_string()
+            .contains("OTA Espressif image verification failed")
+            && err_ota.to_string().contains("XOR checksum mismatch"),
+        "{err_ota}"
     );
 }

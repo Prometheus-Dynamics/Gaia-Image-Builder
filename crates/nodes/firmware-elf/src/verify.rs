@@ -19,11 +19,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const NAME: &str = "gaia.check.firmware-image";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const REPORT_FILE: &str = "image-verify.json";
 
 const ESP_IMAGE_MAGIC: u8 = 0xE9;
 const ESP_CHECKSUM_MAGIC: u8 = 0xEF;
+const ESP_APP_DESC_MAGIC: u32 = 0xABCD_5432;
+const ESP_APP_DESC_BYTES: usize = 256;
 const ESP_PART_TABLE_OFFSET: usize = 0x8000;
 const ESP_PART_TABLE_SECTOR_END: usize = 0x9000;
 const ESP_PART_TABLE_MAX_BYTES: usize = 0xC00;
@@ -35,6 +37,23 @@ const ESP_PART_EMPTY_MAGIC: [u8; 2] = [0xFF, 0xFF];
 pub const IMAGE_VERIFY_FORMAT: &str = "gaia.firmware-image-verify";
 /// Schema version of [`ImageVerifyReport`].
 pub const IMAGE_VERIFY_VERSION: u32 = 1;
+
+/// Parsed Espressif `esp_app_desc_t` header (`magic_word = 0xABCD5432`)
+/// embedded at the start of an app image's DROM/rodata segment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EspAppDescriptor {
+    pub secure_version: u32,
+    pub version: String,
+    pub project_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compile_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compile_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idf_ver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_elf_sha256: Option<String>,
+}
 
 /// One verified entry from an Espressif binary partition table (`0x8000`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,11 +87,17 @@ pub struct ImageVerifyReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_point: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_chip_id: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_segment_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esp_images_verified: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esp_hash_verified: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esp_partition_table_md5_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_app_desc: Option<EspAppDescriptor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partitions: Vec<PartitionVerifyEntry>,
 }
@@ -373,9 +398,12 @@ pub fn verify_intel_hex(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport,
         uf2_family_id: None,
         payload_bytes: Some(payload_bytes),
         entry_point,
+        esp_chip_id: None,
+        esp_segment_count: None,
         esp_images_verified: None,
         esp_hash_verified: None,
         esp_partition_table_md5_verified: None,
+        esp_app_desc: None,
         partitions: Vec::new(),
     })
 }
@@ -513,9 +541,12 @@ pub fn verify_srec(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, Stri
         uf2_family_id: None,
         payload_bytes: Some(payload_bytes),
         entry_point,
+        esp_chip_id: None,
+        esp_segment_count: None,
         esp_images_verified: None,
         esp_hash_verified: None,
         esp_partition_table_md5_verified: None,
+        esp_app_desc: None,
         partitions: Vec::new(),
     })
 }
@@ -613,18 +644,64 @@ pub fn verify_uf2(
         uf2_family_id,
         payload_bytes: Some(payload_bytes),
         entry_point: None,
+        esp_chip_id: None,
+        esp_segment_count: None,
         esp_images_verified: None,
         esp_hash_verified: None,
         esp_partition_table_md5_verified: None,
+        esp_app_desc: None,
         partitions: Vec::new(),
     })
+}
+
+fn cstr_field(bytes: &[u8], label: &str) -> Result<String, String> {
+    let nul = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    std::str::from_utf8(&bytes[..nul])
+        .map(String::from)
+        .map_err(|_| format!("esp_app_desc_t `{label}` is not valid UTF-8"))
+}
+
+/// Parses an Espressif `esp_app_desc_t` structure (256 bytes, magic
+/// `0xABCD5432`) from the start of a segment payload, if present.
+pub fn parse_esp_app_desc(seg_data: &[u8]) -> Result<Option<EspAppDescriptor>, String> {
+    if seg_data.len() < ESP_APP_DESC_BYTES {
+        return Ok(None);
+    }
+    let magic = u32::from_le_bytes([seg_data[0], seg_data[1], seg_data[2], seg_data[3]]);
+    if magic != ESP_APP_DESC_MAGIC {
+        return Ok(None);
+    }
+    let secure_version = u32::from_le_bytes([seg_data[4], seg_data[5], seg_data[6], seg_data[7]]);
+    let version = cstr_field(&seg_data[16..48], "version")?;
+    let project_name = cstr_field(&seg_data[48..80], "project_name")?;
+    let compile_time = Some(cstr_field(&seg_data[80..96], "time")?).filter(|s| !s.is_empty());
+    let compile_date = Some(cstr_field(&seg_data[96..112], "date")?).filter(|s| !s.is_empty());
+    let idf_ver = Some(cstr_field(&seg_data[112..144], "idf_ver")?).filter(|s| !s.is_empty());
+    let elf_sha = &seg_data[144..176];
+    let app_elf_sha256 = if elf_sha.iter().any(|&b| b != 0) {
+        Some(hex_bytes(elf_sha))
+    } else {
+        None
+    };
+    Ok(Some(EspAppDescriptor {
+        secure_version,
+        version,
+        project_name,
+        compile_time,
+        compile_date,
+        idf_ver,
+        app_elf_sha256,
+    }))
 }
 
 struct EspSingleResult {
     total_len: usize,
     payload_bytes: u64,
     entry_addr: u32,
+    chip_id: u16,
+    segment_count: u64,
     hash_verified: bool,
+    app_desc: Option<EspAppDescriptor>,
 }
 
 fn verify_esp_single_at(
@@ -653,6 +730,7 @@ fn verify_esp_single_at(
         ));
     }
     let entry_addr = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]);
+    let chip_id = u16::from_le_bytes([slice[12], slice[13]]);
     let hash_appended = slice[23];
     if hash_appended > 1 {
         return Err(format!(
@@ -663,6 +741,7 @@ fn verify_esp_single_at(
     let mut rel = 24usize;
     let mut xor_sum = ESP_CHECKSUM_MAGIC;
     let mut payload_bytes = 0u64;
+    let mut app_desc: Option<EspAppDescriptor> = None;
     for seg_idx in 0..seg_count {
         let hdr = slice.get(rel..rel + 8).ok_or_else(|| {
             format!("Espressif {label} at {offset:#x}: segment {seg_idx} header truncated")
@@ -678,6 +757,11 @@ fn verify_esp_single_at(
                 "Espressif {label} at {offset:#x}: segment {seg_idx} ({data_len} bytes) exceeds image size"
             )
         })?;
+        if app_desc.is_none()
+            && let Some(desc) = parse_esp_app_desc(seg_data)?
+        {
+            app_desc = Some(desc);
+        }
         for &b in seg_data {
             xor_sum ^= b;
         }
@@ -721,7 +805,10 @@ fn verify_esp_single_at(
         total_len,
         payload_bytes,
         entry_addr,
+        chip_id,
+        segment_count: seg_count as u64,
         hash_verified,
+        app_desc,
     })
 }
 
@@ -735,8 +822,11 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
     if has_part_table {
         let mut verified_count = 0u64;
         let mut total_payload = 0u64;
+        let mut total_segments = 0u64;
         let mut any_hash_verified = false;
         let mut app_entry: Option<u32> = None;
+        let mut app_chip_id: Option<u16> = None;
+        let mut app_desc: Option<EspAppDescriptor> = None;
 
         // Check standard 2nd-stage bootloader offsets (0x0000, 0x1000, 0x2000).
         for boot_off in [0x0000usize, 0x1000, 0x2000] {
@@ -750,7 +840,9 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
                 }
                 verified_count += 1;
                 total_payload = total_payload.saturating_add(res.payload_bytes);
+                total_segments = total_segments.saturating_add(res.segment_count);
                 any_hash_verified |= res.hash_verified;
+                app_chip_id.get_or_insert(res.chip_id);
                 break;
             }
         }
@@ -885,8 +977,13 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
                 entry.used_bytes = Some(used);
                 verified_count += 1;
                 total_payload = total_payload.saturating_add(res.payload_bytes);
+                total_segments = total_segments.saturating_add(res.segment_count);
                 any_hash_verified |= res.hash_verified;
                 app_entry.get_or_insert(res.entry_addr);
+                app_chip_id = Some(res.chip_id);
+                if app_desc.is_none() {
+                    app_desc = res.app_desc;
+                }
             }
             partitions.push(entry);
         }
@@ -910,9 +1007,12 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
             uf2_family_id: None,
             payload_bytes: Some(total_payload),
             entry_point: app_entry.map(|a| format!("{a:#010x}")),
+            esp_chip_id: app_chip_id,
+            esp_segment_count: Some(total_segments),
             esp_images_verified: Some(verified_count),
             esp_hash_verified: Some(any_hash_verified),
             esp_partition_table_md5_verified: Some(md5_verified),
+            esp_app_desc: app_desc,
             partitions,
         });
     }
@@ -936,9 +1036,12 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
         uf2_family_id: None,
         payload_bytes: Some(res.payload_bytes),
         entry_point: Some(format!("{:#010x}", res.entry_addr)),
+        esp_chip_id: Some(res.chip_id),
+        esp_segment_count: Some(res.segment_count),
         esp_images_verified: Some(1),
         esp_hash_verified: Some(res.hash_verified),
         esp_partition_table_md5_verified: None,
+        esp_app_desc: res.app_desc,
         partitions: Vec::new(),
     })
 }

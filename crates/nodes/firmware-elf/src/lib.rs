@@ -21,9 +21,9 @@ pub use ota::{
     check_ota_bundle, crc32c, firmware_ota_bundle, verify_ota_bundle_dir,
 };
 pub use verify::{
-    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, PartitionVerifyEntry,
-    check_firmware_image, detect_format, md5_digest, verify_esp_bin, verify_image_bytes,
-    verify_intel_hex, verify_srec, verify_uf2,
+    EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
+    PartitionVerifyEntry, check_firmware_image, detect_format, md5_digest, parse_esp_app_desc,
+    verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
 };
 
 use daedalus::prelude::*;
