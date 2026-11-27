@@ -459,3 +459,364 @@ fn nostd_riscv_board_triple_and_link_knobs_plan_into_esp_flash() {
         "{stdout}"
     );
 }
+
+/// Minimal 32-bit little-endian ELF32 with one `PT_LOAD` segment at `vaddr`.
+fn minimal_elf32(e_machine: u16, vaddr: u32, code: [u8; 16]) -> Vec<u8> {
+    let ehdr_size: u16 = 52;
+    let phdr_size: u16 = 32;
+    let code_off: u32 = u32::from(ehdr_size) + u32::from(phdr_size);
+    let mut elf = Vec::with_capacity(code_off as usize + code.len());
+    elf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    elf.extend_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    elf.extend_from_slice(&e_machine.to_le_bytes());
+    elf.extend_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
+    elf.extend_from_slice(&vaddr.to_le_bytes());
+    elf.extend_from_slice(&u32::from(ehdr_size).to_le_bytes());
+    elf.extend_from_slice(&0u32.to_le_bytes());
+    elf.extend_from_slice(&0u32.to_le_bytes());
+    elf.extend_from_slice(&ehdr_size.to_le_bytes());
+    elf.extend_from_slice(&phdr_size.to_le_bytes());
+    elf.extend_from_slice(&1u16.to_le_bytes());
+    elf.extend_from_slice(&0u16.to_le_bytes());
+    elf.extend_from_slice(&0u16.to_le_bytes());
+    elf.extend_from_slice(&0u16.to_le_bytes());
+    // PT_LOAD (1), PF_R | PF_X (5)
+    elf.extend_from_slice(&1u32.to_le_bytes());
+    elf.extend_from_slice(&code_off.to_le_bytes());
+    elf.extend_from_slice(&vaddr.to_le_bytes());
+    elf.extend_from_slice(&vaddr.to_le_bytes());
+    elf.extend_from_slice(&(code.len() as u32).to_le_bytes());
+    elf.extend_from_slice(&(code.len() as u32).to_le_bytes());
+    elf.extend_from_slice(&5u32.to_le_bytes());
+    elf.extend_from_slice(&4u32.to_le_bytes());
+    elf.extend_from_slice(&code);
+    elf
+}
+
+/// One `product.toml` packages multiple `esp-flash-prebuilt` images (with
+/// distinct architectures, chips, and per-image `flash_size` / `max_bytes`
+/// caps) in a single `gaia build` invocation, reproducibly across fresh stores,
+/// and enforces per-image size budgets independently.
+#[test]
+fn multi_image_product_packs_multiple_esp_flash_targets_with_per_image_caps() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let stub = root.join("espflash");
+    std::fs::write(
+        &stub,
+        r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--version" ]; then
+  echo 'espflash 4.7.0'
+  exit 0
+fi
+chip=""
+size=""
+elf=""
+out=""
+shift
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --chip) chip="$2"; shift 2 ;;
+    --flash-size) size="$2"; shift 2 ;;
+    --flash-mode|--flash-freq|--xtal-freq|--min-chip-rev|--bootloader|--partition-table|--partition-table-offset) shift 2 ;;
+    --skip-update-check|--merge|--skip-padding|--ignore-app-descriptor) shift ;;
+    *)
+      if [ -z "$elf" ]; then elf="$1"; else out="$1"; fi
+      shift
+      ;;
+  esac
+done
+printf 'CHIP=%s SIZE=%s ELF=' "$chip" "$size" > "$out"
+cat "$elf" >> "$out"
+"#,
+    )
+    .expect("stub");
+    let mut perms = std::fs::metadata(&stub).expect("meta").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&stub, perms).expect("chmod");
+
+    std::fs::create_dir_all(root.join("boards/mcu-4mb")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu-4mb/board.toml"),
+        "version = 1\nname = \"mcu-4mb\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board 4mb");
+    std::fs::create_dir_all(root.join("boards/mcu-16mb")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu-16mb/board.toml"),
+        "version = 1\nname = \"mcu-16mb\"\n[target]\narch = \"other32\"\nos = \"none\"\ntriple = \"custom-mcu-none-elf\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board 16mb");
+
+    std::fs::create_dir_all(root.join("components/app-4mb/elf")).expect("mkdir");
+    std::fs::write(root.join("components/app-4mb/elf/app"), b"RISCV-ELF-4MB").expect("elf 4mb");
+    std::fs::write(
+        root.join("components/app-4mb/component.toml"),
+        "version = 1\nname = \"app-4mb\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp 4mb");
+
+    std::fs::create_dir_all(root.join("components/app-16mb/elf")).expect("mkdir");
+    std::fs::write(root.join("components/app-16mb/elf/app"), b"SECOND-ELF-16MB").expect("elf 16mb");
+    std::fs::write(
+        root.join("components/app-16mb/component.toml"),
+        "version = 1\nname = \"app-16mb\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp 16mb");
+
+    let product = |small_cap: u64| {
+        format!(
+            r#"version = 1
+name = "multi-mcu"
+
+[components]
+app_4mb = "components/app-4mb/component.toml"
+app_16mb = "components/app-16mb/component.toml"
+
+[[images]]
+name = "mcu_small"
+board = "boards/mcu-4mb/board.toml"
+components = ["app_4mb"]
+recipe = "esp-flash-prebuilt"
+
+[images.settings]
+chip = "esp32c5"
+flash_size = "4mb"
+flash_mode = "dio"
+flash_freq = "40mhz"
+xtal_freq = "48mhz"
+skip_padding = true
+max_bytes = {small_cap}
+
+[[images]]
+name = "mcu_large"
+board = "boards/mcu-16mb/board.toml"
+components = ["app_16mb"]
+recipe = "esp-flash-prebuilt"
+
+[images.settings]
+chip = "esp32s3"
+flash_size = "16mb"
+flash_mode = "qio"
+flash_freq = "80mhz"
+skip_padding = true
+max_bytes = 16777216
+"#
+        )
+    };
+    std::fs::write(root.join("product.toml"), product(4_194_304)).expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+                "--tool",
+                &format!("espflash={}", stub.display()),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let take = |port: &str| {
+            let line = stdout
+                .lines()
+                .find(|l| l.starts_with(port))
+                .unwrap_or_else(|| panic!("missing {port} in stdout:\n{stdout}"));
+            let path = line.split_whitespace().nth(1).expect("output path");
+            std::fs::read(path).expect("read output bin")
+        };
+        (take("mcu_small.image"), take("mcu_large.image"))
+    };
+
+    let (small_a, large_a) = build_in(&root.join("a/store"));
+    let (small_b, large_b) = build_in(&root.join("b/store"));
+    assert_eq!(small_a, b"CHIP=esp32c5 SIZE=4mb ELF=RISCV-ELF-4MB");
+    assert_eq!(large_a, b"CHIP=esp32s3 SIZE=16mb ELF=SECOND-ELF-16MB");
+    assert_eq!(small_a, small_b);
+    assert_eq!(large_a, large_b);
+
+    // Lowering only mcu_small's cap fails that image's step by name.
+    std::fs::write(root.join("product.toml"), product(16)).expect("tight cap");
+    let failed = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+            "--tool",
+            &format!("espflash={}", stub.display()),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("c/store"))
+        .output()
+        .expect("gaia build");
+    assert!(!failed.status.success(), "tight cap must fail");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(stderr.contains("over max_bytes"), "{stderr}");
+}
+
+/// Real `espflash` (when installed on PATH) packs a 4 MiB RISC-V ELF and a
+/// 16 MiB second-architecture ELF from one `product.toml` in a single
+/// `gaia build` invocation, byte-reproducibly across two fresh stores.
+#[test]
+fn multi_image_product_packs_real_elf_fixtures_with_espflash() {
+    let found = Command::new("sh")
+        .args(["-c", "command -v espflash"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty());
+    if found.is_none() {
+        eprintln!("SKIPPED: espflash not installed on PATH");
+        return;
+    }
+
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let riscv_elf = minimal_elf32(
+        243,
+        0x4080_0000,
+        [
+            0x13, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x13, 0x00,
+            0x00, 0x00,
+        ],
+    );
+    let second_elf = minimal_elf32(
+        94,
+        0x4037_8000,
+        [
+            0xf0, 0x20, 0x00, 0x00, 0xf0, 0x20, 0x00, 0x00, 0xf0, 0x20, 0x00, 0x00, 0xf0, 0x20,
+            0x00, 0x00,
+        ],
+    );
+
+    std::fs::create_dir_all(root.join("boards/mcu-4mb")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu-4mb/board.toml"),
+        "version = 1\nname = \"mcu-4mb\"\n[target]\narch = \"riscv32\"\nos = \"none\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board 4mb");
+    std::fs::create_dir_all(root.join("boards/mcu-16mb")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu-16mb/board.toml"),
+        "version = 1\nname = \"mcu-16mb\"\n[target]\narch = \"other32\"\nos = \"none\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board 16mb");
+
+    std::fs::create_dir_all(root.join("components/app-4mb/elf")).expect("mkdir");
+    std::fs::write(root.join("components/app-4mb/elf/app"), &riscv_elf).expect("elf 4mb");
+    std::fs::write(
+        root.join("components/app-4mb/component.toml"),
+        "version = 1\nname = \"app-4mb\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp 4mb");
+
+    std::fs::create_dir_all(root.join("components/app-16mb/elf")).expect("mkdir");
+    std::fs::write(root.join("components/app-16mb/elf/app"), &second_elf).expect("elf 16mb");
+    std::fs::write(
+        root.join("components/app-16mb/component.toml"),
+        "version = 1\nname = \"app-16mb\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp 16mb");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "multi-mcu-real"
+
+[components]
+app_4mb = "components/app-4mb/component.toml"
+app_16mb = "components/app-16mb/component.toml"
+
+[[images]]
+name = "mcu_4mb"
+board = "boards/mcu-4mb/board.toml"
+components = ["app_4mb"]
+recipe = "esp-flash-prebuilt"
+
+[images.settings]
+chip = "esp32c5"
+flash_size = "4mb"
+flash_mode = "dio"
+flash_freq = "40mhz"
+xtal_freq = "48mhz"
+skip_padding = true
+ignore_app_descriptor = true
+max_bytes = 4194304
+
+[[images]]
+name = "mcu_16mb"
+board = "boards/mcu-16mb/board.toml"
+components = ["app_16mb"]
+recipe = "esp-flash-prebuilt"
+
+[images.settings]
+chip = "esp32s3"
+flash_size = "16mb"
+flash_mode = "dio"
+flash_freq = "80mhz"
+skip_padding = true
+ignore_app_descriptor = true
+max_bytes = 16777216
+"#,
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let take = |port: &str| {
+            let line = stdout
+                .lines()
+                .find(|l| l.starts_with(port))
+                .unwrap_or_else(|| panic!("missing {port} in stdout:\n{stdout}"));
+            let path = line.split_whitespace().nth(1).expect("output path");
+            std::fs::read(path).expect("read output bin")
+        };
+        (take("mcu_4mb.image"), take("mcu_16mb.image"))
+    };
+
+    let (img_4mb_a, img_16mb_a) = build_in(&root.join("a/store"));
+    let (img_4mb_b, img_16mb_b) = build_in(&root.join("b/store"));
+    assert!(img_4mb_a.len() > 1024 && img_4mb_a.len() <= 4_194_304);
+    assert!(img_16mb_a.len() > 1024 && img_16mb_a.len() <= 16_777_216);
+    assert_ne!(img_4mb_a, img_16mb_a);
+    assert_eq!(img_4mb_a, img_4mb_b);
+    assert_eq!(img_16mb_a, img_16mb_b);
+}
