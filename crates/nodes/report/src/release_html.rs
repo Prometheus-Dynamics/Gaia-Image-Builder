@@ -27,8 +27,8 @@ use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
 use crate::release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
     ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
-    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE,
-    WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, STACK_BUDGET_RELEASE_FILE,
+    STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
@@ -43,7 +43,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 9;
+const RECIPE_VERSION: u32 = 10;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -179,6 +179,8 @@ pub struct ReleaseHtmlInputs<'a> {
     pub firmware_sbom: Option<&'a FirmwareSbom>,
     pub memory_budget: Option<&'a Value>,
     pub memory_budget_svg: Option<&'a str>,
+    pub stack_budget: Option<&'a Value>,
+    pub stack_budget_svg: Option<&'a str>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -396,12 +398,44 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         if ok {
             let _ = write!(
                 out,
-                "<span class=\"pill pass\">MEM-BUDGET: PASS ({regs} regions, {warns} warn)</span>"
+                "<span class=\"pill pass\">MEM-BUDGET: PASS ({regs} regions, {warns} warn)</span> "
             );
         } else {
             let _ = write!(
                 out,
-                "<span class=\"pill fail\">MEM-BUDGET: FAIL ({fails}/{regs} overrun)</span>"
+                "<span class=\"pill fail\">MEM-BUDGET: FAIL ({fails}/{regs} overrun)</span> "
+            );
+        }
+    }
+    if let Some(sb) = inputs.stack_budget {
+        let ok = sb.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let present = sb
+            .get("section_present")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_b = sb
+            .get("max_stack_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let exc = sb
+            .get("exceeded_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if !present {
+            let cls = if ok { "warn" } else { "fail" };
+            let _ = write!(
+                out,
+                "<span class=\"pill {cls}\">STACK: MISSING .stack_sizes</span>"
+            );
+        } else if ok {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">STACK: PASS (max {max_b} B)</span>"
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">STACK: FAIL ({exc} exceeded, max {max_b} B)</span>"
             );
         }
     }
@@ -1466,6 +1500,96 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6k) ELF Stack Frame Budget (`gaia.stack-budget` v1 + `stack-budget.svg`)
+    if inputs.stack_budget.is_some() || inputs.stack_budget_svg.is_some() {
+        let badge = inputs.stack_budget.map(|sb| {
+            let ok = sb.get("passed").and_then(Value::as_bool).unwrap_or(false);
+            let present = sb
+                .get("section_present")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !present {
+                if ok {
+                    " <span class=\"pill warn\">MISSING .stack_sizes</span>"
+                } else {
+                    " <span class=\"pill fail\">MISSING .stack_sizes</span>"
+                }
+            } else if ok {
+                " <span class=\"pill pass\">PASS</span>"
+            } else {
+                " <span class=\"pill fail\">FAIL</span>"
+            }
+        });
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ELF Stack Frame Budget (<code>gaia.stack-budget</code> v1){}</h2>",
+            badge.unwrap_or("")
+        );
+        if let Some(sb) = inputs.stack_budget {
+            let arch = sb.get("arch").and_then(Value::as_str).unwrap_or("-");
+            let funcs = sb
+                .get("total_functions")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let max_b = sb
+                .get("max_stack_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cap_b = sb
+                .get("max_function_stack_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let exc = sb
+                .get("exceeded_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cap_txt = if cap_b > 0 {
+                format!("{cap_b} B")
+            } else {
+                "unlimited".into()
+            };
+            let _ = writeln!(
+                out,
+                "<p class=\"note\">Arch: <code>{}</code> | Functions: {funcs} | Heaviest Frame: <code>{max_b} B</code> | Cap: <code>{cap_txt}</code> | Exceeded: {exc}</p>",
+                escape_html(arch)
+            );
+            if let Some(rows) = sb.get("top_functions").and_then(Value::as_array)
+                && !rows.is_empty()
+            {
+                out.push_str("<table><thead><tr><th class=\"num\">#</th><th>Function</th><th>Crate</th><th>Address</th><th class=\"num\">Stack Frame (B)</th><th>Status</th></tr></thead><tbody>\n");
+                for (idx, f) in rows.iter().enumerate() {
+                    let sym = f.get("symbol").and_then(Value::as_str).unwrap_or("-");
+                    let cr = f.get("crate_name").and_then(Value::as_str).unwrap_or("-");
+                    let addr = f.get("addr_hex").and_then(Value::as_str).unwrap_or("-");
+                    let bytes = f.get("stack_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let exceeded = f.get("exceeded").and_then(Value::as_bool).unwrap_or(false);
+                    let (cls, txt) = if exceeded {
+                        ("fail", "FAIL")
+                    } else {
+                        ("pass", "PASS")
+                    };
+                    let _ = writeln!(
+                        out,
+                        "<tr><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{bytes}</td><td><span class=\"pill {cls}\">{txt}</span></td></tr>",
+                        idx + 1,
+                        escape_html(sym),
+                        escape_html(cr),
+                        escape_html(addr)
+                    );
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        if let Some(svg_raw) = inputs.stack_budget_svg
+            && let Ok(clean_svg) = sanitize_inline_svg(svg_raw)
+        {
+            out.push_str("<div class=\"svg-wrap\">\n");
+            out.push_str(&clean_svg);
+            out.push_str("\n</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2009,6 +2133,35 @@ pub fn report_release_html(
                     None
                 };
 
+            let stack_budget_val: Option<Value> = if root.join(STACK_BUDGET_RELEASE_FILE).is_file()
+            {
+                let raw = std::fs::read(root.join(STACK_BUDGET_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {STACK_BUDGET_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {STACK_BUDGET_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.stack-budget")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{STACK_BUDGET_RELEASE_FILE} has invalid format/version (expected `gaia.stack-budget` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
+            let stack_budget_svg_text: Option<String> =
+                if root.join(STACK_BUDGET_SVG_RELEASE_FILE).is_file() {
+                    let raw = std::fs::read_to_string(root.join(STACK_BUDGET_SVG_RELEASE_FILE))
+                        .map_err(|e| {
+                            fail(format!("reading {STACK_BUDGET_SVG_RELEASE_FILE}: {e}"))
+                        })?;
+                    Some(sanitize_inline_svg(&raw).map_err(fail)?)
+                } else {
+                    None
+                };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -2033,6 +2186,8 @@ pub fn report_release_html(
                 firmware_sbom: fw_sbom.as_ref(),
                 memory_budget: mem_budget_val.as_ref(),
                 memory_budget_svg: mem_budget_svg_text.as_deref(),
+                stack_budget: stack_budget_val.as_ref(),
+                stack_budget_svg: stack_budget_svg_text.as_deref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -2277,6 +2432,8 @@ mod tests {
             firmware_sbom: None,
             memory_budget: None,
             memory_budget_svg: None,
+            stack_budget: None,
+            stack_budget_svg: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));

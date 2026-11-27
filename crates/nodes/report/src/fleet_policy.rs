@@ -64,6 +64,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.sbom",
     "gaia.sbom-verify",
     "gaia.soak-summary",
+    "gaia.stack-budget",
     "gaia.symbol-audit",
     "gaia.web-bundle-verify",
 ];
@@ -516,6 +517,51 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Fail,
                     format!("passed=false ({fails} region overrun(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.stack-budget" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let present = val
+                    .get("section_present")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if present {
+                    let fns = val
+                        .get("total_functions")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let max_b = val
+                        .get("max_stack_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    (
+                        PolicyGateStatus::Pass,
+                        format!("{fns} functions, max frame {max_b} B"),
+                    )
+                } else {
+                    (
+                        PolicyGateStatus::Pass,
+                        ".stack_sizes absent (optional)".into(),
+                    )
+                }
+            }
+            Some(false) => {
+                let st = val
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("exceeded");
+                let exc = val
+                    .get("exceeded_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false (status={st}, exceeded={exc})"),
                 )
             }
             None => (

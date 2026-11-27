@@ -32,6 +32,7 @@ pub mod fleet_bench;
 pub mod fleet_budget;
 pub mod memory_budget;
 pub mod section_map;
+pub mod stack_budget;
 pub mod symbol_audit;
 
 pub use bench_compare::{
@@ -85,6 +86,12 @@ pub use section_map::{
     SECTION_MAP_VERSION, SectionMapReport, build_section_map, firmware_section_map,
     render_section_map_markdown,
 };
+pub use stack_budget::{
+    STACK_BUDGET_FORMAT, STACK_BUDGET_VERSION, StackBudgetOptions, StackBudgetReport,
+    StackBudgetStatus, StackCrateSummary, StackFrameEntry, analyze_stack_sizes_bytes,
+    check_stack_budget, decode_uleb128, firmware_stack_budget, render_stack_budget_markdown,
+    render_stack_budget_svg,
+};
 pub use symbol_audit::{
     SUPPORTED_SYMBOL_AUDIT_PROFILES, SYMBOL_AUDIT_FORMAT, SYMBOL_AUDIT_VERSION,
     SymbolAuditCrateSummary, SymbolAuditFinding, SymbolAuditReport, SymbolAuditRules,
@@ -95,7 +102,7 @@ pub use symbol_audit::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 13] = [
+pub const NODES: [&NodeRecord; 15] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
@@ -109,4 +116,6 @@ pub const NODES: [&NodeRecord; 13] = [
     &symbol_audit::CHECK_SYMBOL_AUDIT_NODE,
     &memory_budget::FIRMWARE_MEMORY_BUDGET_NODE,
     &memory_budget::CHECK_MEMORY_BUDGET_NODE,
+    &stack_budget::FIRMWARE_STACK_BUDGET_NODE,
+    &stack_budget::CHECK_STACK_BUDGET_NODE,
 ];

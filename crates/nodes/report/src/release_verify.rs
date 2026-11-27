@@ -27,8 +27,8 @@ use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
 use crate::release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
     ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
-    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE,
-    WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, STACK_BUDGET_RELEASE_FILE,
+    STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_html::sanitize_inline_svg;
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 10;
+const RECIPE_VERSION: u32 = 11;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -120,6 +120,10 @@ pub struct ReleaseVerifyReport {
     pub memory_budget_verified: bool,
     #[serde(default)]
     pub memory_budget_svg_verified: bool,
+    #[serde(default)]
+    pub stack_budget_verified: bool,
+    #[serde(default)]
+    pub stack_budget_svg_verified: bool,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -662,6 +666,38 @@ pub fn verify_release_dir(
         false
     };
 
+    let stack_budget_verified = if expected.contains_key(STACK_BUDGET_RELEASE_FILE) {
+        let raw = std::fs::read(root.join(STACK_BUDGET_RELEASE_FILE))
+            .map_err(|e| format!("reading `{STACK_BUDGET_RELEASE_FILE}`: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{STACK_BUDGET_RELEASE_FILE}`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.stack-budget")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "`{STACK_BUDGET_RELEASE_FILE}` has invalid format/version (expected `gaia.stack-budget` v1)"
+            ));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(format!(
+                "`{STACK_BUDGET_RELEASE_FILE}` is not marked `passed: true`"
+            ));
+        }
+        true
+    } else {
+        false
+    };
+
+    let stack_budget_svg_verified = if expected.contains_key(STACK_BUDGET_SVG_RELEASE_FILE) {
+        let raw = std::fs::read_to_string(root.join(STACK_BUDGET_SVG_RELEASE_FILE))
+            .map_err(|e| format!("reading `{STACK_BUDGET_SVG_RELEASE_FILE}`: {e}"))?;
+        sanitize_inline_svg(&raw)
+            .map_err(|e| format!("invalid `{STACK_BUDGET_SVG_RELEASE_FILE}`: {e}"))?;
+        true
+    } else {
+        false
+    };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -695,6 +731,8 @@ pub fn verify_release_dir(
         firmware_sbom_component_count,
         memory_budget_verified,
         memory_budget_svg_verified,
+        stack_budget_verified,
+        stack_budget_svg_verified,
         files: verified_files,
     })
 }

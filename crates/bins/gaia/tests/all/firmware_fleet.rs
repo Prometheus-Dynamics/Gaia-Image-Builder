@@ -6272,6 +6272,8 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
                 firmware_sbom: Some(&fw_sbom_art),
                 memory_budget: None,
                 memory_budget_svg: None,
+                stack_budget: None,
+                stack_budget_svg: None,
             },
             &Ctx::new(),
         )

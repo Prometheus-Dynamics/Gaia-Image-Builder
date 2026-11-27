@@ -44,7 +44,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 12;
+const RECIPE_VERSION: u32 = 13;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
@@ -80,6 +80,12 @@ pub const MEMORY_BUDGET_RELEASE_FILE: &str = "memory-budget.json";
 pub const MEMORY_BUDGET_SVG_RELEASE_FILE: &str = "memory-budget.svg";
 const MEMORY_BUDGET_FORMAT: &str = "gaia.memory-budget";
 const MEMORY_BUDGET_VERSION: u32 = 1;
+/// Canonical filename of an embedded `gaia.stack-budget` v1 report inside a release tree.
+pub const STACK_BUDGET_RELEASE_FILE: &str = "stack-budget.json";
+/// Canonical filename of an embedded dark-mode stack-frame budget SVG inside a release tree.
+pub const STACK_BUDGET_SVG_RELEASE_FILE: &str = "stack-budget.svg";
+const STACK_BUDGET_FORMAT: &str = "gaia.stack-budget";
+const STACK_BUDGET_VERSION: u32 = 1;
 
 /// Optional companion manifests and verification reports embedded into a
 /// `gaia.report.firmware-release` tree and covered by `SHA256SUMS`.
@@ -100,6 +106,8 @@ pub struct ReleaseExtras<'a> {
     pub firmware_sbom: Option<&'a Artifact>,
     pub memory_budget: Option<&'a Artifact>,
     pub memory_budget_svg: Option<&'a Artifact>,
+    pub stack_budget: Option<&'a Artifact>,
+    pub stack_budget_svg: Option<&'a Artifact>,
 }
 
 fn parse_names(text: &str) -> Vec<String> {
@@ -166,7 +174,9 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         symbol_audit,
         firmware_sbom,
         memory_budget,
-        memory_budget_svg
+        memory_budget_svg,
+        stack_budget,
+        stack_budget_svg
     ),
     outputs(release, sha256sums)
 )]
@@ -193,6 +203,8 @@ pub fn report_firmware_release(
     firmware_sbom: Option<&Artifact>,
     memory_budget: Option<&Artifact>,
     memory_budget_svg: Option<&Artifact>,
+    stack_budget: Option<&Artifact>,
+    stack_budget_svg: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
@@ -219,6 +231,8 @@ pub fn report_firmware_release(
             firmware_sbom,
             memory_budget,
             memory_budget_svg,
+            stack_budget,
+            stack_budget_svg,
         },
         cx,
     )
@@ -381,6 +395,8 @@ pub fn build_firmware_release_with_extras(
         firmware_sbom,
         memory_budget,
         memory_budget_svg,
+        stack_budget,
+        stack_budget_svg,
     } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
@@ -841,6 +857,51 @@ pub fn build_firmware_release_with_extras(
             None
         };
 
+    let stack_budget_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(sb_art) =
+        stack_budget
+    {
+        let obj = sb_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`stack_budget` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading stack_budget: {e}")))?;
+        let val: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|e| fail(format!("parsing stack_budget: {e}")))?;
+        let fmt = val.get("format").and_then(serde_json::Value::as_str);
+        let ver = val.get("version").and_then(serde_json::Value::as_u64);
+        if fmt != Some(STACK_BUDGET_FORMAT) || ver != Some(u64::from(STACK_BUDGET_VERSION)) {
+            return Err(fail(format!(
+                "stack_budget has format {fmt:?} version {ver:?}, expected `{STACK_BUDGET_FORMAT}` version {STACK_BUDGET_VERSION}"
+            )));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(fail(
+                "stack_budget report failed stack cap (`passed: false`)".into(),
+            ));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
+    let stack_budget_svg_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> =
+        if let Some(svg_art) = stack_budget_svg {
+            let obj = svg_art
+                .object
+                .object_ref()
+                .ok_or_else(|| fail("`stack_budget_svg` artifact is not in the store".into()))?;
+            let raw = std::fs::read(store.path(&obj))
+                .map_err(|e| fail(format!("reading stack_budget_svg: {e}")))?;
+            let text = std::str::from_utf8(&raw)
+                .map_err(|_| fail("stack_budget_svg is not valid UTF-8".into()))?;
+            crate::release_html::sanitize_inline_svg(text)
+                .map_err(|e| fail(format!("stack_budget_svg invalid: {e}")))?;
+            Some((obj, raw))
+        } else {
+            None
+        };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -889,6 +950,12 @@ pub fn build_firmware_release_with_extras(
     }
     if let Some((mbs_obj, _)) = &mem_budget_svg_checked {
         key = key.input("memory_budget_svg", mbs_obj.digest);
+    }
+    if let Some((sb_obj, _)) = &stack_budget_checked {
+        key = key.input("stack_budget", sb_obj.digest);
+    }
+    if let Some((sbs_obj, _)) = &stack_budget_svg_checked {
+        key = key.input("stack_budget_svg", sbs_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -1043,6 +1110,15 @@ pub fn build_firmware_release_with_extras(
                 write_file_0644(&root.join(MEMORY_BUDGET_SVG_RELEASE_FILE), mbs_raw)
                     .map_err(fail)?;
                 checksums.insert(MEMORY_BUDGET_SVG_RELEASE_FILE.into(), mbs_obj.digest.hex());
+            }
+            if let Some((sb_obj, sb_raw)) = &stack_budget_checked {
+                write_file_0644(&root.join(STACK_BUDGET_RELEASE_FILE), sb_raw).map_err(fail)?;
+                checksums.insert(STACK_BUDGET_RELEASE_FILE.into(), sb_obj.digest.hex());
+            }
+            if let Some((sbs_obj, sbs_raw)) = &stack_budget_svg_checked {
+                write_file_0644(&root.join(STACK_BUDGET_SVG_RELEASE_FILE), sbs_raw)
+                    .map_err(fail)?;
+                checksums.insert(STACK_BUDGET_SVG_RELEASE_FILE.into(), sbs_obj.digest.hex());
             }
 
             let mut sums = String::new();

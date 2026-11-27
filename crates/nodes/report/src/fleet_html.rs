@@ -36,7 +36,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.fleet-html";
-const RECIPE_VERSION: u32 = 3;
+const RECIPE_VERSION: u32 = 4;
 const HTML_FILE: &str = "fleet-dossier.html";
 
 const DARK_CSS: &str = r#":root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--pass:#2ea043;--fail:#f85149;--warn:#d29922;--accent:#58a6ff;--text-seg:#58a6ff;--rodata-seg:#a371f7;--data-seg:#f0883e;--bss-seg:#3fb950}
@@ -152,6 +152,8 @@ pub struct FleetHtmlInputs<'a> {
     pub image_inspect_svgs: &'a [String],
     pub memory_budgets: &'a [DigestedJsonSummary],
     pub memory_budget_svgs: &'a [String],
+    pub stack_budgets: &'a [DigestedJsonSummary],
+    pub stack_budget_svgs: &'a [String],
     pub changelog: Option<&'a ChangelogReport>,
     pub sha256sums: Option<&'a BTreeMap<String, String>>,
     pub provenance: &'a [FleetProvenanceEntry],
@@ -174,10 +176,12 @@ pub struct FleetHtmlArtifacts<'a> {
     pub image_inspect_svgs: &'a [Artifact],
     pub memory_budgets: &'a [Artifact],
     pub memory_budget_svgs: &'a [Artifact],
+    pub stack_budgets: &'a [Artifact],
+    pub stack_budget_svgs: &'a [Artifact],
     /// Unified fan-in of mixed per-target JSON (`gaia.release-verify`,
     /// `gaia.symbol-audit`, `gaia.bloat-diff`, `gaia.image-inspect`,
-    /// `gaia.memory-budget`, `gaia.changelog`) and inline SVG artifacts
-    /// (dispatched automatically and sorted canonically).
+    /// `gaia.memory-budget`, `gaia.stack-budget`, `gaia.changelog`) and inline
+    /// SVG artifacts (dispatched automatically and sorted canonically).
     pub target_reports: &'a [Artifact],
     pub sha256sums: Option<&'a Artifact>,
 }
@@ -266,6 +270,17 @@ fn compute_overall_verdict(inputs: &FleetHtmlInputs<'_>) -> (bool, usize, usize)
     for mb in inputs.memory_budgets {
         total += 1;
         if mb
+            .value
+            .get("passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            passed += 1;
+        }
+    }
+    for sb in inputs.stack_budgets {
+        total += 1;
+        if sb
             .value
             .get("passed")
             .and_then(Value::as_bool)
@@ -487,6 +502,28 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">MEM-BUDGET: {txt} ({ok_cnt}/{})</span>",
             inputs.memory_budgets.len()
+        );
+    }
+    if !inputs.stack_budgets.is_empty() {
+        let ok_cnt = inputs
+            .stack_budgets
+            .iter()
+            .filter(|s| {
+                s.value
+                    .get("passed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
+            .count();
+        let (cls, txt) = if ok_cnt == inputs.stack_budgets.len() {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">STACK: {txt} ({ok_cnt}/{})</span>",
+            inputs.stack_budgets.len()
         );
     }
     if let Some(cl) = inputs.changelog {
@@ -917,6 +954,9 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             if r.memory_budget_verified {
                 flags.push("mem-budget");
             }
+            if r.stack_budget_verified {
+                flags.push("stack-budget");
+            }
             let flags_txt = if flags.is_empty() {
                 "core release".into()
             } else {
@@ -1173,6 +1213,77 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 8b2) Per-Target ELF Stack Frame Budget Rollup (`gaia.stack-budget` v1 + `stack-budget.svg`)
+    if !inputs.stack_budgets.is_empty() || !inputs.stack_budget_svgs.is_empty() {
+        out.push_str("<section class=\"card\">\n<h2>ELF Stack Frame Budget Rollup (<code>gaia.stack-budget</code> v1)</h2>\n");
+        if !inputs.stack_budgets.is_empty() {
+            out.push_str("<table><thead><tr><th>ELF SHA-256</th><th>Arch</th><th class=\"num\">Functions</th><th>Heaviest Function</th><th class=\"num\">Max Frame (B)</th><th class=\"num\">Cap (B)</th><th class=\"num\">Exceeded</th><th>Status</th></tr></thead><tbody>\n");
+            for sb in inputs.stack_budgets {
+                let v = &sb.value;
+                let elf_sha = v
+                    .get("elf_sha256")
+                    .and_then(Value::as_str)
+                    .map(short_sha)
+                    .unwrap_or("-");
+                let arch = v.get("arch").and_then(Value::as_str).unwrap_or("-");
+                let funcs = v
+                    .get("total_functions")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let heaviest = v
+                    .get("heaviest_function")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let max_b = v
+                    .get("max_stack_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cap_b = v
+                    .get("max_function_stack_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cap_txt = if cap_b > 0 {
+                    cap_b.to_string()
+                } else {
+                    "-".into()
+                };
+                let exc = v.get("exceeded_count").and_then(Value::as_u64).unwrap_or(0);
+                let ok = v.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let present = v
+                    .get("section_present")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let (cls, txt) = if !present {
+                    (if ok { "warn" } else { "fail" }, "MISSING")
+                } else if ok {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td>{}</td><td class=\"num\">{funcs}</td><td><code>{}</code></td><td class=\"num\">{max_b}</td><td class=\"num\">{cap_txt}</td><td class=\"num\">{exc}</td><td><span class=\"pill {cls}\">{txt}</span></td></tr>",
+                    escape_html(elf_sha),
+                    escape_html(arch),
+                    escape_html(heaviest)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        if !inputs.stack_budget_svgs.is_empty() {
+            out.push_str("<div class=\"svg-grid\">\n");
+            for svg in inputs.stack_budget_svgs {
+                if let Ok(clean) = sanitize_inline_svg(svg) {
+                    out.push_str("<div class=\"svg-wrap\">\n");
+                    out.push_str(&clean);
+                    out.push_str("\n</div>\n");
+                }
+            }
+            out.push_str("</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 8c) Release Changelog (`gaia.changelog` v1)
     if let Some(cl) = inputs.changelog {
         let (cls, txt) = if cl.gates.overall_passed {
@@ -1414,6 +1525,8 @@ pub fn build_fleet_html(
         collect_sorted_refs("image_inspect_svgs", extras.image_inspect_svgs, &fail)?;
     let mb_objs = collect_sorted_refs("memory_budgets", extras.memory_budgets, &fail)?;
     let mb_svg_objs = collect_sorted_refs("memory_budget_svgs", extras.memory_budget_svgs, &fail)?;
+    let sb_objs = collect_sorted_refs("stack_budgets", extras.stack_budgets, &fail)?;
+    let sb_svg_objs = collect_sorted_refs("stack_budget_svgs", extras.stack_budget_svgs, &fail)?;
     let target_objs = collect_sorted_refs("target_reports", extras.target_reports, &fail)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("fleet_matrix", mat_obj.digest);
@@ -1461,6 +1574,12 @@ pub fn build_fleet_html(
     }
     for (i, o) in mb_svg_objs.iter().enumerate() {
         key = key.input(&format!("memory_budget_svg:{i}"), o.digest);
+    }
+    for (i, o) in sb_objs.iter().enumerate() {
+        key = key.input(&format!("stack_budget:{i}"), o.digest);
+    }
+    for (i, o) in sb_svg_objs.iter().enumerate() {
+        key = key.input(&format!("stack_budget_svg:{i}"), o.digest);
     }
     for (i, o) in target_objs.iter().enumerate() {
         key = key.input(&format!("target_report:{i}"), o.digest);
@@ -1773,6 +1892,40 @@ pub fn build_fleet_html(
                 memory_budget_svgs.push(sanitize_inline_svg(&raw).map_err(fail)?);
             }
 
+            let mut stack_budgets = Vec::with_capacity(sb_objs.len());
+            for (idx, o) in sb_objs.iter().enumerate() {
+                let hex = o.digest.hex();
+                provenance.push(FleetProvenanceEntry {
+                    entry: format!("stack-budget[{idx}].json"),
+                    role: "input:stack-budget".into(),
+                    sha256: hex.clone(),
+                });
+                let value = read_json_with_schema(
+                    &store,
+                    o,
+                    &format!("stack_budgets[{idx}]"),
+                    &["gaia.stack-budget"],
+                    1,
+                    &fail,
+                )?;
+                stack_budgets.push(DigestedJsonSummary {
+                    artifact_sha256: hex,
+                    value,
+                });
+            }
+
+            let mut stack_budget_svgs = Vec::with_capacity(sb_svg_objs.len());
+            for (idx, o) in sb_svg_objs.iter().enumerate() {
+                provenance.push(FleetProvenanceEntry {
+                    entry: format!("stack-budget[{idx}].svg"),
+                    role: "input:stack-budget-svg".into(),
+                    sha256: o.digest.hex(),
+                });
+                let raw = std::fs::read_to_string(store.path(o))
+                    .map_err(|e| fail(format!("reading stack_budget_svgs[{idx}]: {e}")))?;
+                stack_budget_svgs.push(sanitize_inline_svg(&raw).map_err(fail)?);
+            }
+
             // Auto-dispatch unified per-target fan-in artifacts (already sorted by digest).
             for (idx, o) in target_objs.iter().enumerate() {
                 let hex = o.digest.hex();
@@ -1799,6 +1952,15 @@ pub fn build_fleet_html(
                             sha256: hex,
                         });
                         memory_budget_svgs.push(clean);
+                    } else if lower.contains("stack frame budget")
+                        || lower.contains("stack-budget")
+                    {
+                        provenance.push(FleetProvenanceEntry {
+                            entry: format!("target-report[{idx}].stack-budget.svg"),
+                            role: "input:stack-budget-svg".into(),
+                            sha256: hex,
+                        });
+                        stack_budget_svgs.push(clean);
                     } else {
                         provenance.push(FleetProvenanceEntry {
                             entry: format!("target-report[{idx}].image-inspect.svg"),
@@ -1872,6 +2034,17 @@ pub fn build_fleet_html(
                             value: val,
                         });
                     }
+                    ("gaia.stack-budget", Some(1)) => {
+                        provenance.push(FleetProvenanceEntry {
+                            entry: format!("target-report[{idx}].stack-budget.json"),
+                            role: "input:stack-budget".into(),
+                            sha256: hex.clone(),
+                        });
+                        stack_budgets.push(DigestedJsonSummary {
+                            artifact_sha256: hex,
+                            value: val,
+                        });
+                    }
                     (CHANGELOG_FORMAT, Some(v)) if v == u64::from(CHANGELOG_VERSION) => {
                         let parsed: ChangelogReport = serde_json::from_value(val).map_err(|e| {
                             fail(format!("parsing target_reports[{idx}] changelog: {e}"))
@@ -1885,7 +2058,7 @@ pub fn build_fleet_html(
                     }
                     _ => {
                         return Err(fail(format!(
-                            "target_reports[{idx}] has unsupported format `{fmt}` version {ver:?} (expected gaia.release-verify, gaia.symbol-audit, gaia.bloat-diff, gaia.image-inspect, gaia.memory-budget, gaia.changelog v1, or sanitized SVG)"
+                            "target_reports[{idx}] has unsupported format `{fmt}` version {ver:?} (expected gaia.release-verify, gaia.symbol-audit, gaia.bloat-diff, gaia.image-inspect, gaia.memory-budget, gaia.stack-budget, gaia.changelog v1, or sanitized SVG)"
                         )));
                     }
                 }
@@ -1906,6 +2079,8 @@ pub fn build_fleet_html(
                 image_inspect_svgs: &image_inspect_svgs,
                 memory_budgets: &memory_budgets,
                 memory_budget_svgs: &memory_budget_svgs,
+                stack_budgets: &stack_budgets,
+                stack_budget_svgs: &stack_budget_svgs,
                 changelog: changelog.as_ref(),
                 sha256sums: sha256sums.as_ref(),
                 provenance: &provenance,
@@ -2237,6 +2412,8 @@ mod tests {
             firmware_sbom_component_count: Some(12),
             memory_budget_verified: true,
             memory_budget_svg_verified: true,
+            stack_budget_verified: true,
+            stack_budget_svg_verified: true,
             files: Vec::new(),
         };
         let sa1 = json!({
@@ -2397,6 +2574,8 @@ mod tests {
                     image_inspect_svgs: &[insvg_art],
                     memory_budgets: &[],
                     memory_budget_svgs: &[],
+                    stack_budgets: &[],
+                    stack_budget_svgs: &[],
                     target_reports: &[],
                     sha256sums: Some(&sum_art),
                 },
