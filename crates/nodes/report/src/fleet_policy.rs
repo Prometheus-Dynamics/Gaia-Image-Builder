@@ -368,6 +368,14 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 if let Some(esp_fmt) = val.get("esp_image_format").and_then(Value::as_str) {
                     let _ = write!(detail, ", esp={esp_fmt}");
                 }
+                if let Some(ofw) = val.get("ofw1").and_then(Value::as_object) {
+                    let tgt = ofw.get("target_id").and_then(Value::as_str).unwrap_or("?");
+                    let ver = ofw
+                        .get("firmware_version")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let _ = write!(detail, ", ofw1={tgt}@v{ver}");
+                }
                 (PolicyGateStatus::Pass, detail)
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),

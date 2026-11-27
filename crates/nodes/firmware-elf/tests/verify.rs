@@ -5,9 +5,9 @@
 
 use gaia_firmware_elf::{
     ElfLoadImage, EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
-    LoadSegment, OtaVerifyReport, PartitionVerifyEntry, check_firmware_image, check_ota_bundle,
-    firmware_ota_bundle, md5_digest, to_intel_hex, to_srec, to_uf2, verify_esp_bin,
-    verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
+    LoadSegment, Ofw1Location, OtaVerifyReport, PartitionVerifyEntry, check_firmware_image,
+    check_ota_bundle, firmware_ota_bundle, firmware_ota_header, md5_digest, to_intel_hex, to_srec,
+    to_uf2, verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::{Digest, Store};
@@ -614,5 +614,150 @@ fn verifies_espressif_standalone_ota_app_desc_and_ota_bundle_integration() {
             .contains("OTA Espressif image verification failed")
             && err_ota.to_string().contains("XOR checksum mismatch"),
         "{err_ota}"
+    );
+}
+
+#[test]
+fn ofw1_header_composes_with_standalone_espressif_app_and_ota_bundle_fail_closed() {
+    let app_desc = build_esp_app_desc(
+        2,
+        "4.2.0",
+        "guarded-app",
+        "10:20:30",
+        "Nov 26 2026",
+        "v5.3.1",
+        [0x77u8; 32],
+    );
+    let mut rodata = Vec::with_capacity(320);
+    rodata.extend_from_slice(&app_desc);
+    rodata.extend_from_slice(&[0x22; 64]);
+    let esp_app = build_esp_image_with_chip(
+        0x0017,
+        0x4200_0020,
+        &[(0x3C00_0020, &rodata), (0x4080_0000, &[0x88; 96])],
+        true,
+    );
+
+    let work = tempfile::tempdir().expect("tempdir");
+    let store_path = work.path().join("store");
+    let store = Store::open(&store_path).expect("store");
+    let sp = store_path.display().to_string();
+
+    let raw_path = work.path().join("app.bin");
+    std::fs::write(&raw_path, &esp_app).expect("write");
+    let raw_art = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store.put_file(&raw_path).expect("put").into(),
+    };
+
+    // 1) Trailer placement keeps offset 0 at 0xE9 while stamping 40-byte OFW1 at the end.
+    let (stamped, _hdr) = firmware_ota_header(
+        &sp,
+        raw_art.clone(),
+        "mcu-guarded",
+        1,
+        5,
+        104,
+        "trailer",
+        &Ctx::new(),
+    )
+    .expect("stamp trailer");
+    let (bundle, _) = firmware_ota_bundle(
+        &sp,
+        stamped.clone(),
+        "mcu-guarded",
+        "riscv32imac-unknown-none-elf",
+        "4.2.0",
+        256,
+        &Ctx::new(),
+    )
+    .expect("ota bundle");
+    let want_board = "mcu-guarded".to_string();
+    let ver = check_ota_bundle(&sp, bundle, Some(&want_board), None, &Ctx::new())
+        .expect("check_ota_bundle trailer");
+    let rep: OtaVerifyReport = serde_json::from_slice(
+        &std::fs::read(ver.object.path_in(&store).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert!(rep.verified);
+    let ofw = rep.ofw1.as_ref().expect("ofw1 metadata present");
+    assert_eq!(ofw.location, Ofw1Location::Trailer);
+    assert_eq!(ofw.target_id, "mcu-guarded");
+    assert_eq!(ofw.hw_rev_min, 1);
+    assert_eq!(ofw.hw_rev_max, 5);
+    assert_eq!(ofw.firmware_version, 104);
+    assert_eq!(ofw.payload_len as usize, esp_app.len() + 40);
+    // Inner Espressif app + esp_app_desc_t ALSO verified simultaneously!
+    assert_eq!(rep.esp_image_format.as_deref(), Some("esp-app"));
+    assert_eq!(rep.esp_chip_id, Some(0x0017));
+    assert_eq!(rep.esp_hash_verified, Some(true));
+    assert_eq!(
+        rep.esp_app_desc.as_ref().map(|d| d.project_name.as_str()),
+        Some("guarded-app")
+    );
+
+    // 2) Prepend placement also verifies BOTH OFW1 and inner Espressif app!
+    let (prep_img, _) = firmware_ota_header(
+        &sp,
+        raw_art,
+        "mcu-guarded",
+        2,
+        2,
+        105,
+        "prepend",
+        &Ctx::new(),
+    )
+    .expect("stamp prepend");
+    let (prep_bun, _) = firmware_ota_bundle(
+        &sp,
+        prep_img,
+        "mcu-guarded",
+        "riscv32imac-unknown-none-elf",
+        "4.2.0",
+        256,
+        &Ctx::new(),
+    )
+    .expect("prep bundle");
+    let prep_ver = check_ota_bundle(&sp, prep_bun, Some(&want_board), None, &Ctx::new())
+        .expect("check_ota_bundle prepend");
+    let prep_rep: OtaVerifyReport = serde_json::from_slice(
+        &std::fs::read(prep_ver.object.path_in(&store).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert_eq!(
+        prep_rep.ofw1.as_ref().map(|o| o.location),
+        Some(Ofw1Location::Prepend)
+    );
+    assert_eq!(prep_rep.esp_image_format.as_deref(), Some("esp-app"));
+
+    // 3) Single-bit flip in the OFW1 CRC-32C fails closed inside check_ota_bundle
+    //    even when wrapped inside a freshly generated valid ota-manifest.json!
+    let mut bad_ofw =
+        std::fs::read(stamped.object.path_in(&store).expect("stamped in store")).expect("read");
+    let last = bad_ofw.len() - 1;
+    bad_ofw[last] ^= 0x01;
+    let bad_path = work.path().join("bad-ofw.bin");
+    std::fs::write(&bad_path, &bad_ofw).expect("write bad");
+    let bad_art = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store.put_file(&bad_path).expect("put bad").into(),
+    };
+    let (bad_bun, _) = firmware_ota_bundle(
+        &sp,
+        bad_art,
+        "mcu-guarded",
+        "riscv32imac-unknown-none-elf",
+        "4.2.0",
+        256,
+        &Ctx::new(),
+    )
+    .expect("wrap bad bytes");
+    let err = check_ota_bundle(&sp, bad_bun, Some(&want_board), None, &Ctx::new())
+        .expect_err("corrupt OFW1 trailer must fail closed");
+    assert!(
+        err.to_string()
+            .contains("OTA OFW1 header verification failed")
+            && err.to_string().contains("CRC-32C mismatch"),
+        "{err}"
     );
 }

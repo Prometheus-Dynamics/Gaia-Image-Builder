@@ -7,6 +7,7 @@
 //! vendor flashing tools.
 
 pub mod convert;
+pub mod ofw1;
 pub mod ota;
 pub mod verify;
 
@@ -14,6 +15,11 @@ pub use convert::{
     ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
     UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
     to_intel_hex, to_srec, to_uf2,
+};
+pub use ofw1::{
+    OFW1_HEADER_LEN, OFW1_HEADER_VERSION, OFW1_MAGIC, OFW1_META_FORMAT, OFW1_META_VERSION,
+    OFW1_TARGET_LEN, Ofw1Decoded, Ofw1HeaderInfo, Ofw1Location, decode_ofw1_header,
+    detect_and_verify_ofw1, encode_ofw1_header, firmware_ota_header, stamp_ofw1_image,
 };
 pub use ota::{
     DEFAULT_OTA_CHUNK_SIZE, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT,
@@ -40,9 +46,10 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 4] = [
+pub const NODES: [&NodeRecord; 5] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
+    &ofw1::FIRMWARE_OTA_HEADER_NODE,
     &ota::FIRMWARE_OTA_BUNDLE_NODE,
     &ota::CHECK_OTA_BUNDLE_NODE,
 ];

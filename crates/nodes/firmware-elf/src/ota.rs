@@ -12,6 +12,7 @@
 //! payload or manifest, extra/missing files, symlinks, or board/target
 //! mismatch.
 
+use crate::ofw1::{Ofw1HeaderInfo, detect_and_verify_ofw1};
 use crate::verify::{EspAppDescriptor, verify_esp_bin};
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -24,7 +25,7 @@ use std::path::{Component, Path};
 const MAKE_NAME: &str = "gaia.firmware.ota-bundle";
 const CHECK_NAME: &str = "gaia.check.ota-bundle";
 const MAKE_RECIPE_VERSION: u32 = 1;
-const CHECK_RECIPE_VERSION: u32 = 2;
+const CHECK_RECIPE_VERSION: u32 = 3;
 const BUNDLE_DIR: &str = "ota-bundle";
 const IMAGE_FILE: &str = "firmware.bin";
 const MANIFEST_FILE: &str = "ota-manifest.json";
@@ -132,6 +133,8 @@ pub struct OtaVerifyReport {
     pub esp_hash_verified: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esp_app_desc: Option<EspAppDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ofw1: Option<Ofw1HeaderInfo>,
 }
 
 fn write_file_0644(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -412,14 +415,25 @@ pub fn verify_ota_bundle_dir(
         ));
     }
 
+    // Automatically verify any stamped 40-byte `OFW1` anti-downgrade /
+    // target-compatibility trailer or prepended header.
+    let (ofw1, inner_bytes): (Option<Ofw1HeaderInfo>, &[u8]) =
+        match detect_and_verify_ofw1(&image_bytes)
+            .map_err(|e| format!("OTA OFW1 header verification failed: {e}"))?
+        {
+            Some((info, inner)) => (Some(info), inner),
+            None => (None, image_bytes.as_slice()),
+        };
+
     // Automatically verify Espressif standalone app (`0xE9` at offset 0) or
     // merged flash (`0xAA 0x50` partition table at `0x8000`) payloads so
     // corrupt headers, segment bounds, XOR checksums, appended SHA-256, or
     // malformed `esp_app_desc_t` fail closed at OTA verification time.
-    let is_espressif = image_bytes.first() == Some(&0xE9)
-        || (image_bytes.len() >= 0x8020 && image_bytes[0x8000..0x8002] == [0xAA, 0x50]);
+    let is_espressif = inner_bytes.first() == Some(&0xE9)
+        || (inner_bytes.len() >= 0x8020 && inner_bytes[0x8000..0x8002] == [0xAA, 0x50]);
     let (esp_image_format, esp_chip_id, esp_hash_verified, esp_app_desc) = if is_espressif {
-        let esp = verify_esp_bin(&image_bytes, &actual_sha)
+        let inner_sha = Digest::of_bytes(inner_bytes).hex();
+        let esp = verify_esp_bin(inner_bytes, &inner_sha)
             .map_err(|e| format!("OTA Espressif image verification failed: {e}"))?;
         (
             Some(esp.image_format),
@@ -448,6 +462,7 @@ pub fn verify_ota_bundle_dir(
         esp_chip_id,
         esp_hash_verified,
         esp_app_desc,
+        ofw1,
     })
 }
 
