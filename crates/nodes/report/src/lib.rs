@@ -80,10 +80,12 @@ pub use fleet_policy::{
     evaluate_gate_payloads, render_fleet_policy_markdown,
 };
 pub use hardware_proof::{
-    HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERSION, HardwareProofAnomalies, HardwareProofBenchRow,
-    HardwareProofClip, HardwareProofFlashedImage, HardwareProofRawInputs, HardwareProofReport,
-    HardwareProofRepro, assemble_hardware_proof, render_hardware_proof_html,
-    render_hardware_proof_markdown, report_hardware_proof,
+    HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT, HARDWARE_PROOF_VERIFY_VERSION,
+    HARDWARE_PROOF_VERSION, HardwareProofAnomalies, HardwareProofBenchRow, HardwareProofClip,
+    HardwareProofFlashedImage, HardwareProofRawInputs, HardwareProofReport, HardwareProofRepro,
+    HardwareProofVerifyReport, assemble_hardware_proof, check_hardware_proof,
+    compute_dossier_sha256, render_hardware_proof_html, render_hardware_proof_markdown,
+    report_hardware_proof, verify_hardware_proof,
 };
 pub use masking::{MASK, is_secret_name, mask_url, mask_value};
 pub use model::{
@@ -154,7 +156,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 20] = [
+pub const NODES: [&NodeRecord; 21] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
@@ -173,6 +175,7 @@ pub const NODES: [&NodeRecord; 20] = [
     &fleet_matrix::REPORT_FLEET_MATRIX_NODE,
     &fleet_policy::CHECK_FLEET_POLICY_NODE,
     &hardware_proof::REPORT_HARDWARE_PROOF_NODE,
+    &hardware_proof::CHECK_HARDWARE_PROOF_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
 ];

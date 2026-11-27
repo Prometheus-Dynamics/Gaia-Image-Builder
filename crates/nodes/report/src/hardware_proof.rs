@@ -19,32 +19,42 @@
 
 use crate::clip_bundle::{
     CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION, ClipManifest,
-    ClipVerifyReport, validate_frame_geometry,
+    ClipVerifyReport, validate_frame_geometry, verify_clip_bundle_dir,
 };
 use crate::flash_manifest::{
-    FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashManifest, UsbMatch,
+    FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashManifest, UsbMatch,
+    crc32c as flash_crc32c,
 };
 use crate::release_html::escape_html;
 use daedalus::prelude::*;
+use gaia_sign::minisign::{self, PublicKey};
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
-use gaia_store::Digest;
-use gaia_types::{Artifact, ArtifactKind};
+use gaia_store::{Digest, file_digest};
+use gaia_types::{Artifact, ArtifactKind, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const NAME: &str = "gaia.report.hardware-proof";
+const CHECK_NAME: &str = "gaia.check.hardware-proof";
 const RECIPE_VERSION: u32 = 1;
+const CHECK_RECIPE_VERSION: u32 = 1;
 const REPORT_FILE: &str = "hardware-proof.json";
 const SUMMARY_FILE: &str = "hardware-proof.md";
 const HTML_FILE: &str = "hardware-proof.html";
+const VERIFY_FILE: &str = "hardware-proof-verify.json";
 
 /// Schema identifier of [`HardwareProofReport`].
 pub const HARDWARE_PROOF_FORMAT: &str = "gaia.hardware-proof";
 /// Schema version of [`HardwareProofReport`].
 pub const HARDWARE_PROOF_VERSION: u32 = 1;
+
+/// Schema identifier of [`HardwareProofVerifyReport`].
+pub const HARDWARE_PROOF_VERIFY_FORMAT: &str = "gaia.hardware-proof-verify";
+/// Schema version of [`HardwareProofVerifyReport`].
+pub const HARDWARE_PROOF_VERIFY_VERSION: u32 = 1;
 
 const DARK_CSS: &str = r#":root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--pass:#2ea043;--fail:#f85149;--warn:#d29922;--accent:#58a6ff}
 *{box-sizing:border-box}
@@ -663,14 +673,7 @@ pub fn assemble_hardware_proof(
     let passed = violations.is_empty();
 
     // Tamper-evident canonical dossier SHA-256 over sorted input digests + product + verdict.
-    let mut canon = String::new();
-    let _ = writeln!(canon, "{HARDWARE_PROOF_FORMAT}:{HARDWARE_PROOF_VERSION}");
-    let _ = writeln!(canon, "product={product}");
-    let _ = writeln!(canon, "passed={passed}");
-    for (k, v) in &input_digests {
-        let _ = writeln!(canon, "input.{k}={v}");
-    }
-    let dossier_sha256 = Digest::of_bytes(canon.as_bytes()).hex();
+    let dossier_sha256 = compute_dossier_sha256(product, passed, &input_digests);
 
     Ok(HardwareProofReport {
         format: HARDWARE_PROOF_FORMAT.into(),
@@ -1204,6 +1207,447 @@ pub fn report_hardware_proof(
     ))
 }
 
+/// Computes the canonical tamper-evident `dossier_sha256` over product,
+/// verdict, and sorted input artifact SHA-256 digests.
+pub fn compute_dossier_sha256(
+    product: &str,
+    passed: bool,
+    input_digests: &BTreeMap<String, String>,
+) -> String {
+    let mut canon = String::new();
+    let _ = writeln!(canon, "{HARDWARE_PROOF_FORMAT}:{HARDWARE_PROOF_VERSION}");
+    let _ = writeln!(canon, "product={product}");
+    let _ = writeln!(canon, "passed={passed}");
+    for (k, v) in input_digests {
+        let _ = writeln!(canon, "input.{k}={v}");
+    }
+    Digest::of_bytes(canon.as_bytes()).hex()
+}
+
+/// Deterministic fail-closed offline verification report (`hardware-proof-verify.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardwareProofVerifyReport {
+    pub format: String,
+    pub version: u32,
+    pub verified: bool,
+    pub product: String,
+    pub dossier_sha256: String,
+    pub proof_sha256: String,
+    pub flashed_image_count: usize,
+    pub flashed_files_verified: bool,
+    pub clip_verified: bool,
+    pub elf_repro_verified: bool,
+    pub bench_row_count: usize,
+    pub zero_anomalies: bool,
+    pub signature_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_id: Option<String>,
+}
+
+fn parse_trusted_keys(text: &str) -> Result<Vec<PublicKey>, String> {
+    let lines: Vec<String> = text
+        .lines()
+        .flat_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("untrusted comment:") {
+                Vec::new()
+            } else {
+                trimmed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        return Err("no trusted public key given in `trusted`".into());
+    }
+    lines
+        .iter()
+        .map(|k| PublicKey::parse(k))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("invalid trusted public key: {e}"))
+}
+
+fn is_plain_relpath(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains('\\')
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn forbid_symlinks_in_tree(dir: &Path, rel_prefix: &str) -> Result<(), String> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("reading directory `{rel_prefix}`: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("iterating directory `{rel_prefix}`: {e}"))?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Err("non-UTF-8 filename in proof tree".into());
+        };
+        let rel = if rel_prefix.is_empty() {
+            name_str.to_string()
+        } else {
+            format!("{rel_prefix}/{name_str}")
+        };
+        let meta =
+            std::fs::symlink_metadata(entry.path()).map_err(|e| format!("stat `{rel}`: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("symlink `{rel}` is forbidden in proof tree"));
+        }
+        if meta.is_dir() {
+            forbid_symlinks_in_tree(&entry.path(), &rel)?;
+        } else if !meta.is_file() {
+            return Err(format!(
+                "non-regular file `{rel}` is forbidden in proof tree"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fail-closed offline verifier for a `gaia.hardware-proof` v1 dossier.
+///
+/// Re-computes `dossier_sha256`, confirms zero drops/underruns/anomalies across
+/// both the summary and every benchmark row, optionally verifies every flashed
+/// firmware image inside `release_root` (SHA-256, Castagnoli CRC-32C, byte
+/// length, zero symlinks/traversal), optionally verifies `clip_bundle_root`
+/// against `proof.clip`, and optionally verifies a minisign signature over the
+/// dossier JSON bytes.
+pub fn verify_hardware_proof(
+    proof_bytes: &[u8],
+    release_root: Option<&Path>,
+    clip_bundle_root: Option<&Path>,
+    signature_text: Option<&str>,
+    trusted: Option<&str>,
+) -> Result<HardwareProofVerifyReport, String> {
+    let proof_sha256 = Digest::of_bytes(proof_bytes).hex();
+    let trusted_trimmed = trusted.map(str::trim).filter(|s| !s.is_empty());
+
+    let (signature_verified, signing_key_id) = match (signature_text, trusted_trimmed) {
+        (Some(sig), Some(keys_text)) => {
+            let keys = parse_trusted_keys(keys_text)?;
+            let (key, _) = minisign::verify(proof_bytes, sig, &keys)
+                .map_err(|e| format!("hardware-proof signature verification failed: {e}"))?;
+            (true, Some(key.id_hex()))
+        }
+        (Some(_), None) => {
+            return Err("a `signature` artifact was given without `trusted` public key(s)".into());
+        }
+        (None, Some(_)) => {
+            return Err("`trusted` public key(s) were given without a `signature` artifact".into());
+        }
+        (None, None) => (false, None),
+    };
+
+    let report: HardwareProofReport = serde_json::from_slice(proof_bytes)
+        .map_err(|e| format!("parsing hardware-proof dossier: {e}"))?;
+    if report.format != HARDWARE_PROOF_FORMAT || report.version != HARDWARE_PROOF_VERSION {
+        return Err(format!(
+            "hardware-proof has format `{}` version {}, expected `{HARDWARE_PROOF_FORMAT}` version {HARDWARE_PROOF_VERSION}",
+            report.format, report.version
+        ));
+    }
+    if report.product.trim().is_empty() {
+        return Err("hardware-proof `product` is empty".into());
+    }
+
+    let expected_dossier =
+        compute_dossier_sha256(&report.product, report.passed, &report.input_digests);
+    if report.dossier_sha256 != expected_dossier {
+        return Err(format!(
+            "hardware-proof `dossier_sha256` mismatch (recorded {}, recomputed {expected_dossier})",
+            report.dossier_sha256
+        ));
+    }
+
+    let mut problems = Vec::new();
+    if !report.passed {
+        problems.push("hardware-proof is marked passed=false".into());
+    }
+    if !report.violations.is_empty() {
+        problems.push(format!(
+            "hardware-proof records {} violation(s): {}",
+            report.violations.len(),
+            report.violations.join("; ")
+        ));
+    }
+    if !report.anomalies.zero_anomalies
+        || report.anomalies.total_dropped_frames > 0
+        || report.anomalies.total_underruns > 0
+        || report.anomalies.total_anomalies > 0
+        || !report.anomalies.messages.is_empty()
+    {
+        problems.push(format!(
+            "non-zero drops/underruns/anomalies (drops={}, underruns={}, anomalies={}, msgs={})",
+            report.anomalies.total_dropped_frames,
+            report.anomalies.total_underruns,
+            report.anomalies.total_anomalies,
+            report.anomalies.messages.len()
+        ));
+    }
+    if report.flashed_images.is_empty() {
+        problems.push("hardware-proof lists zero flashed images".into());
+    }
+    if report.bench_rows.is_empty() {
+        problems.push("hardware-proof lists zero benchmark rows".into());
+    }
+    for (idx, r) in report.bench_rows.iter().enumerate() {
+        if !r.passed || r.dropped_frames > 0 || r.underruns > 0 || r.anomaly_count > 0 {
+            problems.push(format!(
+                "bench_rows[{idx}] (`{}`) failed zero-anomaly check (passed={}, drops={}, underruns={}, anomalies={})",
+                r.board, r.passed, r.dropped_frames, r.underruns, r.anomaly_count
+            ));
+        }
+    }
+
+    let elf_repro_verified = if let Some(repro) = &report.elf_repro {
+        if !repro.reproducible || repro.diff_sections > 0 {
+            problems.push(format!(
+                "embedded elf_repro is not reproducible (reproducible={}, diff_sections={})",
+                repro.reproducible, repro.diff_sections
+            ));
+            false
+        } else {
+            true
+        }
+    } else {
+        false
+    };
+
+    let flashed_files_verified = if let Some(root) = release_root {
+        if !root.is_dir() {
+            return Err("`release` proof tree is not a directory".into());
+        }
+        forbid_symlinks_in_tree(root, "")?;
+        if let Some(want_fm_sha) = report.input_digests.get("flash_manifest") {
+            let fm_path = root.join(FLASH_MANIFEST_FILE);
+            if fm_path.is_file() {
+                let got_fm_sha = file_digest(&fm_path)
+                    .map_err(|e| format!("digesting `{FLASH_MANIFEST_FILE}`: {e}"))?
+                    .hex();
+                if got_fm_sha != *want_fm_sha {
+                    problems.push(format!(
+                        "`{FLASH_MANIFEST_FILE}` SHA-256 mismatch vs dossier input_digests (expected {want_fm_sha}, got {got_fm_sha})"
+                    ));
+                }
+            }
+        }
+        for img in &report.flashed_images {
+            if !is_plain_relpath(&img.image_path) {
+                problems.push(format!(
+                    "unsafe flashed image path `{}` for `{}`",
+                    img.image_path, img.name
+                ));
+                continue;
+            }
+            let full = root.join(&img.image_path);
+            if !full.is_file() {
+                problems.push(format!(
+                    "missing flashed image `{}` (`{}`) in release tree",
+                    img.image_path, img.name
+                ));
+                continue;
+            }
+            let bytes =
+                std::fs::read(&full).map_err(|e| format!("reading `{}`: {e}", img.image_path))?;
+            if bytes.len() as u64 != img.size_bytes {
+                problems.push(format!(
+                    "flashed image `{}` size mismatch (expected {}, got {})",
+                    img.name,
+                    img.size_bytes,
+                    bytes.len()
+                ));
+                continue;
+            }
+            let got_sha = Digest::of_bytes(&bytes).hex();
+            if got_sha != img.sha256 {
+                problems.push(format!(
+                    "flashed image `{}` SHA-256 mismatch (expected {}, got {got_sha})",
+                    img.name, img.sha256
+                ));
+            }
+            let got_crc = format!("{:08x}", flash_crc32c(&bytes));
+            if got_crc != img.crc32c {
+                problems.push(format!(
+                    "flashed image `{}` CRC-32C mismatch (expected {}, got {got_crc})",
+                    img.name, img.crc32c
+                ));
+            }
+        }
+        true
+    } else {
+        false
+    };
+
+    let clip_verified = if let Some(clip_dir) = clip_bundle_root {
+        let Some(clip) = &report.clip else {
+            return Err(
+                "`clip_bundle` tree was provided, but hardware-proof contains no clip provenance"
+                    .into(),
+            );
+        };
+        let verified_clip = verify_clip_bundle_dir(
+            clip_dir,
+            Some(&clip.name),
+            Some(&clip.fourcc),
+            Some(clip.width),
+            Some(clip.height),
+        )?;
+        if verified_clip.sha256 != clip.sha256 {
+            problems.push(format!(
+                "clip `{}` SHA-256 mismatch vs dossier (expected {}, got {})",
+                clip.name, clip.sha256, verified_clip.sha256
+            ));
+        }
+        if verified_clip.crc32c != clip.crc32c {
+            problems.push(format!(
+                "clip `{}` CRC-32C mismatch vs dossier (expected {}, got {})",
+                clip.name, clip.crc32c, verified_clip.crc32c
+            ));
+        }
+        if verified_clip.frame_count != clip.frame_count
+            || verified_clip.fps_x10 != clip.fps_x10
+            || verified_clip.total_bytes != clip.total_bytes
+        {
+            problems.push(format!("clip `{}` metadata mismatch vs dossier", clip.name));
+        }
+        true
+    } else {
+        false
+    };
+
+    if !problems.is_empty() {
+        return Err(format!(
+            "hardware-proof verification failed ({} problem(s)):\n  - {}",
+            problems.len(),
+            problems.join("\n  - ")
+        ));
+    }
+
+    Ok(HardwareProofVerifyReport {
+        format: HARDWARE_PROOF_VERIFY_FORMAT.into(),
+        version: HARDWARE_PROOF_VERIFY_VERSION,
+        verified: true,
+        product: report.product,
+        dossier_sha256: report.dossier_sha256,
+        proof_sha256,
+        flashed_image_count: report.flashed_images.len(),
+        flashed_files_verified,
+        clip_verified,
+        elf_repro_verified,
+        bench_row_count: report.bench_rows.len(),
+        zero_anomalies: true,
+        signature_verified,
+        signing_key_id,
+    })
+}
+
+/// Fail-closed offline verifier node for a `gaia.hardware-proof` v1 dossier,
+/// recomputing `dossier_sha256`, verifying every flashed image & clip bundle
+/// file on disk (zero symlinks/traversal), confirming zero drops/underruns/
+/// anomalies, and optionally verifying a minisign signature.
+#[node(
+    id = "gaia.check.hardware-proof",
+    inputs(store, proof, release, clip_bundle, signature, trusted),
+    outputs(report)
+)]
+pub fn check_hardware_proof(
+    store: &str,
+    proof: Artifact,
+    release: Option<&Tree>,
+    clip_bundle: Option<&Tree>,
+    signature: Option<&Artifact>,
+    trusted: Option<&String>,
+    cx: &Ctx,
+) -> Result<Artifact, StepError> {
+    let store = Store::open(store).map_err(StepError::store(CHECK_NAME))?;
+    let fail = |msg: String| StepError::body(CHECK_NAME, msg);
+
+    let proof_obj = proof
+        .object
+        .object_ref()
+        .ok_or_else(|| fail("`proof` artifact is not in the store".into()))?;
+    let rel_obj = match release {
+        Some(t) => Some(
+            t.object
+                .object_ref()
+                .ok_or_else(|| fail("`release` tree is not in the store".into()))?,
+        ),
+        None => None,
+    };
+    let clip_obj = match clip_bundle {
+        Some(t) => Some(
+            t.object
+                .object_ref()
+                .ok_or_else(|| fail("`clip_bundle` tree is not in the store".into()))?,
+        ),
+        None => None,
+    };
+    let sig_obj = match signature {
+        Some(s) => Some(
+            s.object
+                .object_ref()
+                .ok_or_else(|| fail("`signature` artifact is not in the store".into()))?,
+        ),
+        None => None,
+    };
+    let trusted_str = trusted.map(|s| s.trim()).unwrap_or("");
+
+    let mut key = KeyBuilder::new(CHECK_NAME, CHECK_RECIPE_VERSION)
+        .config("trusted", trusted_str)
+        .input("proof", proof_obj.digest)
+        .libs(gaia_sign::LIBS);
+    if let Some(o) = rel_obj {
+        key = key.input("release", o.digest);
+    }
+    if let Some(o) = clip_obj {
+        key = key.input("clip_bundle", o.digest);
+    }
+    if let Some(o) = sig_obj {
+        key = key.input("signature", o.digest);
+    }
+
+    let made = Step::new(&store, cx, CHECK_NAME, key.finish()).look_up_or_make(
+        &[("report", Path::new(VERIFY_FILE))],
+        |work| {
+            let proof_bytes = std::fs::read(store.path(&proof_obj))
+                .map_err(|e| fail(format!("reading proof: {e}")))?;
+            let rel_path = rel_obj.map(|o| store.path(&o));
+            let clip_path = clip_obj.map(|o| store.path(&o));
+            let sig_text = match sig_obj {
+                Some(o) => Some(
+                    std::fs::read_to_string(store.path(&o))
+                        .map_err(|e| fail(format!("reading signature: {e}")))?,
+                ),
+                None => None,
+            };
+            let report = verify_hardware_proof(
+                &proof_bytes,
+                rel_path.as_deref(),
+                clip_path.as_deref(),
+                sig_text.as_deref(),
+                (!trusted_str.is_empty()).then_some(trusted_str),
+            )
+            .map_err(fail)?;
+            let json = serde_json::to_vec_pretty(&report)
+                .map_err(|e| fail(format!("serializing {VERIFY_FILE}: {e}")))?;
+            std::fs::write(work.dir().join(VERIFY_FILE), json)
+                .map_err(|e| fail(format!("writing {VERIFY_FILE}: {e}")))
+        },
+    )?;
+
+    Ok(Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: made.outputs["report"].into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1450,5 +1894,211 @@ mod tests {
         assert!(msg.contains("dropped_frames = 1"), "{msg}");
         assert!(msg.contains("underruns = 2"), "{msg}");
         assert!(msg.contains("anomalies = 1"), "{msg}");
+    }
+
+    #[test]
+    fn verifies_signed_hardware_proof_end_to_end_and_fails_closed_on_tamper_symlink_or_bad_sig() {
+        use crate::clip_bundle::firmware_clip_bundle;
+        use gaia_sign::minisign::SecretKey;
+
+        let work = tempfile::tempdir().expect("tempdir");
+        let store_a_path = work.path().join("a/store");
+        let store_b_path = work.path().join("b/store");
+        let store_a = Store::open(&store_a_path).expect("store a");
+        let store_b = Store::open(&store_b_path).expect("store b");
+        let sa = store_a_path.display().to_string();
+        let sb = store_b_path.display().to_string();
+
+        // Real flashed image on disk inside release/images/rv_node.bin
+        let rel_dir = work.path().join("release");
+        std::fs::create_dir_all(rel_dir.join("images")).expect("mkdir images");
+        let fw_bytes = vec![0xA5u8; 4096];
+        let fw_path = rel_dir.join("images/rv_node.bin");
+        std::fs::write(&fw_path, &fw_bytes).expect("write fw");
+        let fw_sha = Digest::of_bytes(&fw_bytes).hex();
+        let fw_crc = format!("{:08x}", flash_crc32c(&fw_bytes));
+
+        let fm = FlashManifest {
+            format: FLASH_MANIFEST_FORMAT.into(),
+            version: FLASH_MANIFEST_VERSION,
+            product: "hw-verify-demo".into(),
+            image_count: 1,
+            images: vec![FlashImageEntry {
+                name: "rv_node".into(),
+                chip: Some("rv32-soc".into()),
+                target_triple: Some("riscv32imac-unknown-none-elf".into()),
+                image_path: "images/rv_node.bin".into(),
+                image_format: "raw-bin".into(),
+                flash_offset_hex: "0x0".into(),
+                size_bytes: fw_bytes.len() as u64,
+                sha256: fw_sha,
+                crc32c: fw_crc,
+                flash_size: None,
+                flash_mode: None,
+                flash_freq: None,
+                baud: None,
+                usb_match: Vec::new(),
+            }],
+        };
+        let fm_bytes = serde_json::to_vec_pretty(&fm).expect("fm json");
+        std::fs::write(rel_dir.join(FLASH_MANIFEST_FILE), &fm_bytes).expect("write fm in rel");
+
+        // Real 32x16 R8 clip bundle (2 frames = 1024 B)
+        let clip_raw = vec![0x3Cu8; 1024];
+        let clip_raw_path = work.path().join("frames.bin");
+        std::fs::write(&clip_raw_path, &clip_raw).expect("write clip raw");
+
+        let bench_json = serde_json::to_vec_pretty(&json!({
+            "rows": [{
+                "board": "rv_node",
+                "width": 32,
+                "height": 16,
+                "fourcc": "R8",
+                "fps": 60.0,
+                "avg_us": 16500,
+                "p50_us": 16400,
+                "p90_us": 17000,
+                "p99_us": 17500,
+                "max_us": 18000,
+                "dropped_frames": 0,
+                "underruns": 0
+            }]
+        }))
+        .expect("bench json");
+        let bench_path = work.path().join("bench.json");
+        std::fs::write(&bench_path, &bench_json).expect("write bench");
+
+        let secret = SecretKey::from_seed(&[88; 32], [1, 2, 3, 4, 5, 6, 7, 8]);
+        let other_secret = SecretKey::from_seed(&[99; 32], [8, 7, 6, 5, 4, 3, 2, 1]);
+        let pub_line = secret.public().to_line();
+        let other_pub = other_secret.public().to_line();
+
+        let run = |store: &Store, sp: &str| {
+            let rel_tree = Tree {
+                object: store.put_tree(&rel_dir).expect("put rel").into(),
+                entries: Vec::new(),
+            };
+            let fm_art = Artifact {
+                kind: ArtifactKind::parse("report"),
+                object: store
+                    .put_file(&rel_dir.join(FLASH_MANIFEST_FILE))
+                    .expect("put fm")
+                    .into(),
+            };
+            let ben_art = Artifact {
+                kind: ArtifactKind::parse("report"),
+                object: store.put_file(&bench_path).expect("put bench").into(),
+            };
+            let raw_art = Artifact {
+                kind: ArtifactKind::parse("bin"),
+                object: store.put_file(&clip_raw_path).expect("put raw").into(),
+            };
+            let (clip_tree, clip_man) = firmware_clip_bundle(
+                sp,
+                raw_art,
+                "verify-clip",
+                32,
+                16,
+                "R8",
+                2,
+                600,
+                &Ctx::new(),
+            )
+            .expect("clip bundle");
+            let (proof_art, _, _) = report_hardware_proof(
+                sp,
+                "hw-verify-demo",
+                fm_art,
+                ben_art,
+                Some(&clip_man),
+                None,
+                None,
+                true,
+                &Ctx::new(),
+            )
+            .expect("proof");
+            let proof_bytes =
+                std::fs::read(proof_art.object.path_in(store).expect("in store")).expect("read");
+            let sig_text = secret.sign(&proof_bytes, "hardware-proof");
+            let sig_path = work.path().join("proof.minisig");
+            std::fs::write(&sig_path, &sig_text).expect("write sig");
+            let sig_art = Artifact {
+                kind: ArtifactKind::parse("signature"),
+                object: store.put_file(&sig_path).expect("put sig").into(),
+            };
+            let ver = check_hardware_proof(
+                sp,
+                proof_art.clone(),
+                Some(&rel_tree),
+                Some(&clip_tree),
+                Some(&sig_art),
+                Some(&pub_line),
+                &Ctx::new(),
+            )
+            .expect("verify proof");
+            (proof_art, rel_tree, clip_tree, sig_text, ver)
+        };
+
+        let (proof_a, _, clip_a, sig_text, ver_a) = run(&store_a, &sa);
+        let (_, _, _, _, ver_b) = run(&store_b, &sb);
+        assert_eq!(ver_a.object, ver_b.object);
+
+        let parsed: HardwareProofVerifyReport = serde_json::from_slice(
+            &std::fs::read(ver_a.object.path_in(&store_a).expect("ver")).expect("read ver"),
+        )
+        .expect("parse ver");
+        assert_eq!(parsed.format, HARDWARE_PROOF_VERIFY_FORMAT);
+        assert_eq!(parsed.version, HARDWARE_PROOF_VERIFY_VERSION);
+        assert!(parsed.verified);
+        assert!(parsed.flashed_files_verified);
+        assert!(parsed.clip_verified);
+        assert!(parsed.zero_anomalies);
+        assert!(parsed.signature_verified);
+        assert!(parsed.signing_key_id.is_some());
+
+        let proof_bytes =
+            std::fs::read(proof_a.object.path_in(&store_a).expect("p")).expect("read p");
+        let clip_dir = clip_a.object.path_in(&store_a).expect("clip dir");
+
+        // 1) Untrusted minisign key fails closed.
+        let err_sig = verify_hardware_proof(
+            &proof_bytes,
+            Some(&rel_dir),
+            Some(&clip_dir),
+            Some(&sig_text),
+            Some(&other_pub),
+        )
+        .expect_err("untrusted key must fail");
+        assert!(
+            err_sig.contains("signature verification failed"),
+            "{err_sig}"
+        );
+
+        // 2) Tampered dossier_sha256 fails closed.
+        let mut tampered: HardwareProofReport =
+            serde_json::from_slice(&proof_bytes).expect("parse");
+        tampered.product = "evil-product".into();
+        let bad_bytes = serde_json::to_vec(&tampered).expect("ser");
+        let err_dos = verify_hardware_proof(&bad_bytes, None, None, None, None)
+            .expect_err("tampered dossier_sha256 must fail");
+        assert!(err_dos.contains("dossier_sha256"), "{err_dos}");
+
+        // 3) Tampered flashed image byte fails closed.
+        let bad_rel = work.path().join("bad-rel");
+        std::fs::create_dir_all(bad_rel.join("images")).expect("mkdir");
+        let mut bad_fw = fw_bytes.clone();
+        bad_fw[100] ^= 0x01;
+        std::fs::write(bad_rel.join("images/rv_node.bin"), &bad_fw).expect("w bad fw");
+        let err_fw = verify_hardware_proof(&proof_bytes, Some(&bad_rel), None, None, None)
+            .expect_err("tampered flashed image must fail");
+        assert!(err_fw.contains("SHA-256 mismatch"), "{err_fw}");
+
+        // 4) Symlink inside proof tree fails closed.
+        let sym_rel = work.path().join("sym-rel");
+        std::fs::create_dir_all(sym_rel.join("images")).expect("mkdir");
+        std::os::unix::fs::symlink(&fw_path, sym_rel.join("images/rv_node.bin")).expect("symlink");
+        let err_sym = verify_hardware_proof(&proof_bytes, Some(&sym_rel), None, None, None)
+            .expect_err("symlink must fail");
+        assert!(err_sym.contains("symlink"), "{err_sym}");
     }
 }
