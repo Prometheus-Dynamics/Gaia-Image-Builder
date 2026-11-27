@@ -27,6 +27,7 @@ mod masking;
 mod model;
 mod release;
 mod render;
+mod sbom;
 
 pub use bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, FleetImageEntry, FleetTotals, bundle_manifests,
@@ -52,6 +53,10 @@ pub use model::{
 };
 pub use release::{build_firmware_release, report_firmware_release};
 pub use render::render_text;
+pub use sbom::{
+    CargoSbom, PackageSourceKind, SBOM_FORMAT, SBOM_VERSION, SbomCounts, SbomPackage,
+    parse_cargo_lock, render_sbom_markdown, report_cargo_sbom,
+};
 
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -85,13 +90,14 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 6] = [
+pub const NODES: [&NodeRecord; 7] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
     &fleet_diff::SIZE_FLEET_DIFF_NODE,
+    &sbom::REPORT_CARGO_SBOM_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
