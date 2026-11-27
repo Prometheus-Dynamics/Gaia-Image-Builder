@@ -54,6 +54,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
+    "gaia.partition-plan-verify",
     "gaia.release-verify",
     "gaia.soak-summary",
     "gaia.web-bundle-verify",
@@ -600,6 +601,39 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                         "{copied} copy / {written} write blocks, payload {pay} B ({}.{}% saved)",
                         pct / 10,
                         pct.unsigned_abs() % 10
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.partition-plan-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let parts = val
+                    .get("partition_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ota = val
+                    .get("ota_slot_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let used = val.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let flash = val
+                    .get("flash_size_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let md5_ok = val
+                    .get("md5_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{parts} partitions ({ota} OTA slots), {used}/{flash} B, md5={}",
+                        if md5_ok { "ok" } else { "no" }
                     ),
                 )
             }

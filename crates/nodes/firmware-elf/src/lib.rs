@@ -12,6 +12,7 @@ pub mod esp_merged;
 pub mod ofw1;
 pub mod ota;
 pub mod ota_delta;
+pub mod partition_plan;
 pub mod verify;
 
 pub use convert::{
@@ -45,6 +46,15 @@ pub use ota_delta::{
     apply_and_verify_ota_delta_dir, apply_ota_delta, build_ota_delta, check_ota_delta,
     firmware_ota_delta,
 };
+pub use partition_plan::{
+    APP_PARTITION_ALIGN, CompiledPartitionEntry, DEFAULT_PARTITION_TABLE_OFFSET,
+    FLASH_SECTOR_ALIGN, MAX_PARTITION_ENTRIES, OTADATA_EXACT_SIZE, PARTITION_PLAN_FORMAT,
+    PARTITION_PLAN_VERIFY_FORMAT, PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION,
+    PARTITION_TABLE_BIN_BYTES, PartitionPlanManifest, PartitionPlanVerifyReport, PartitionSpec,
+    check_partition_plan, compile_partition_plan, firmware_partition_plan,
+    parse_and_verify_partition_bin, parse_flash_u64, parse_partition_kind, parse_partition_specs,
+    parse_partition_subtype, render_partition_csv, verify_partition_plan_dir,
+};
 pub use verify::{
     EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
     PartitionVerifyEntry, check_firmware_image, detect_format, md5_digest, parse_esp_app_desc,
@@ -65,7 +75,7 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 9] = [
+pub const NODES: [&NodeRecord; 11] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
@@ -75,6 +85,8 @@ pub const NODES: [&NodeRecord; 9] = [
     &ota::CHECK_OTA_BUNDLE_NODE,
     &ota_delta::FIRMWARE_OTA_DELTA_NODE,
     &ota_delta::CHECK_OTA_DELTA_NODE,
+    &partition_plan::FIRMWARE_PARTITION_PLAN_NODE,
+    &partition_plan::CHECK_PARTITION_PLAN_NODE,
 ];
 
 fn plain_relative(rel: &str) -> Result<PathBuf, String> {
