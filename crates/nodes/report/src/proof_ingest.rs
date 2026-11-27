@@ -41,7 +41,7 @@ use crate::soak_summary::{
 };
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
-use gaia_store::file_digest;
+use gaia_store::Digest;
 use gaia_types::{Artifact, ArtifactKind, Tree};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,10 +49,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.firmware.proof-ingest";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const SUMMARY_NAME: &str = "proof-summary.json";
 const SOAK_GATE_NAME: &str = "soak-gate.json";
 const BENCH_TABLE_NAME: &str = "bench-table.json";
+const COMPANION_HW_PROOF_NAME: &str = "gaia-hardware-proof.json";
+const COMPANION_HTML_REPORT_NAME: &str = "proof-report.html";
 const HW_PROOF_OUT: &str = "hardware-proof.json";
 const SOAK_OUT: &str = "soak-summary.json";
 const BENCH_OUT: &str = "bench-rows.json";
@@ -76,7 +78,7 @@ fn write_file_0644(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("chmod {}: {e}", path.display()))
 }
 
-fn normalize_rel_path(raw: &str, label: &str) -> Result<String, String> {
+pub(crate) fn normalize_rel_path(raw: &str, label: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains('\0') {
         return Err(format!(
@@ -156,14 +158,17 @@ fn walk_no_symlinks(root: &Path) -> Result<BTreeSet<String>, String> {
     Ok(files)
 }
 
-/// Extracts declared `(rel_path -> sha256)` entries from `proof-summary.json`.
+/// Extracts declared `(rel_path -> (sha256, optional size_bytes))` entries from
+/// `proof-summary.json`.
 ///
 /// Accepts schema-neutral layouts:
-/// - `"files": [{"path": "...", "sha256": "..."}]`
+/// - `"files": [{"path": "...", "sha256": "...", "size_bytes": ...}]`
 /// - `"artifacts": [{"path": "...", "sha256": "..."}]`
 /// - `"sha256"` / `"checksums"` / `"digests"`: `{"path": "64-hex"}`
-fn extract_declared_digests(summary: &Value) -> Result<BTreeMap<String, String>, String> {
-    let mut out = BTreeMap::new();
+fn extract_declared_digests(
+    summary: &Value,
+) -> Result<BTreeMap<String, (String, Option<u64>)>, String> {
+    let mut out: BTreeMap<String, (String, Option<u64>)> = BTreeMap::new();
     for arr_key in ["files", "artifacts", "captures"] {
         if let Some(arr) = summary.get(arr_key).and_then(Value::as_array) {
             for (idx, item) in arr.iter().enumerate() {
@@ -187,14 +192,24 @@ fn extract_declared_digests(summary: &Value) -> Result<BTreeMap<String, String>,
                         "{SUMMARY_NAME}: `{arr_key}[{idx}]` (`{raw_path}`) has invalid SHA-256 `{sha}`"
                     ));
                 }
+                let declared_size = item.get("size_bytes").and_then(Value::as_u64);
                 let rel = normalize_rel_path(raw_path, &format!("{arr_key}[{idx}].path"))?;
-                if let Some(prev) = out.insert(rel.clone(), sha.clone())
-                    && prev != sha
-                {
-                    return Err(format!(
-                        "{SUMMARY_NAME}: conflicting SHA-256 digests declared for `{rel}`"
-                    ));
+                if let Some((prev_sha, prev_sz)) = out.get(&rel) {
+                    if prev_sha != &sha {
+                        return Err(format!(
+                            "{SUMMARY_NAME}: conflicting SHA-256 digests declared for `{rel}`"
+                        ));
+                    }
+                    if let (Some(a), Some(b)) = (*prev_sz, declared_size)
+                        && a != b
+                    {
+                        return Err(format!(
+                            "{SUMMARY_NAME}: conflicting size_bytes declared for `{rel}` ({a} vs {b})"
+                        ));
+                    }
                 }
+                let merged_sz = out.get(&rel).and_then(|(_, s)| *s).or(declared_size);
+                out.insert(rel, (sha, merged_sz));
             }
         }
     }
@@ -213,13 +228,15 @@ fn extract_declared_digests(summary: &Value) -> Result<BTreeMap<String, String>,
                     ));
                 }
                 let rel = normalize_rel_path(raw_path, &format!("{map_key} key"))?;
-                if let Some(prev) = out.insert(rel.clone(), sha.clone())
-                    && prev != sha
+                if let Some((prev_sha, _)) = out.get(&rel)
+                    && prev_sha != &sha
                 {
                     return Err(format!(
                         "{SUMMARY_NAME}: conflicting SHA-256 digests declared for `{rel}`"
                     ));
                 }
+                let prev_sz = out.get(&rel).and_then(|(_, s)| *s);
+                out.insert(rel, (sha, prev_sz));
             }
         }
     }
@@ -235,13 +252,28 @@ fn read_fps_x10(v: &Value) -> u32 {
     if let Some(x10) = v.get("fps_x10").and_then(Value::as_u64) {
         return x10.min(u64::from(u32::MAX)) as u32;
     }
-    if let Some(f) = v.get("fps").and_then(Value::as_f64)
-        && f.is_finite()
-        && f >= 0.0
-    {
-        return (f * 10.0).round().min(f64::from(u32::MAX)) as u32;
+    for key in ["fps", "fps_avg", "fps_latest"] {
+        if let Some(f) = v.get(key).and_then(Value::as_f64)
+            && f.is_finite()
+            && f >= 0.0
+        {
+            return (f * 10.0).round().min(f64::from(u32::MAX)) as u32;
+        }
     }
     0
+}
+
+fn read_opt_latency_us(v: &Value, us_key: &str, ms_key: &str) -> Option<u64> {
+    if let Some(u) = v.get(us_key).and_then(Value::as_u64) {
+        return Some(u);
+    }
+    if let Some(ms) = v.get(ms_key).and_then(Value::as_f64)
+        && ms.is_finite()
+        && ms >= 0.0
+    {
+        return Some((ms * 1000.0).round() as u64);
+    }
+    None
 }
 
 fn read_u64_any(v: &Value, keys: &[&str]) -> u64 {
@@ -266,6 +298,7 @@ fn parse_soak_gate(
     soak_val: &Value,
     soak_sha: &str,
     summary_sha: &str,
+    max_resets_limit: u64,
 ) -> Result<SoakSummaryReport, String> {
     // If it is already a canonical `gaia.soak-summary` v1, still recompute & enforce invariants!
     let declared_pass = soak_val
@@ -299,6 +332,7 @@ fn parse_soak_gate(
             .get("board")
             .or_else(|| b.get("name"))
             .or_else(|| b.get("device_id"))
+            .or_else(|| b.get("serial"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -307,15 +341,26 @@ fn parse_soak_gate(
         let file = b
             .get("file")
             .or_else(|| b.get("log"))
+            .or_else(|| b.get("path"))
             .and_then(Value::as_str)
             .unwrap_or(&board)
             .to_string();
         let port = b.get("port").and_then(Value::as_str).map(String::from);
         let serial = b.get("serial").and_then(Value::as_str).map(String::from);
         let line_count = read_u64_any(b, &["line_count", "lines"]);
-        let frame_count = read_u64_any(b, &["frame_count", "frames"]);
+        let telem = b.get("telemetry").unwrap_or(b);
+        let frame_count = {
+            let direct = read_u64_any(b, &["frame_count", "frames"]);
+            if direct > 0 {
+                direct
+            } else {
+                let samples = read_u64_any(telem, &["samples"]);
+                if samples > 0 { samples } else { line_count }
+            }
+        };
         let soak_duration_ms = read_u64_any(b, &["soak_duration_ms", "duration_ms"]);
         let max_heartbeat_gap_ms = read_u64_any(b, &["max_heartbeat_gap_ms", "max_gap_ms"]);
+        let reconnects = read_u64_any(b, &["reconnects", "resets"]);
 
         // Faults can live under nested `faults` object OR flat fields on the board entry.
         let fsrc = b.get("faults").unwrap_or(b);
@@ -345,12 +390,22 @@ fn parse_soak_gate(
                 faults.total()
             ));
         }
+        if reconnects > max_resets_limit {
+            return Err(format!(
+                "{SOAK_GATE_NAME}: board `{board}` had {reconnects} reconnect(s)/reset(s) exceeding limit {max_resets_limit}; forged `passed: true` refused"
+            ));
+        }
 
-        let avg_us = read_opt_u64_any(b, &["avg_us"]);
-        let p50_us = read_opt_u64_any(b, &["p50_us"]);
-        let p90_us = read_opt_u64_any(b, &["p90_us"]);
-        let p99_us = read_opt_u64_any(b, &["p99_us"]);
-        let max_us = read_opt_u64_any(b, &["max_us"]);
+        let avg_us = read_opt_latency_us(telem, "avg_us", "avg_ms")
+            .or_else(|| read_opt_latency_us(b, "avg_us", "avg_ms"));
+        let p50_us = read_opt_latency_us(telem, "p50_us", "p50_ms")
+            .or_else(|| read_opt_latency_us(b, "p50_us", "p50_ms"));
+        let p90_us = read_opt_latency_us(telem, "p90_us", "p90_ms")
+            .or_else(|| read_opt_latency_us(b, "p90_us", "p90_ms"));
+        let p99_us = read_opt_latency_us(telem, "p99_us", "p99_ms")
+            .or_else(|| read_opt_latency_us(b, "p99_us", "p99_ms"));
+        let max_us = read_opt_latency_us(telem, "max_us", "max_ms")
+            .or_else(|| read_opt_latency_us(b, "max_us", "max_ms"));
         if let (Some(p50), Some(p99)) = (p50_us, p99_us)
             && p99 < p50
         {
@@ -366,7 +421,8 @@ fn parse_soak_gate(
             ));
         }
         let fps_x10 = {
-            let f = read_fps_x10(b);
+            let f = read_fps_x10(telem);
+            let f = if f > 0 { f } else { read_fps_x10(b) };
             (f > 0).then_some(f)
         };
 
@@ -475,6 +531,7 @@ fn parse_bench_table(bench_val: &Value) -> Result<(Vec<HardwareProofBenchRow>, V
             .get("board")
             .or_else(|| r.get("target"))
             .or_else(|| r.get("device_id"))
+            .or_else(|| r.get("serial"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -488,14 +545,14 @@ fn parse_bench_table(bench_val: &Value) -> Result<(Vec<HardwareProofBenchRow>, V
             .and_then(Value::as_str)
             .map(String::from);
 
-        // Support either flat row metrics OR nested `candidate` object (strictly omitting `min`!).
+        // Support either flat row metrics OR nested `candidate` object (us or ms, strictly omitting `min`!).
         let m = r.get("candidate").unwrap_or(r);
         let fps_x10 = read_fps_x10(m);
-        let avg_us = read_u64_any(m, &["avg_us"]);
-        let p50_us = read_u64_any(m, &["p50_us"]);
-        let p90_us = read_u64_any(m, &["p90_us"]);
-        let p99_us = read_u64_any(m, &["p99_us"]);
-        let max_us = read_u64_any(m, &["max_us"]);
+        let avg_us = read_opt_latency_us(m, "avg_us", "avg_ms").unwrap_or(0);
+        let p50_us = read_opt_latency_us(m, "p50_us", "p50_ms").unwrap_or(0);
+        let p90_us = read_opt_latency_us(m, "p90_us", "p90_ms").unwrap_or(0);
+        let p99_us = read_opt_latency_us(m, "p99_us", "p99_ms").unwrap_or(0);
+        let max_us = read_opt_latency_us(m, "max_us", "max_ms").unwrap_or(0);
 
         let dropped = read_u64_any(r, &["dropped_frames", "drops"]);
         let underruns = read_u64_any(r, &["underruns"]);
@@ -526,8 +583,9 @@ fn parse_bench_table(bench_val: &Value) -> Result<(Vec<HardwareProofBenchRow>, V
             ));
         }
 
-        let sram_headroom_kb =
-            read_opt_u64_any(r, &["sram_headroom_kb"]).map(|v| v.min(u64::from(u32::MAX)) as u32);
+        let sram_headroom_kb = read_opt_u64_any(r, &["sram_headroom_kb"])
+            .or_else(|| read_opt_u64_any(r, &["heap_bytes"]).map(|b| b / 1024))
+            .map(|v| v.min(u64::from(u32::MAX)) as u32);
         let psram_headroom_kb =
             read_opt_u64_any(r, &["psram_headroom_kb"]).map(|v| v.min(u64::from(u32::MAX)) as u32);
         let peak_chip_temp_c_x10 = r
@@ -536,17 +594,17 @@ fn parse_bench_table(bench_val: &Value) -> Result<(Vec<HardwareProofBenchRow>, V
             .map(|v| v.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16);
 
         let base_pt = r.get("baseline").and_then(|b| {
-            let b_avg = read_u64_any(b, &["avg_us"]);
+            let b_avg = read_opt_latency_us(b, "avg_us", "avg_ms").unwrap_or(0);
             if b_avg == 0 {
                 return None;
             }
             Some(json!({
                 "fps_x10": read_fps_x10(b),
                 "avg_us": b_avg,
-                "p50_us": read_u64_any(b, &["p50_us"]),
-                "p90_us": read_u64_any(b, &["p90_us"]),
-                "p99_us": read_u64_any(b, &["p99_us"]),
-                "max_us": read_u64_any(b, &["max_us"]),
+                "p50_us": read_opt_latency_us(b, "p50_us", "p50_ms").unwrap_or(0),
+                "p90_us": read_opt_latency_us(b, "p90_us", "p90_ms").unwrap_or(0),
+                "p99_us": read_opt_latency_us(b, "p99_us", "p99_ms").unwrap_or(0),
+                "max_us": read_opt_latency_us(b, "max_us", "max_ms").unwrap_or(0),
             }))
         });
         let fps_ratio = r.get("fps_ratio").and_then(Value::as_str).map(String::from);
@@ -683,27 +741,99 @@ fn extract_flashed_images(summary: &Value) -> Vec<HardwareProofFlashedImage> {
     out
 }
 
-/// Fail-closed ingestion and verification of a hardware proof-bundle directory.
-pub fn ingest_proof_bundle_dir(
-    root: &Path,
+fn verify_companion_hardware_proof(
+    raw: &[u8],
+    summary_sha: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+    max_resets_limit: u64,
+) -> Result<(), String> {
+    let val: Value = serde_json::from_slice(raw)
+        .map_err(|e| format!("parsing `{COMPANION_HW_PROOF_NAME}`: {e}"))?;
+    if val
+        .get("passed")
+        .or_else(|| val.get("pass"))
+        .or_else(|| val.get("verified"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return Err(format!(
+            "`{COMPANION_HW_PROOF_NAME}` reports failed/unverified status"
+        ));
+    }
+    if val.get("verified").and_then(Value::as_bool) == Some(false) {
+        return Err(format!(
+            "`{COMPANION_HW_PROOF_NAME}` reports verified=false"
+        ));
+    }
+    if let Some(decl_sum) = val
+        .get("proof_summary_sha256")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+    {
+        if !is_hex64(&decl_sum) {
+            return Err(format!(
+                "`{COMPANION_HW_PROOF_NAME}` has invalid proof_summary_sha256 `{decl_sum}`"
+            ));
+        }
+        if decl_sum != summary_sha {
+            return Err(format!(
+                "`{COMPANION_HW_PROOF_NAME}` proof_summary_sha256 mismatch (declared `{decl_sum}`, actual `{summary_sha}`)"
+            ));
+        }
+    }
+    let resets = read_u64_any(&val, &["total_resets"]);
+    if resets > max_resets_limit {
+        return Err(format!(
+            "`{COMPANION_HW_PROOF_NAME}` reports total_resets={resets} exceeding limit {max_resets_limit}"
+        ));
+    }
+    if let Some(map) = val.get("sha256_checksums").and_then(Value::as_object) {
+        for (raw_path, v) in map {
+            let rel = normalize_rel_path(raw_path, "gaia-hardware-proof.sha256_checksums")?;
+            let expected = v
+                .as_str()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .ok_or_else(|| {
+                    format!("`{COMPANION_HW_PROOF_NAME}` checksum for `{rel}` is not a string")
+                })?;
+            if !is_hex64(&expected) {
+                return Err(format!(
+                    "`{COMPANION_HW_PROOF_NAME}` checksum for `{rel}` is invalid SHA-256"
+                ));
+            }
+            let Some(bytes) = files.get(&rel) else {
+                return Err(format!(
+                    "`{COMPANION_HW_PROOF_NAME}` references missing file `{rel}`"
+                ));
+            };
+            let actual = Digest::of_bytes(bytes).hex();
+            if actual != expected {
+                return Err(format!(
+                    "`{COMPANION_HW_PROOF_NAME}` SHA-256 mismatch for `{rel}` (declared `{expected}`, actual `{actual}`)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fail-closed in-memory ingestion and verification of a hardware proof bundle
+/// represented as a normalized `rel_path -> raw_bytes` map (shared by both
+/// directory-based `gaia.firmware.proof-ingest` and zero-external-tar
+/// `gaia.firmware.proof-archive-ingest`).
+pub fn ingest_proof_bundle_files(
+    files: &BTreeMap<String, Vec<u8>>,
     product_override: &str,
     strict_manifest: bool,
 ) -> Result<IngestedProofBundle, String> {
-    let actual_files = walk_no_symlinks(root)?;
-    if !actual_files.contains(SUMMARY_NAME) {
+    let Some(summary_raw) = files.get(SUMMARY_NAME) else {
         return Err(format!("proof bundle is missing required `{SUMMARY_NAME}`"));
-    }
-
-    let summary_path = root.join(SUMMARY_NAME);
-    let summary_raw =
-        std::fs::read(&summary_path).map_err(|e| format!("reading `{SUMMARY_NAME}`: {e}"))?;
-    let summary_sha = file_digest(&summary_path)
-        .map_err(|e| format!("hashing `{SUMMARY_NAME}`: {e}"))?
-        .hex();
-    let summary: Value = serde_json::from_slice(&summary_raw)
+    };
+    let summary_sha = Digest::of_bytes(summary_raw).hex();
+    let summary: Value = serde_json::from_slice(summary_raw)
         .map_err(|e| format!("parsing `{SUMMARY_NAME}`: {e}"))?;
 
-    // Reject explicit top-level fail or top-level anomalies.
+    // Reject explicit top-level fail or top-level anomalies/resets.
     if summary
         .get("passed")
         .or_else(|| summary.get("verified"))
@@ -733,21 +863,34 @@ pub fn ingest_proof_bundle_dir(
             "{SUMMARY_NAME} reports non-zero faults/anomalies ({summary_anom}); forged `passed: true` refused"
         ));
     }
+    let max_resets_limit = read_u64_any(&summary, &["max_resets_limit"]);
+    let total_resets = read_u64_any(&summary, &["total_resets"]);
+    if total_resets > max_resets_limit {
+        return Err(format!(
+            "{SUMMARY_NAME} reports total_resets={total_resets} exceeding max_resets_limit={max_resets_limit}; forged `passed: true` refused"
+        ));
+    }
 
-    // Verify EVERY declared SHA-256 against the real on-disk file!
+    // Verify EVERY declared SHA-256 (and optional size_bytes) against real bytes!
     let declared = extract_declared_digests(&summary)?;
     let mut input_digests = BTreeMap::new();
     input_digests.insert(SUMMARY_NAME.to_string(), summary_sha.clone());
 
-    for (rel, expected_sha) in &declared {
-        if !actual_files.contains(rel) {
+    for (rel, (expected_sha, expected_size)) in &declared {
+        let Some(bytes) = files.get(rel) else {
             return Err(format!(
                 "{SUMMARY_NAME}: declared file `{rel}` is missing from proof bundle"
             ));
+        };
+        if let Some(exp_sz) = expected_size
+            && bytes.len() as u64 != *exp_sz
+        {
+            return Err(format!(
+                "size mismatch for `{rel}`: declared {exp_sz} B, actual {} B",
+                bytes.len()
+            ));
         }
-        let actual_sha = file_digest(&root.join(rel))
-            .map_err(|e| format!("hashing `{rel}`: {e}"))?
-            .hex();
+        let actual_sha = Digest::of_bytes(bytes).hex();
         if actual_sha != *expected_sha {
             return Err(format!(
                 "SHA-256 mismatch for `{rel}`: declared `{expected_sha}`, actual `{actual_sha}`"
@@ -756,9 +899,30 @@ pub fn ingest_proof_bundle_dir(
         input_digests.insert(rel.clone(), actual_sha);
     }
 
+    // Verify optional companion files (`gaia-hardware-proof.json`, `proof-report.html`).
+    if let Some(hw_raw) = files.get(COMPANION_HW_PROOF_NAME) {
+        verify_companion_hardware_proof(hw_raw, &summary_sha, files, max_resets_limit)?;
+        input_digests.insert(
+            COMPANION_HW_PROOF_NAME.to_string(),
+            Digest::of_bytes(hw_raw).hex(),
+        );
+    }
+    if let Some(html_raw) = files.get(COMPANION_HTML_REPORT_NAME) {
+        if std::str::from_utf8(html_raw).is_err() {
+            return Err(format!("`{COMPANION_HTML_REPORT_NAME}` is not valid UTF-8"));
+        }
+        input_digests.insert(
+            COMPANION_HTML_REPORT_NAME.to_string(),
+            Digest::of_bytes(html_raw).hex(),
+        );
+    }
+
     if strict_manifest {
-        for actual in &actual_files {
-            if actual != SUMMARY_NAME && !declared.contains_key(actual) {
+        for actual in files.keys() {
+            let is_allowed_companion = actual == SUMMARY_NAME
+                || actual == COMPANION_HW_PROOF_NAME
+                || actual == COMPANION_HTML_REPORT_NAME;
+            if !is_allowed_companion && !declared.contains_key(actual) {
                 return Err(format!(
                     "unindexed extra file `{actual}` inside proof bundle (not listed in `{SUMMARY_NAME}`)"
                 ));
@@ -766,18 +930,16 @@ pub fn ingest_proof_bundle_dir(
         }
     }
 
-    // Parse & verify soak-gate.json (required if present on disk or in manifest; if absent, synthesize clean zero-fault soak only when bench-table is present, OR require soak-gate.json).
-    let soak_summary = if actual_files.contains(SOAK_GATE_NAME) {
-        if !declared.contains_key(SOAK_GATE_NAME) {
+    // Parse & verify soak-gate.json.
+    let soak_summary = if let Some(raw) = files.get(SOAK_GATE_NAME) {
+        let Some((soak_sha, _)) = declared.get(SOAK_GATE_NAME) else {
             return Err(format!(
-                "`{SOAK_GATE_NAME}` is present on disk but missing from `{SUMMARY_NAME}` SHA-256 digests"
+                "`{SOAK_GATE_NAME}` is present but missing from `{SUMMARY_NAME}` SHA-256 digests"
             ));
-        }
-        let raw = std::fs::read(root.join(SOAK_GATE_NAME))
-            .map_err(|e| format!("reading `{SOAK_GATE_NAME}`: {e}"))?;
+        };
         let val: Value =
-            serde_json::from_slice(&raw).map_err(|e| format!("parsing `{SOAK_GATE_NAME}`: {e}"))?;
-        parse_soak_gate(&val, &declared[SOAK_GATE_NAME], &summary_sha)?
+            serde_json::from_slice(raw).map_err(|e| format!("parsing `{SOAK_GATE_NAME}`: {e}"))?;
+        parse_soak_gate(&val, soak_sha, &summary_sha, max_resets_limit)?
     } else {
         return Err(format!(
             "proof bundle is missing required `{SOAK_GATE_NAME}`"
@@ -785,15 +947,13 @@ pub fn ingest_proof_bundle_dir(
     };
 
     // Parse & verify bench-table.json.
-    let (bench_rows, bench_compare) = if actual_files.contains(BENCH_TABLE_NAME) {
+    let (bench_rows, bench_compare) = if let Some(raw) = files.get(BENCH_TABLE_NAME) {
         if !declared.contains_key(BENCH_TABLE_NAME) {
             return Err(format!(
-                "`{BENCH_TABLE_NAME}` is present on disk but missing from `{SUMMARY_NAME}` SHA-256 digests"
+                "`{BENCH_TABLE_NAME}` is present but missing from `{SUMMARY_NAME}` SHA-256 digests"
             ));
         }
-        let raw = std::fs::read(root.join(BENCH_TABLE_NAME))
-            .map_err(|e| format!("reading `{BENCH_TABLE_NAME}`: {e}"))?;
-        let val: Value = serde_json::from_slice(&raw)
+        let val: Value = serde_json::from_slice(raw)
             .map_err(|e| format!("parsing `{BENCH_TABLE_NAME}`: {e}"))?;
         parse_bench_table(&val)?
     } else {
@@ -815,7 +975,7 @@ pub fn ingest_proof_bundle_dir(
     };
 
     let flashed_images = extract_flashed_images(&summary);
-    let soak_sha = declared[SOAK_GATE_NAME].clone();
+    let soak_sha = declared[SOAK_GATE_NAME].0.clone();
     let soak_block = HardwareProofSoak {
         board_count: soak_summary.board_count,
         total_lines: soak_summary.total_lines,
@@ -864,6 +1024,21 @@ pub fn ingest_proof_bundle_dir(
         bench_compare,
         verified_file_count: declared.len(),
     })
+}
+
+/// Fail-closed ingestion and verification of a hardware proof-bundle directory.
+pub fn ingest_proof_bundle_dir(
+    root: &Path,
+    product_override: &str,
+    strict_manifest: bool,
+) -> Result<IngestedProofBundle, String> {
+    let actual_files = walk_no_symlinks(root)?;
+    let mut map = BTreeMap::new();
+    for rel in actual_files {
+        let bytes = std::fs::read(root.join(&rel)).map_err(|e| format!("reading `{rel}`: {e}"))?;
+        map.insert(rel, bytes);
+    }
+    ingest_proof_bundle_files(&map, product_override, strict_manifest)
 }
 
 /// Fail-closed hardware proof-bundle ingestion node. Verifies every declared
@@ -959,6 +1134,7 @@ mod tests {
     use crate::fleet_matrix::{
         FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FleetMatrixReport, FleetMatrixTarget,
     };
+    use gaia_store::file_digest;
     use std::os::unix::fs::symlink;
 
     fn build_valid_proof_bundle(dir: &Path) {

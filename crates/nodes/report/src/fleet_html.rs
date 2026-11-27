@@ -33,7 +33,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const NAME: &str = "gaia.report.fleet-html";
 const RECIPE_VERSION: u32 = 4;
@@ -111,6 +111,48 @@ fn write_file_0644(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
         .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+fn resolve_artifact_file(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "artifact path `{}` is not a file or directory",
+            path.display()
+        ));
+    }
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("reading directory: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("iterating directory: {e}"))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let p = entry.path();
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("stat: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("symlink inside artifact tree is forbidden".into());
+            }
+            if meta.is_dir() {
+                walk(&p, found)?;
+            } else if meta.is_file() {
+                found.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(path, &mut found)?;
+    match found.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err("artifact tree contains no regular file".into()),
+        many => Err(format!(
+            "artifact tree contains {} regular files (expected exactly 1)",
+            many.len()
+        )),
+    }
 }
 
 /// One SHA-256 provenance row rendered in the executive dossier provenance table.
@@ -1598,7 +1640,8 @@ pub fn build_fleet_html(
                 sha256: mat_obj.digest.hex(),
             });
 
-            let mat_raw = std::fs::read(store.path(&mat_obj))
+            let mat_file = resolve_artifact_file(&store.path(&mat_obj)).map_err(fail)?;
+            let mat_raw = std::fs::read(&mat_file)
                 .map_err(|e| fail(format!("reading fleet_matrix: {e}")))?;
             let matrix: FleetMatrixReport = serde_json::from_slice(&mat_raw)
                 .map_err(|e| fail(format!("parsing fleet_matrix: {e}")))?;

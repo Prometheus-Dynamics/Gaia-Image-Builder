@@ -35,6 +35,7 @@ mod hardware_proof;
 mod masking;
 mod model;
 mod ota_manifest;
+mod proof_archive_ingest;
 mod proof_ingest;
 mod release;
 mod release_diff;
@@ -132,7 +133,13 @@ pub use ota_manifest::{
     OtaCatalogVerifyReport, VerifiedOtaCatalogEntry, build_ota_manifest_artifact,
     check_ota_manifest, firmware_ota_manifest, verify_ota_manifest_in_tree,
 };
-pub use proof_ingest::{IngestedProofBundle, firmware_proof_ingest, ingest_proof_bundle_dir};
+pub use proof_archive_ingest::{
+    build_ustar_archive, firmware_proof_archive_ingest, ingest_proof_archive_bytes,
+    parse_ustar_archive,
+};
+pub use proof_ingest::{
+    IngestedProofBundle, firmware_proof_ingest, ingest_proof_bundle_dir, ingest_proof_bundle_files,
+};
 pub use release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
     ELF_REPRO_RELEASE_FILE, ELF_STRINGS_AUDIT_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
@@ -208,7 +215,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 31] = [
+pub const NODES: [&NodeRecord; 32] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -217,6 +224,7 @@ pub const NODES: [&NodeRecord; 31] = [
     &flash_manifest::CHECK_FLASH_MANIFEST_NODE,
     &ota_manifest::FIRMWARE_OTA_MANIFEST_NODE,
     &ota_manifest::CHECK_OTA_MANIFEST_NODE,
+    &proof_archive_ingest::FIRMWARE_PROOF_ARCHIVE_INGEST_NODE,
     &proof_ingest::FIRMWARE_PROOF_INGEST_NODE,
     &changelog::FIRMWARE_CHANGELOG_NODE,
     &calibration_bundle::FIRMWARE_CALIBRATION_BUNDLE_NODE,
