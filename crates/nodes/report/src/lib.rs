@@ -108,8 +108,8 @@ pub use release::{
 };
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,
-    SbomPresenceChange, SectionMapCrateDelta, diff_release_dirs, render_release_diff_markdown,
-    report_release_diff,
+    ReleaseOtaDeltaSummary, SbomPresenceChange, SectionMapCrateDelta, diff_release_dirs,
+    diff_release_dirs_with_deltas, render_release_diff_markdown, report_release_diff,
 };
 pub use release_html::{
     ReleaseHtmlInputs, escape_html, render_release_html, report_release_html, sanitize_inline_svg,

@@ -32,7 +32,7 @@ use std::fmt::Write as _;
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.firmware.soak-summary";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const SUMMARY_INPUT_FILE: &str = "fleet-capture-summary.json";
 const REPORT_FILE: &str = "soak-summary.json";
 const MARKDOWN_FILE: &str = "soak-summary.md";
@@ -751,6 +751,37 @@ pub fn render_soak_summary_markdown(report: &SoakSummaryReport) -> String {
     out
 }
 
+fn resolve_soak_root(base: &Path, subdir: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let Some(raw) = subdir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(base.to_path_buf());
+    };
+    let rel = Path::new(raw);
+    let mut cur = base.to_path_buf();
+    let mut saw_any = false;
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => {
+                saw_any = true;
+                cur.push(seg);
+                let meta = std::fs::symlink_metadata(&cur)
+                    .map_err(|e| format!("stat soak subdir `{raw}`: {e}"))?;
+                if meta.file_type().is_symlink() {
+                    return Err(format!("symlink in soak subdir `{raw}` is forbidden"));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "`subdir` (`{raw}`) must be a plain relative path without `.` or `..`"
+                ));
+            }
+        }
+    }
+    if !saw_any {
+        return Ok(base.to_path_buf());
+    }
+    Ok(cur)
+}
+
 /// Fail-closed verifier and summarizer node for a serial fleet-capture soak
 /// `Tree` (`fleet-capture-summary.json` + per-serial `*.jsonl`), emitting
 /// `soak-summary.json` (`report`) and `soak-summary.md` (`summary`).
@@ -759,6 +790,7 @@ pub fn render_soak_summary_markdown(report: &SoakSummaryReport) -> String {
     inputs(
         store,
         capture,
+        subdir,
         min_soak_duration_ms,
         max_heartbeat_gap_ms,
         fail_on_violation
@@ -768,6 +800,7 @@ pub fn render_soak_summary_markdown(report: &SoakSummaryReport) -> String {
 pub fn firmware_soak_summary(
     store: &str,
     capture: Tree,
+    subdir: Option<&String>,
     min_soak_duration_ms: u64,
     max_heartbeat_gap_ms: u64,
     fail_on_violation: bool,
@@ -779,29 +812,29 @@ pub fn firmware_soak_summary(
         .object
         .object_ref()
         .ok_or_else(|| fail("`capture` tree is not in the store".into()))?;
+    let clean_subdir = subdir.map(|s| s.trim()).filter(|s| !s.is_empty());
 
-    let key = KeyBuilder::new(NAME, RECIPE_VERSION)
+    let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .config("min_soak_duration_ms", min_soak_duration_ms.to_string())
         .config("max_heartbeat_gap_ms", max_heartbeat_gap_ms.to_string())
         .config(
             "fail_on_violation",
             if fail_on_violation { "true" } else { "false" },
         )
-        .input("capture", cap_obj.digest)
-        .finish();
+        .input("capture", cap_obj.digest);
+    if let Some(sub) = clean_subdir {
+        key = key.config("subdir", sub);
+    }
 
-    let made = Step::new(&store, cx, NAME, key).look_up_or_make(
+    let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
         &[
             ("report", Path::new(REPORT_FILE)),
             ("summary", Path::new(MARKDOWN_FILE)),
         ],
         |work| {
-            let report = verify_soak_capture_dir(
-                &store.path(&cap_obj),
-                min_soak_duration_ms,
-                max_heartbeat_gap_ms,
-            )
-            .map_err(fail)?;
+            let root = resolve_soak_root(&store.path(&cap_obj), clean_subdir).map_err(fail)?;
+            let report = verify_soak_capture_dir(&root, min_soak_duration_ms, max_heartbeat_gap_ms)
+                .map_err(fail)?;
             if fail_on_violation && !report.passed {
                 return Err(fail(format!(
                     "soak verification failed ({} violation(s)):\n  - {}",
@@ -890,9 +923,9 @@ mod tests {
         };
 
         let (ra, ma) =
-            firmware_soak_summary(&sa, ta, 3000, 2000, true, &Ctx::new()).expect("soak a");
+            firmware_soak_summary(&sa, ta, None, 3000, 2000, true, &Ctx::new()).expect("soak a");
         let (rb, mb) =
-            firmware_soak_summary(&sb, tb, 3000, 2000, true, &Ctx::new()).expect("soak b");
+            firmware_soak_summary(&sb, tb, None, 3000, 2000, true, &Ctx::new()).expect("soak b");
         assert_eq!(ra.object, rb.object);
         assert_eq!(ma.object, mb.object);
 

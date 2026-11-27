@@ -16,23 +16,31 @@
 //! with zero host paths and zero timestamps.
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
+use crate::flash_manifest::crc32c;
 use crate::fleet_diff::{FleetSizeDiff, diff_bundles};
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use crate::sbom_diff::{CargoSbomDiff, diff_sboms};
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
-use gaia_store::file_digest;
+use gaia_store::{Digest, file_digest};
 use gaia_types::{Artifact, ArtifactKind, Tree};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-diff";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const DIFF_FILE: &str = "release-diff.json";
 const SUMMARY_FILE: &str = "release-diff.md";
+const DELTAS_DIR: &str = "deltas";
+const OTA_DELTA_BLOCK_SIZE: u32 = 4096;
+const OTA_DELTA_FORMAT: &str = "gaia.ota-delta";
+const OTA_DELTA_VERSION: u32 = 1;
+const OTA_DELTA_PAYLOAD_FILE: &str = "delta.bin";
+const OTA_DELTA_MANIFEST_FILE: &str = "delta-manifest.json";
 
 /// Schema identifier of [`ReleaseDiffReport`].
 pub const RELEASE_DIFF_FORMAT: &str = "gaia.release-diff";
@@ -84,6 +92,27 @@ pub struct SectionMapCrateDelta {
     pub current_ram_bytes: u64,
 }
 
+/// Per-image verified 4 KiB block-diff OTA patch summary emitted when an image
+/// exists in both `baseline` and `current` release trees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseOtaDeltaSummary {
+    pub name: String,
+    pub image_path: String,
+    pub block_size: u32,
+    pub base_size_bytes: u64,
+    pub target_size_bytes: u64,
+    pub payload_size_bytes: u64,
+    pub payload_sha256: String,
+    pub payload_crc32c: String,
+    pub total_blocks: u32,
+    pub copied_blocks: u32,
+    pub written_blocks: u32,
+    pub savings_bytes: i64,
+    pub savings_pct_x10: i32,
+    pub verified: bool,
+    pub delta_dir: String,
+}
+
 /// Deterministic firmware release diff report (`release-diff.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseDiffReport {
@@ -103,6 +132,8 @@ pub struct ReleaseDiffReport {
     pub section_map_status: SbomPresenceChange,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub section_map_crates: Vec<SectionMapCrateDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ota_deltas: Vec<ReleaseOtaDeltaSummary>,
 }
 
 fn default_absent() -> SbomPresenceChange {
@@ -241,9 +272,351 @@ fn read_optional_sbom(root: &Path, label: &str) -> Result<Option<(CargoSbom, Str
     Ok(Some((parsed, sha)))
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum ReleaseDeltaOp {
+    Copy {
+        target_offset: u64,
+        base_offset: u64,
+        size_bytes: u32,
+        crc32c: String,
+    },
+    Write {
+        target_offset: u64,
+        payload_offset: u64,
+        size_bytes: u32,
+        crc32c: String,
+        sha256: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReleaseDeltaManifest {
+    format: String,
+    version: u32,
+    block_size: u32,
+    base_size_bytes: u64,
+    base_sha256: String,
+    base_crc32c: String,
+    target_size_bytes: u64,
+    target_sha256: String,
+    target_crc32c: String,
+    payload_file: String,
+    payload_size_bytes: u64,
+    payload_sha256: String,
+    payload_crc32c: String,
+    total_blocks: u32,
+    copied_blocks: u32,
+    written_blocks: u32,
+    savings_bytes: i64,
+    savings_pct_x10: i32,
+    ops: Vec<ReleaseDeltaOp>,
+}
+
+fn fmt_crc32c(v: u32) -> String {
+    format!("{v:08x}")
+}
+
+fn is_safe_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.contains('/')
+        && !s.contains('\\')
+        && !s.contains('\0')
+}
+
+fn write_file_0644(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+fn mkdir_0755(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("mkdir {}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+fn build_and_verify_ota_delta(
+    base: &[u8],
+    target: &[u8],
+    block_size: u32,
+) -> Result<(ReleaseDeltaManifest, Vec<u8>), String> {
+    if target.is_empty() {
+        return Err("target firmware image is empty".into());
+    }
+    let bs = block_size as usize;
+
+    let mut base_index: BTreeMap<(usize, u32, [u8; 32]), u64> = BTreeMap::new();
+    for (idx, chunk) in base.chunks(bs).enumerate() {
+        let off = (idx as u64) * (block_size as u64);
+        let key = (
+            chunk.len(),
+            crc32c(chunk),
+            *Digest::of_bytes(chunk).as_bytes(),
+        );
+        base_index.entry(key).or_insert(off);
+    }
+
+    let mut payload = Vec::new();
+    let mut ops = Vec::with_capacity(target.len().div_ceil(bs));
+    let mut copied_blocks = 0u32;
+    let mut written_blocks = 0u32;
+
+    for (idx, chunk) in target.chunks(bs).enumerate() {
+        let target_offset = (idx as u64) * (block_size as u64);
+        let size_u32 = chunk.len() as u32;
+        let chunk_crc = crc32c(chunk);
+
+        let same_start = idx * bs;
+        let same_end = same_start + chunk.len();
+        if same_end <= base.len() && base[same_start..same_end] == *chunk {
+            ops.push(ReleaseDeltaOp::Copy {
+                target_offset,
+                base_offset: target_offset,
+                size_bytes: size_u32,
+                crc32c: fmt_crc32c(chunk_crc),
+            });
+            copied_blocks = copied_blocks.saturating_add(1);
+            continue;
+        }
+
+        let digest = Digest::of_bytes(chunk);
+        let lookup = (chunk.len(), chunk_crc, *digest.as_bytes());
+        if let Some(&base_offset) = base_index.get(&lookup) {
+            let b_start = base_offset as usize;
+            let b_end = b_start + chunk.len();
+            if b_end <= base.len() && base[b_start..b_end] == *chunk {
+                ops.push(ReleaseDeltaOp::Copy {
+                    target_offset,
+                    base_offset,
+                    size_bytes: size_u32,
+                    crc32c: fmt_crc32c(chunk_crc),
+                });
+                copied_blocks = copied_blocks.saturating_add(1);
+                continue;
+            }
+        }
+
+        let payload_offset = payload.len() as u64;
+        payload.extend_from_slice(chunk);
+        ops.push(ReleaseDeltaOp::Write {
+            target_offset,
+            payload_offset,
+            size_bytes: size_u32,
+            crc32c: fmt_crc32c(chunk_crc),
+            sha256: digest.hex(),
+        });
+        written_blocks = written_blocks.saturating_add(1);
+    }
+
+    // Fail-closed self-verification: apply the generated ops onto `base` and
+    // verify bit-for-bit equality with `target`.
+    let mut reconstructed = Vec::with_capacity(target.len());
+    for op in &ops {
+        match op {
+            ReleaseDeltaOp::Copy {
+                target_offset,
+                base_offset,
+                size_bytes,
+                crc32c: expected_crc,
+            } => {
+                if *target_offset != reconstructed.len() as u64 {
+                    return Err("internal delta self-check: copy target offset mismatch".into());
+                }
+                let start = *base_offset as usize;
+                let end = start + (*size_bytes as usize);
+                let slice = base
+                    .get(start..end)
+                    .ok_or_else(|| "internal delta self-check: copy out of bounds".to_string())?;
+                if fmt_crc32c(crc32c(slice)) != *expected_crc {
+                    return Err("internal delta self-check: copy CRC-32C mismatch".into());
+                }
+                reconstructed.extend_from_slice(slice);
+            }
+            ReleaseDeltaOp::Write {
+                target_offset,
+                payload_offset,
+                size_bytes,
+                crc32c: expected_crc,
+                sha256: expected_sha,
+            } => {
+                if *target_offset != reconstructed.len() as u64 {
+                    return Err("internal delta self-check: write target offset mismatch".into());
+                }
+                let start = *payload_offset as usize;
+                let end = start + (*size_bytes as usize);
+                let slice = payload
+                    .get(start..end)
+                    .ok_or_else(|| "internal delta self-check: write out of bounds".to_string())?;
+                if fmt_crc32c(crc32c(slice)) != *expected_crc
+                    || Digest::of_bytes(slice).hex() != *expected_sha
+                {
+                    return Err("internal delta self-check: write digest mismatch".into());
+                }
+                reconstructed.extend_from_slice(slice);
+            }
+        }
+    }
+    if reconstructed != target {
+        return Err("internal delta self-check: reconstructed image does not match target".into());
+    }
+
+    let base_len = base.len() as u64;
+    let target_len = target.len() as u64;
+    let payload_len = payload.len() as u64;
+    let savings_bytes = (i128::from(target_len) - i128::from(payload_len))
+        .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    let savings_pct_x10 = if target_len == 0 {
+        0
+    } else {
+        let diff = i128::from(target_len) - i128::from(payload_len);
+        let scaled = if diff >= 0 {
+            (diff * 1000 + i128::from(target_len) / 2) / i128::from(target_len)
+        } else {
+            (diff * 1000 - i128::from(target_len) / 2) / i128::from(target_len)
+        };
+        scaled.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+    };
+
+    let manifest = ReleaseDeltaManifest {
+        format: OTA_DELTA_FORMAT.into(),
+        version: OTA_DELTA_VERSION,
+        block_size,
+        base_size_bytes: base_len,
+        base_sha256: Digest::of_bytes(base).hex(),
+        base_crc32c: fmt_crc32c(crc32c(base)),
+        target_size_bytes: target_len,
+        target_sha256: Digest::of_bytes(target).hex(),
+        target_crc32c: fmt_crc32c(crc32c(target)),
+        payload_file: OTA_DELTA_PAYLOAD_FILE.into(),
+        payload_size_bytes: payload_len,
+        payload_sha256: Digest::of_bytes(&payload).hex(),
+        payload_crc32c: fmt_crc32c(crc32c(&payload)),
+        total_blocks: copied_blocks.saturating_add(written_blocks),
+        copied_blocks,
+        written_blocks,
+        savings_bytes,
+        savings_pct_x10,
+        ops,
+    };
+
+    Ok((manifest, payload))
+}
+
+fn generate_release_ota_deltas(
+    baseline: &Path,
+    current: &Path,
+    base_bundle: &FirmwareBundle,
+    cur_bundle: &FirmwareBundle,
+    deltas_out: Option<&Path>,
+) -> Result<Vec<ReleaseOtaDeltaSummary>, String> {
+    if let Some(dir) = deltas_out {
+        mkdir_0755(dir)?;
+    }
+
+    let base_map: BTreeMap<&str, &str> = base_bundle
+        .images
+        .iter()
+        .map(|i| (i.name.as_str(), i.image.kind.as_str()))
+        .collect();
+    let cur_map: BTreeMap<&str, &str> = cur_bundle
+        .images
+        .iter()
+        .map(|i| (i.name.as_str(), i.image.kind.as_str()))
+        .collect();
+
+    let mut summaries = Vec::new();
+    for (name, cur_kind) in cur_map {
+        let Some(base_kind) = base_map.get(name) else {
+            continue;
+        };
+        if !is_safe_segment(name) || !is_safe_segment(base_kind) || !is_safe_segment(cur_kind) {
+            return Err(format!(
+                "unsafe image name or kind `{name}` ({base_kind} -> {cur_kind})"
+            ));
+        }
+
+        let base_rel = format!("images/{name}.{base_kind}");
+        let cur_rel = format!("images/{name}.{cur_kind}");
+        let base_path = baseline.join(&base_rel);
+        let cur_path = current.join(&cur_rel);
+        if !base_path.is_file() || !cur_path.is_file() {
+            continue;
+        }
+        if std::fs::symlink_metadata(&base_path)
+            .map_err(|e| format!("stat baseline `{base_rel}`: {e}"))?
+            .file_type()
+            .is_symlink()
+            || std::fs::symlink_metadata(&cur_path)
+                .map_err(|e| format!("stat current `{cur_rel}`: {e}"))?
+                .file_type()
+                .is_symlink()
+        {
+            return Err(format!(
+                "symlink image `{name}` is forbidden in release diff"
+            ));
+        }
+
+        let base_bytes =
+            std::fs::read(&base_path).map_err(|e| format!("reading baseline `{base_rel}`: {e}"))?;
+        let cur_bytes =
+            std::fs::read(&cur_path).map_err(|e| format!("reading current `{cur_rel}`: {e}"))?;
+        if cur_bytes.is_empty() {
+            continue;
+        }
+
+        let (manifest, payload) =
+            build_and_verify_ota_delta(&base_bytes, &cur_bytes, OTA_DELTA_BLOCK_SIZE)
+                .map_err(|e| format!("OTA delta for `{name}`: {e}"))?;
+
+        if let Some(root) = deltas_out {
+            let img_dir = root.join(name);
+            mkdir_0755(&img_dir)?;
+            write_file_0644(&img_dir.join(OTA_DELTA_PAYLOAD_FILE), &payload)?;
+            let man_json = serde_json::to_vec_pretty(&manifest)
+                .map_err(|e| format!("serializing delta manifest for `{name}`: {e}"))?;
+            write_file_0644(&img_dir.join(OTA_DELTA_MANIFEST_FILE), &man_json)?;
+        }
+
+        summaries.push(ReleaseOtaDeltaSummary {
+            name: name.to_string(),
+            image_path: cur_rel,
+            block_size: manifest.block_size,
+            base_size_bytes: manifest.base_size_bytes,
+            target_size_bytes: manifest.target_size_bytes,
+            payload_size_bytes: manifest.payload_size_bytes,
+            payload_sha256: manifest.payload_sha256,
+            payload_crc32c: manifest.payload_crc32c,
+            total_blocks: manifest.total_blocks,
+            copied_blocks: manifest.copied_blocks,
+            written_blocks: manifest.written_blocks,
+            savings_bytes: manifest.savings_bytes,
+            savings_pct_x10: manifest.savings_pct_x10,
+            verified: true,
+            delta_dir: format!("{DELTAS_DIR}/{name}"),
+        });
+    }
+
+    Ok(summaries)
+}
+
 /// Compares two produced `release/` directories on disk (`baseline` vs
 /// `current`) into a deterministic [`ReleaseDiffReport`].
 pub fn diff_release_dirs(baseline: &Path, current: &Path) -> Result<ReleaseDiffReport, String> {
+    diff_release_dirs_with_deltas(baseline, current, None)
+}
+
+/// Compares two produced `release/` directories on disk (`baseline` vs
+/// `current`), generating and self-verifying 4 KiB block-diff OTA patches for
+/// every overlapping firmware image (writing `deltas/<name>/{delta.bin,delta-manifest.json}`
+/// when `deltas_out` is `Some`).
+pub fn diff_release_dirs_with_deltas(
+    baseline: &Path,
+    current: &Path,
+    deltas_out: Option<&Path>,
+) -> Result<ReleaseDiffReport, String> {
     if !baseline.is_dir() {
         return Err("`baseline` release root is not a directory".into());
     }
@@ -293,6 +666,8 @@ pub fn diff_release_dirs(baseline: &Path, current: &Path) -> Result<ReleaseDiffR
     let (base_bundle, base_bundle_sha) = read_release_bundle(baseline, "baseline")?;
     let (cur_bundle, cur_bundle_sha) = read_release_bundle(current, "current")?;
     let fleet = diff_bundles(&base_bundle, &base_bundle_sha, &cur_bundle, &cur_bundle_sha);
+    let ota_deltas =
+        generate_release_ota_deltas(baseline, current, &base_bundle, &cur_bundle, deltas_out)?;
 
     let base_sbom = read_optional_sbom(baseline, "baseline")?;
     let cur_sbom = read_optional_sbom(current, "current")?;
@@ -329,6 +704,7 @@ pub fn diff_release_dirs(baseline: &Path, current: &Path) -> Result<ReleaseDiffR
         sbom,
         section_map_status,
         section_map_crates,
+        ota_deltas,
     })
 }
 
@@ -434,6 +810,33 @@ pub fn render_release_diff_markdown(diff: &ReleaseDiffReport) -> String {
         }
     }
 
+    if !diff.ota_deltas.is_empty() {
+        out.push_str("\n## Verified OTA Delta Patches (4 KiB blocks)\n\n");
+        out.push_str(
+            "| Image | Base (B) | Target (B) | Delta Payload (B) | Copied/Total Blocks | Savings (B) | Savings (%) | Verified | Dir |\n",
+        );
+        out.push_str("|---|---:|---:|---:|---:|---:|---:|---|---|\n");
+        for d in &diff.ota_deltas {
+            let sign = if d.savings_pct_x10 < 0 { "-" } else { "" };
+            let abs_x10 = d.savings_pct_x10.unsigned_abs();
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} | {}/{} | {} | {sign}{}.{}% | {} | `{}` |",
+                d.name,
+                d.base_size_bytes,
+                d.target_size_bytes,
+                d.payload_size_bytes,
+                d.copied_blocks,
+                d.total_blocks,
+                d.savings_bytes,
+                abs_x10 / 10,
+                abs_x10 % 10,
+                if d.verified { "PASS" } else { "FAIL" },
+                d.delta_dir
+            );
+        }
+    }
+
     if !diff.section_map_crates.is_empty() {
         out.push_str("\n## Section Map Crate Deltas\n\n");
         out.push_str(
@@ -534,19 +937,20 @@ pub fn render_release_diff_markdown(diff: &ReleaseDiffReport) -> String {
 }
 
 /// Compares two produced `gaia.report.firmware-release` trees (`baseline` vs
-/// `current`) and emits deterministic `diff` (`release-diff.json`) and
-/// `summary` (`release-diff.md`).
+/// `current`) and emits deterministic `diff` (`release-diff.json`),
+/// `summary` (`release-diff.md`), and `deltas` (`deltas/<name>/{delta.bin,delta-manifest.json}`
+/// `Tree` of self-verified 4 KiB block-diff OTA patches).
 #[node(
     id = "gaia.report.release-diff",
     inputs(store, baseline, current),
-    outputs(diff, summary)
+    outputs(diff, summary, deltas)
 )]
 pub fn report_release_diff(
     store: &str,
     baseline: Tree,
     current: Tree,
     cx: &Ctx,
-) -> Result<(Artifact, Artifact), StepError> {
+) -> Result<(Artifact, Artifact, Tree), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
     let base_obj = baseline
@@ -567,10 +971,16 @@ pub fn report_release_diff(
         &[
             ("diff", Path::new(DIFF_FILE)),
             ("summary", Path::new(SUMMARY_FILE)),
+            ("deltas", Path::new(DELTAS_DIR)),
         ],
         |work| {
-            let diff =
-                diff_release_dirs(&store.path(&base_obj), &store.path(&cur_obj)).map_err(fail)?;
+            let deltas_root = work.dir().join(DELTAS_DIR);
+            let diff = diff_release_dirs_with_deltas(
+                &store.path(&base_obj),
+                &store.path(&cur_obj),
+                Some(&deltas_root),
+            )
+            .map_err(fail)?;
             let json = serde_json::to_vec_pretty(&diff)
                 .map_err(|e| fail(format!("serializing release diff: {e}")))?;
             std::fs::write(work.dir().join(DIFF_FILE), json)
@@ -589,6 +999,10 @@ pub fn report_release_diff(
         Artifact {
             kind: ArtifactKind::parse("markdown"),
             object: made.outputs["summary"].into(),
+        },
+        Tree {
+            object: made.outputs["deltas"].into(),
+            entries: Vec::new(),
         },
     ))
 }
@@ -665,10 +1079,17 @@ mod tests {
         let build_pair = |store: &Store, sp: &str, prefix: &str| {
             let sub = work.path().join(prefix);
             std::fs::create_dir_all(&sub).expect("mkdir");
-            let (ia1, ma1) = make_img_man(store, &sub, "a1", 10_000, 2_000, b"ALPHA-V1");
+            let mut alpha_v1 = vec![0x41u8; 4096 * 4];
+            for (i, b) in alpha_v1.iter_mut().enumerate() {
+                *b = ((i * 17 + 3) & 0xFF) as u8;
+            }
+            let mut alpha_v2 = alpha_v1.clone();
+            alpha_v2[4096..4112].fill(0xFE); // Only 1 of 4 blocks changed -> 75.0% savings!
+
+            let (ia1, ma1) = make_img_man(store, &sub, "a1", 10_000, 2_000, &alpha_v1);
             let (ib1, mb1) = make_img_man(store, &sub, "b1", 15_000, 3_000, b"BETA-V1");
 
-            let (ia2, ma2) = make_img_man(store, &sub, "a2", 11_200, 2_128, b"ALPHA-V2-BIG");
+            let (ia2, ma2) = make_img_man(store, &sub, "a2", 11_200, 2_128, &alpha_v2);
             let (ic2, mc2) = make_img_man(store, &sub, "c2", 8_000, 1_000, b"GAMMA-V2");
 
             let lock1_dir = sub.join("lock1");
@@ -762,15 +1183,19 @@ mod tests {
         let (r1_a, r2_a) = build_pair(&store_a, &sa, "a");
         let (r1_b, r2_b) = build_pair(&store_b, &sb, "b");
 
-        let (diff_a1, md_a1) =
+        let (diff_a1, md_a1, deltas_a1) =
             report_release_diff(&sa, r1_a.clone(), r2_a.clone(), &Ctx::new()).expect("diff a1");
-        let (diff_a2, md_a2) = report_release_diff(&sa, r1_a, r2_a, &Ctx::new()).expect("diff a2");
+        let (diff_a2, md_a2, deltas_a2) =
+            report_release_diff(&sa, r1_a, r2_a, &Ctx::new()).expect("diff a2");
         assert_eq!(diff_a1.object, diff_a2.object);
         assert_eq!(md_a1.object, md_a2.object);
+        assert_eq!(deltas_a1.object, deltas_a2.object);
 
-        let (diff_b, md_b) = report_release_diff(&sb, r1_b, r2_b, &Ctx::new()).expect("diff b");
+        let (diff_b, md_b, deltas_b) =
+            report_release_diff(&sb, r1_b, r2_b, &Ctx::new()).expect("diff b");
         assert_eq!(diff_a1.object, diff_b.object);
         assert_eq!(md_a1.object, md_b.object);
+        assert_eq!(deltas_a1.object, deltas_b.object);
 
         let parsed: ReleaseDiffReport = serde_json::from_slice(
             &std::fs::read(diff_a1.object.path_in(&store_a).expect("in store")).expect("read"),
@@ -791,6 +1216,27 @@ mod tests {
         );
         assert!(parsed.files_changed.iter().any(|c| c.path == "sbom.json"));
         assert_eq!(parsed.sbom_status, SbomPresenceChange::Compared);
+        assert_eq!(parsed.ota_deltas.len(), 1);
+        let d = &parsed.ota_deltas[0];
+        assert_eq!(d.name, "alpha");
+        assert_eq!(d.block_size, 4096);
+        assert_eq!(d.total_blocks, 4);
+        assert_eq!(d.copied_blocks, 3);
+        assert_eq!(d.written_blocks, 1);
+        assert_eq!(d.payload_size_bytes, 4096);
+        assert_eq!(d.savings_bytes, 12_288);
+        assert_eq!(d.savings_pct_x10, 750);
+        assert!(d.verified);
+        assert_eq!(d.delta_dir, "deltas/alpha");
+        let deltas_path = deltas_a1.object.path_in(&store_a).expect("deltas in store");
+        assert!(deltas_path.join("alpha/delta.bin").is_file());
+        assert!(deltas_path.join("alpha/delta-manifest.json").is_file());
+        assert_eq!(
+            std::fs::read(deltas_path.join("alpha/delta.bin"))
+                .expect("read delta")
+                .len(),
+            4096
+        );
         let sbom = parsed.sbom.as_ref().expect("sbom diff");
         assert_eq!(sbom.upgraded.len(), 1);
         assert_eq!(sbom.upgraded[0].name, "hal");
@@ -803,6 +1249,16 @@ mod tests {
         assert!(md.contains("# Firmware Release Diff: rel-demo"), "{md}");
         assert!(md.contains("## Board & Image Deltas"), "{md}");
         assert!(md.contains("## Release Tree Files"), "{md}");
+        assert!(
+            md.contains("## Verified OTA Delta Patches (4 KiB blocks)"),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "| `alpha` | 16384 | 16384 | 4096 | 3/4 | 12288 | 75.0% | PASS | `deltas/alpha` |"
+            ),
+            "{md}"
+        );
         assert!(md.contains("## Dependency SBOM Diff"), "{md}");
         assert!(
             md.contains("| upgraded | hal | 1.9.0 | 1.10.0 | registry |"),

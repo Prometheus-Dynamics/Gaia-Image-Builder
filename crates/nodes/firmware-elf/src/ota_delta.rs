@@ -28,7 +28,7 @@ use std::path::Path;
 
 const MAKE_NAME: &str = "gaia.firmware.ota-delta";
 const CHECK_NAME: &str = "gaia.check.ota-delta";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const DELTA_DIR: &str = "ota-delta";
 const PAYLOAD_FILE: &str = "delta.bin";
 const MANIFEST_FILE: &str = "delta-manifest.json";
@@ -568,6 +568,48 @@ pub fn apply_and_verify_ota_delta_dir(
     })
 }
 
+fn resolve_artifact_file(path: &Path) -> Result<std::path::PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "artifact path `{}` is not a file or directory",
+            path.display()
+        ));
+    }
+    fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("reading directory: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("iterating directory: {e}"))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let p = entry.path();
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("stat: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("symlink inside artifact tree is forbidden".into());
+            }
+            if meta.is_dir() {
+                walk(&p, found)?;
+            } else if meta.is_file() {
+                found.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(path, &mut found)?;
+    match found.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err("artifact tree contains no regular file".into()),
+        many => Err(format!(
+            "artifact tree contains {} regular files (expected exactly 1)",
+            many.len()
+        )),
+    }
+}
+
 /// Generates a deterministic 4 KiB (configurable) block-diff OTA patch `Tree`
 /// (`delta.bin` + `delta-manifest.json`, schema `gaia.ota-delta` v1) plus
 /// standalone `manifest` `Artifact`.
@@ -607,10 +649,12 @@ pub fn firmware_ota_delta(
             ("manifest", Path::new(MANIFEST_FILE)),
         ],
         |work| {
-            let base_bytes = std::fs::read(store.path(&base_obj))
-                .map_err(|e| fail(format!("reading base: {e}")))?;
-            let target_bytes = std::fs::read(store.path(&target_obj))
-                .map_err(|e| fail(format!("reading target: {e}")))?;
+            let base_file = resolve_artifact_file(&store.path(&base_obj)).map_err(fail)?;
+            let target_file = resolve_artifact_file(&store.path(&target_obj)).map_err(fail)?;
+            let base_bytes =
+                std::fs::read(&base_file).map_err(|e| fail(format!("reading base: {e}")))?;
+            let target_bytes =
+                std::fs::read(&target_file).map_err(|e| fail(format!("reading target: {e}")))?;
             let (manifest, payload) =
                 build_ota_delta(&base_bytes, &target_bytes, bs).map_err(fail)?;
             let json = serde_json::to_vec_pretty(&manifest)
@@ -680,13 +724,17 @@ pub fn check_ota_delta(
     let made = Step::new(&store, cx, CHECK_NAME, key.finish()).look_up_or_make(
         &[("report", Path::new(VERIFY_FILE))],
         |work| {
-            let base_bytes = std::fs::read(store.path(&base_obj))
-                .map_err(|e| fail(format!("reading base: {e}")))?;
+            let base_file = resolve_artifact_file(&store.path(&base_obj)).map_err(fail)?;
+            let base_bytes =
+                std::fs::read(&base_file).map_err(|e| fail(format!("reading base: {e}")))?;
             let exp_bytes = match target_obj {
-                Some(o) => Some(
-                    std::fs::read(store.path(&o))
-                        .map_err(|e| fail(format!("reading expected_target: {e}")))?,
-                ),
+                Some(o) => {
+                    let target_file = resolve_artifact_file(&store.path(&o)).map_err(fail)?;
+                    Some(
+                        std::fs::read(&target_file)
+                            .map_err(|e| fail(format!("reading expected_target: {e}")))?,
+                    )
+                }
                 None => None,
             };
             let report = apply_and_verify_ota_delta_dir(

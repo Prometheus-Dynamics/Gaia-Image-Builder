@@ -13,9 +13,10 @@ use gaia_firmware_elf::{
     IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION,
     OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION,
     OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport,
-    OtaManifest, OtaVerifyReport, SectionReproStatus, check_elf_repro, check_esp_merged,
-    check_firmware_image, check_ota_bundle, check_ota_delta, crc32c, firmware_ota_bundle,
-    firmware_ota_delta, firmware_ota_header, md5_digest, verify_ota_bundle_dir,
+    OtaManifest, OtaVerifyReport, SectionReproStatus, apply_and_verify_ota_delta_dir,
+    check_elf_repro, check_esp_merged, check_firmware_image, check_ota_bundle, check_ota_delta,
+    crc32c, firmware_ota_bundle, firmware_ota_delta, firmware_ota_header, md5_digest,
+    verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -32,15 +33,16 @@ use gaia_report::{
     RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
     ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
     SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
-    UsbMatch, build_firmware_release, build_firmware_release_full,
-    build_firmware_release_with_extras, build_firmware_release_with_section_map,
-    build_flash_manifest_artifact, build_fleet_matrix, build_ota_manifest_artifact,
-    bundle_manifests, check_clip_bundle, check_flash_manifest, check_hardware_proof,
-    check_ota_manifest, check_release_verify, evaluate_fleet_policy, firmware_clip_bundle,
-    firmware_soak_summary, report_cargo_sbom, report_hardware_proof, report_release_diff,
-    report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
-    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
-    verify_release_dir,
+    UsbMatch, WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION,
+    WEB_BUNDLE_VERSION, WebBundleManifest, WebBundleVerifyReport, build_firmware_release,
+    build_firmware_release_full, build_firmware_release_with_extras,
+    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_matrix,
+    build_ota_manifest_artifact, bundle_manifests, check_clip_bundle, check_flash_manifest,
+    check_hardware_proof, check_ota_manifest, check_release_verify, check_web_bundle,
+    evaluate_fleet_policy, firmware_clip_bundle, firmware_soak_summary, firmware_web_bundle,
+    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
+    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
+    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -3552,14 +3554,14 @@ trusted = "{pub_line}"
         object: store.put_tree(path).expect("put tree").into(),
         entries: Vec::new(),
     };
-    let (rd_a, md_a) = report_release_diff(
+    let (rd_a, md_a, deltas_a) = report_release_diff(
         &sa,
         tree_in(&store_a, &v1_a["fleet.release"]),
         tree_in(&store_a, &v2_a["fleet.release"]),
         &Ctx::new(),
     )
     .expect("release diff a");
-    let (rd_b, md_b) = report_release_diff(
+    let (rd_b, md_b, deltas_b) = report_release_diff(
         &sb,
         tree_in(&store_b, &v1_b["fleet.release"]),
         tree_in(&store_b, &v2_b["fleet.release"]),
@@ -3568,6 +3570,7 @@ trusted = "{pub_line}"
     .expect("release diff b");
     assert_eq!(rd_a.object, rd_b.object);
     assert_eq!(md_a.object, md_b.object);
+    assert_eq!(deltas_a.object, deltas_b.object);
 
     let diff: ReleaseDiffReport = serde_json::from_slice(
         &std::fs::read(rd_a.object.path_in(&store_a).expect("in store")).expect("read"),
@@ -3581,6 +3584,26 @@ trusted = "{pub_line}"
     assert_eq!(diff.files_added, vec!["images/extra_node.bin"]);
     assert_eq!(diff.files_removed, vec!["images/riscv_node.bin"]);
     assert_eq!(diff.sbom_status, SbomPresenceChange::Compared);
+    assert_eq!(diff.ota_deltas.len(), 1);
+    assert_eq!(diff.ota_deltas[0].name, "cortex_node");
+    assert!(diff.ota_deltas[0].verified);
+    // Cross-verify the release-diff emitted delta directory using gaia-firmware-elf's fail-closed checker!
+    let cortex_base = std::fs::read(v1_a["fleet.release"].join("images/cortex_node.bin"))
+        .expect("read base cortex");
+    let cortex_cur = std::fs::read(v2_a["fleet.release"].join("images/cortex_node.bin"))
+        .expect("read cur cortex");
+    let delta_check = apply_and_verify_ota_delta_dir(
+        &deltas_a
+            .object
+            .path_in(&store_a)
+            .expect("deltas in store")
+            .join("cortex_node"),
+        &cortex_base,
+        Some(&cortex_cur),
+    )
+    .expect("release-diff emitted delta must pass gaia.check.ota-delta bit-for-bit");
+    assert!(delta_check.verified);
+    assert!(delta_check.target_bytes_matched);
     let sbom = diff.sbom.as_ref().expect("embedded sbom diff");
     assert_eq!(sbom.upgraded.len(), 1);
     assert_eq!(sbom.upgraded[0].name, "hal");
@@ -5384,7 +5407,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
         let rel_v2 = make_rel(&img_v2_path, &smap_v2, "2.0.0", 1088);
         let rel_ver = check_release_verify(sp, rel_v2.clone(), None, None, &Ctx::new())
             .expect("release verify");
-        let (rdiff, rdiff_md) =
+        let (rdiff, rdiff_md, _rdiff_deltas) =
             report_release_diff(sp, rel_v1, rel_v2.clone(), &Ctx::new()).expect("release diff");
 
         let b1_art = Artifact {
@@ -6353,8 +6376,9 @@ fn firmware_fleet_full_recipe_runs_offline_reproducibly_and_feeds_hardware_proof
     )
     .expect("comp rv");
 
-    // Fleet fixture component holding two independent ELFs (identical loadable code)
-    // and a 160x120 R8 2-frame vision clip stream (38,400 B).
+    // Fleet fixture component holding two independent ELFs (identical loadable code),
+    // a 160x120 R8 2-frame vision clip stream (38,400 B), an OTA base/target pair
+    // (16 KiB with 1 block changed -> 75.0% savings), and a multi-line serial soak capture.
     std::fs::create_dir_all(root.join("components/fleet-fixtures/files/repro")).expect("mkdir");
     std::fs::write(
         root.join("components/fleet-fixtures/files/repro/first.elf"),
@@ -6374,6 +6398,40 @@ fn firmware_fleet_full_recipe_runs_offline_reproducibly_and_feeds_hardware_proof
         &clip_bytes,
     )
     .expect("clip bin");
+    std::fs::create_dir_all(root.join("components/fleet-fixtures/files/ota")).expect("mkdir ota");
+    let ota_base: Vec<u8> = (0..(4 * 4096))
+        .map(|i| ((i * 17 + 5) & 0xFF) as u8)
+        .collect();
+    let mut ota_target = ota_base.clone();
+    for b in &mut ota_target[4096..8192] {
+        *b ^= 0x5A;
+    }
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/ota/base.bin"),
+        &ota_base,
+    )
+    .expect("ota base");
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/ota/target.bin"),
+        &ota_target,
+    )
+    .expect("ota target");
+    std::fs::create_dir_all(root.join("components/fleet-fixtures/files/soak")).expect("mkdir soak");
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/soak/fleet-capture-summary.json"),
+        r#"{"streams":[{"board":"riscv_node","port":"/dev/ttyACM0","serial":"RV01","file":"RV01.jsonl","lines":4}]}"#,
+    )
+    .expect("w recipe soak sum");
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/soak/RV01.jsonl"),
+        concat!(
+            "{\"ts_ms\":0,\"seq\":1,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"boot ok dropped_frames=0 underruns=0 csi_errors=0\"}\n",
+            "{\"ts_ms\":1000,\"seq\":2,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=22000 frames=1\"}\n",
+            "{\"ts_ms\":2000,\"seq\":3,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=23500 frames=2\"}\n",
+            "{\"ts_ms\":3000,\"seq\":4,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=25000 frames=3\"}\n"
+        ),
+    )
+    .expect("w recipe soak rv01");
     std::fs::write(
         root.join("components/fleet-fixtures/component.toml"),
         "version = 1\nname = \"fleet-fixtures\"\n[sources.files]\npath = \"files\"\n",
@@ -6448,6 +6506,8 @@ clip_height = 120
 clip_fourcc = "R8"
 clip_frame_count = 2
 clip_fps_x10 = 300
+min_soak_duration_ms = 2000
+max_heartbeat_gap_ms = 1500
 target_caps = "cortex_node:flash=64K,ram=16K; riscv_node:flash=1M,ram=256K"
 public_key = "{pub_line}"
 key_env = "GAIA_TEST_FULL_FLEET_KEY"
@@ -6485,6 +6545,9 @@ trusted = "{pub_line}"
         "fleet::elf_repro",
         "fleet::clip_bundle",
         "fleet::clip_verify",
+        "fleet::ota_delta",
+        "fleet::ota_delta_verify",
+        "fleet::soak_summary",
         "fleet::release",
         "fleet::release_verify",
         "fleet::policy",
@@ -6544,6 +6607,10 @@ trusted = "{pub_line}"
         "fleet.elf_repro",
         "fleet.clip_manifest",
         "fleet.clip_verify",
+        "fleet.ota_delta_manifest",
+        "fleet.ota_delta_verify",
+        "fleet.soak_summary",
+        "fleet.soak_summary_md",
         "fleet.release_verify",
         "fleet.sha256sums",
         "fleet.sha256sums_signature",
@@ -6565,8 +6632,26 @@ trusted = "{pub_line}"
         serde_json::from_slice(&std::fs::read(&out_a["fleet.policy_report"]).expect("pol"))
             .expect("parse pol");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 5);
+    assert_eq!(pol.passed_gates, 7);
     assert_eq!(pol.failed_gates, 0);
+
+    let recipe_delta_ver: OtaDeltaVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["fleet.ota_delta_verify"]).expect("recipe ota delta verify"),
+    )
+    .expect("parse recipe ota delta verify");
+    assert!(recipe_delta_ver.verified);
+    assert!(recipe_delta_ver.target_bytes_matched);
+    assert_eq!(recipe_delta_ver.copied_blocks, 3);
+    assert_eq!(recipe_delta_ver.written_blocks, 1);
+    assert_eq!(recipe_delta_ver.savings_pct_x10, 750);
+
+    let recipe_soak: SoakSummaryReport = serde_json::from_slice(
+        &std::fs::read(&out_a["fleet.soak_summary"]).expect("recipe soak summary"),
+    )
+    .expect("parse recipe soak summary");
+    assert!(recipe_soak.passed);
+    assert_eq!(recipe_soak.board_count, 1);
+    assert_eq!(recipe_soak.total_faults, 0);
 
     let rv: ReleaseVerifyReport =
         serde_json::from_slice(&std::fs::read(&out_a["fleet.release_verify"]).expect("rv"))
@@ -6591,7 +6676,8 @@ trusted = "{pub_line}"
     assert_eq!(mat.elf_repro_reproducible, Some(true));
 
     let html = std::fs::read_to_string(&out_a["fleet.release_html"]).expect("read html");
-    assert!(html.contains("POLICY PASS (5/5)"));
+    assert!(html.contains("POLICY PASS (7/7)"));
+    assert!(html.contains("SOAK: PASS"));
     assert!(html.contains("REPRO: PASS"));
     assert!(html.contains("CLIP: corridor-r8 (160x120 R8, 2f)"));
     assert!(html.contains("FLASH-MANIFEST"));
@@ -6638,7 +6724,7 @@ trusted = "{pub_line}"
             entries: Vec::new(),
         };
         let (soak_rep, soak_md) =
-            firmware_soak_summary(sp, soak_tree, 2000, 1500, true, &Ctx::new())
+            firmware_soak_summary(sp, soak_tree, None, 2000, 1500, true, &Ctx::new())
                 .expect("soak summary");
         let fm = Artifact {
             kind: ArtifactKind::parse("report"),
@@ -6999,4 +7085,75 @@ trusted = "{pub_line}"
         std::fs::read_to_string(delta_pol_md.object.path_in(&store_pa).expect("dmd")).expect("dmd");
     assert!(dmd.contains("5 copy / 1 write blocks"), "{dmd}");
     assert!(dmd.contains("83.3% saved"), "{dmd}");
+
+    // 7) Embedded static web asset bundler (`gaia.firmware.web-bundle` ->
+    //    `gaia.check.web-bundle` -> `gaia.check.fleet-policy`) with zero-alloc
+    //    `no_std` Rust const index generation and cross-store reproducibility!
+    let web_src = root.join("web-ui-src");
+    std::fs::create_dir_all(web_src.join("assets")).expect("mkdir web");
+    std::fs::write(
+        web_src.join("index.html"),
+        b"<!doctype html><html><body><h1>MCU UI</h1></body></html>",
+    )
+    .expect("w index");
+    std::fs::write(web_src.join("assets/app.js"), b"console.log('ready');\n").expect("w js");
+    std::fs::write(
+        web_src.join("assets/style.css"),
+        b"body{background:#0b1020;}\n",
+    )
+    .expect("w css");
+
+    let run_web = |store: &Store, sp: &str| {
+        let src_tree = Tree {
+            object: store.put_tree(&web_src).expect("put web src").into(),
+            entries: Vec::new(),
+        };
+        let (bundle, man, idx_rs) =
+            firmware_web_bundle(sp, src_tree, 4096, &Ctx::new()).expect("web bundle");
+        let wver = check_web_bundle(sp, bundle, 4096, &Ctx::new()).expect("check web bundle");
+        let (wpol, wpol_md) = evaluate_fleet_policy(
+            sp,
+            "full-modern-fleet",
+            std::slice::from_ref(&wver),
+            "gaia.web-bundle-verify",
+            true,
+            &Ctx::new(),
+        )
+        .expect("web bundle policy");
+        (man, idx_rs, wver, wpol, wpol_md)
+    };
+    let (wm_a, wi_a, wv_a, wp_a, wpm_a) = run_web(&store_pa, &ps_a.display().to_string());
+    let (wm_b, wi_b, wv_b, wp_b, _) = run_web(&store_pb, &ps_b.display().to_string());
+    assert_eq!(wm_a.object, wm_b.object);
+    assert_eq!(wi_a.object, wi_b.object);
+    assert_eq!(wv_a.object, wv_b.object);
+    assert_eq!(wp_a.object, wp_b.object);
+
+    let wm_parsed: WebBundleManifest = serde_json::from_slice(
+        &std::fs::read(wm_a.object.path_in(&store_pa).expect("wm")).expect("read wm"),
+    )
+    .expect("parse wm");
+    assert_eq!(wm_parsed.format, WEB_BUNDLE_FORMAT);
+    assert_eq!(wm_parsed.version, WEB_BUNDLE_VERSION);
+    assert_eq!(wm_parsed.asset_count, 3);
+
+    let wv_parsed: WebBundleVerifyReport = serde_json::from_slice(
+        &std::fs::read(wv_a.object.path_in(&store_pa).expect("wv")).expect("read wv"),
+    )
+    .expect("parse wv");
+    assert_eq!(wv_parsed.format, WEB_BUNDLE_VERIFY_FORMAT);
+    assert_eq!(wv_parsed.version, WEB_BUNDLE_VERIFY_VERSION);
+    assert!(wv_parsed.verified);
+    assert!(wv_parsed.index_rs_verified);
+
+    let idx_rs_text =
+        std::fs::read_to_string(wi_a.object.path_in(&store_pa).expect("wi")).expect("read wi");
+    assert!(idx_rs_text.contains("pub struct WebAssetEntry"));
+    assert!(idx_rs_text.contains("pub const WEB_ASSETS: &[WebAssetEntry]"));
+    assert!(idx_rs_text.contains("\"/index.html\""));
+
+    let wmd = std::fs::read_to_string(wpm_a.object.path_in(&store_pa).expect("wpm")).expect("wpm");
+    assert!(wmd.contains("gaia.web-bundle-verify"), "{wmd}");
+    assert!(wmd.contains("3 asset(s)"), "{wmd}");
+    assert!(wmd.contains("index_rs verified"), "{wmd}");
 }

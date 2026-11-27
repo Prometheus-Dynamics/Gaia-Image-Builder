@@ -13,18 +13,20 @@
 #  6. `gaia.firmware.section-map` (`section-map.json` + `section-map.md`)
 #  7. `gaia.check.elf-repro` (`elf-repro.json` + `elf-repro.md`)
 #  8. `gaia.firmware.clip-bundle` + `gaia.check.clip-bundle` (`clip-bundle/` + `clip-verify.json`)
-#  9. `gaia.report.firmware-release` (`release/` + `SHA256SUMS` embedding all manifests)
-# 10. `gaia.sign` + `gaia.verify.key` over `fleet-manifest.json` and `SHA256SUMS`
-# 11. `gaia.check.release-verify` (fail-closed offline release tree + signature + companion verification)
-# 12. `gaia.check.fleet-policy` (unified 5-gate compliance scorecard)
-# 13. `gaia.report.fleet-matrix` (cross-target footprint/headroom/ABI/manifest matrix)
-# 14. `gaia.report.release-html` (standalone dark-mode `release-report.html`)
+#  9. `gaia.firmware.ota-delta` + `gaia.check.ota-delta` (verified 4 KiB block-diff OTA patch)
+# 10. `gaia.firmware.soak-summary` (fail-closed multi-board serial soak verification)
+# 11. `gaia.report.firmware-release` (`release/` + `SHA256SUMS` embedding all manifests)
+# 12. `gaia.sign` + `gaia.verify.key` over `fleet-manifest.json` and `SHA256SUMS`
+# 13. `gaia.check.release-verify` (fail-closed offline release tree + signature + companion verification)
+# 14. `gaia.check.fleet-policy` (unified 7-gate compliance scorecard)
+# 15. `gaia.report.fleet-matrix` (cross-target footprint/headroom/ABI/manifest matrix)
+# 16. `gaia.report.release-html` (standalone dark-mode `release-report.html`)
 #
 # Runs completely offline with zero external tools (`PATH=""`) and reproduces
 # byte-for-byte across fresh stores.
 version = 1
 name = "firmware-fleet-full"
-description = "Complete signed multi-board firmware fleet pipeline uniting section-map, fleet-budget, flash-manifest, ota-manifest, elf-repro, clip-bundle, release-verify, fleet-policy, fleet-matrix, and dark-mode release-html."
+description = "Complete signed multi-board firmware fleet pipeline uniting section-map, fleet-budget, flash-manifest, ota-manifest, ota-delta, soak-summary, elf-repro, clip-bundle, release-verify, fleet-policy, fleet-matrix, and dark-mode release-html."
 
 [stages]
 bundle = "gaia.report.firmware-bundle"
@@ -42,6 +44,13 @@ pick_clip = "gaia.tree.pick"
 art_clip = "gaia.tree.artifact"
 clip_bundle = "gaia.firmware.clip-bundle"
 clip_verify = "gaia.check.clip-bundle"
+pick_ota_base = "gaia.tree.pick"
+pick_ota_target = "gaia.tree.pick"
+art_ota_base = "gaia.tree.artifact"
+art_ota_target = "gaia.tree.artifact"
+ota_delta = "gaia.firmware.ota-delta"
+ota_delta_verify = "gaia.check.ota-delta"
+soak_summary = "gaia.firmware.soak-summary"
 release = "gaia.report.firmware-release"
 sign_bundle = "gaia.sign"
 verify_bundle = "gaia.verify.key"
@@ -56,6 +65,8 @@ release_html = "gaia.report.release-html"
 "art_repro_first.kind" = "elf"
 "art_repro_second.kind" = "elf"
 "art_clip.kind" = "bin"
+"art_ota_base.kind" = "bin"
+"art_ota_target.kind" = "bin"
 
 [[connects]]
 from = "bundle.bundle"
@@ -122,6 +133,34 @@ from = "clip_bundle.bundle"
 to = "clip_verify.bundle"
 
 [[connects]]
+from = "pick_ota_base.tree"
+to = "art_ota_base.tree"
+
+[[connects]]
+from = "pick_ota_target.tree"
+to = "art_ota_target.tree"
+
+[[connects]]
+from = "art_ota_base.artifact"
+to = "ota_delta.base"
+
+[[connects]]
+from = "art_ota_target.artifact"
+to = "ota_delta.target"
+
+[[connects]]
+from = "art_ota_base.artifact"
+to = "ota_delta_verify.base"
+
+[[connects]]
+from = "ota_delta.delta"
+to = "ota_delta_verify.delta"
+
+[[connects]]
+from = "art_ota_target.artifact"
+to = "ota_delta_verify.expected_target"
+
+[[connects]]
 from = "section_map.report"
 to = "release.section_map"
 
@@ -186,6 +225,14 @@ from = "clip_verify.report"
 to = "policy.gates4"
 
 [[connects]]
+from = "soak_summary.report"
+to = "policy.gates5"
+
+[[connects]]
+from = "ota_delta_verify.report"
+to = "policy.gates6"
+
+[[connects]]
 from = "release.release"
 to = "matrix.release"
 
@@ -209,8 +256,12 @@ to = "release_html.policy_report"
 from = "budget.report"
 to = "release_html.fleet_budget"
 
+[[connects]]
+from = "soak_summary.report"
+to = "release_html.soak_summary"
+
 [inputs]
-source = ["pick_repro_first.tree", "pick_repro_second.tree", "pick_clip.tree"]
+source = ["pick_repro_first.tree", "pick_repro_second.tree", "pick_clip.tree", "pick_ota_base.tree", "pick_ota_target.tree", "soak_summary.capture"]
 "fleet.manifest" = ["bundle.manifests"]
 "fleet.image" = ["verify.images", "flash_manifest.images", "ota_manifest.images", "release.images"]
 "fleet.size_report" = ["budget.reports"]
@@ -234,6 +285,11 @@ elf_repro_summary = "elf_repro.summary"
 clip_bundle = "clip_bundle.bundle"
 clip_manifest = "clip_bundle.manifest"
 clip_verify = "clip_verify.report"
+ota_delta = "ota_delta.delta"
+ota_delta_manifest = "ota_delta.manifest"
+ota_delta_verify = "ota_delta_verify.report"
+soak_summary = "soak_summary.report"
+soak_summary_md = "soak_summary.summary"
 release = "release.release"
 release_verify = "release_verify.report"
 sha256sums = "verify_sums.artifact"
@@ -388,6 +444,48 @@ default = 300
 description = "Nominal frame rate in tenths of FPS (e.g. 300 = 30.0 fps)."
 sets = ["clip_bundle.fps_x10"]
 
+[parameters.ota_base_path]
+type = "string"
+default = "ota/base.bin"
+description = "Relative path inside the fleet fixture component to the baseline firmware binary for gaia.firmware.ota-delta."
+sets = ["pick_ota_base.path"]
+
+[parameters.ota_target_path]
+type = "string"
+default = "ota/target.bin"
+description = "Relative path inside the fleet fixture component to the target firmware binary for gaia.firmware.ota-delta."
+sets = ["pick_ota_target.path"]
+
+[parameters.ota_delta_block_size]
+type = "int"
+default = 4096
+description = "Block size in bytes for gaia.firmware.ota-delta (default 4096)."
+sets = ["ota_delta.block_size"]
+
+[parameters.soak_subdir]
+type = "string"
+default = "soak"
+description = "Relative subdirectory inside the fleet fixture component holding fleet-capture-summary.json and *.jsonl logs."
+sets = ["soak_summary.subdir"]
+
+[parameters.min_soak_duration_ms]
+type = "int"
+default = 0
+description = "Minimum required soak duration in milliseconds for gaia.firmware.soak-summary (0 disables)."
+sets = ["soak_summary.min_soak_duration_ms"]
+
+[parameters.max_heartbeat_gap_ms]
+type = "int"
+default = 0
+description = "Maximum permitted heartbeat gap in milliseconds for gaia.firmware.soak-summary (0 disables)."
+sets = ["soak_summary.max_heartbeat_gap_ms"]
+
+[parameters.soak_fail_on_violation]
+type = "bool"
+default = true
+description = "When true, any soak fault, sequence gap, or threshold violation fails the build."
+sets = ["soak_summary.fail_on_violation"]
+
 [parameters.target_caps]
 type = "string"
 default = ""
@@ -411,7 +509,7 @@ sets = ["verify_bundle.trusted", "verify_sums.trusted", "release_verify.trusted"
 
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.fleet-budget,gaia.release-verify,gaia.elf-repro,gaia.clip-bundle-verify"
+default = "gaia.firmware-bundle-verify,gaia.fleet-budget,gaia.release-verify,gaia.elf-repro,gaia.clip-bundle-verify,gaia.soak-summary,gaia.ota-delta-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 
