@@ -8,23 +8,28 @@
 //!   (both pass and over-budget CI regression failure paths).
 
 use gaia_firmware_elf::{
-    EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
-    OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location,
-    OtaManifest, OtaVerifyReport, check_firmware_image, check_ota_bundle, crc32c,
-    firmware_ota_bundle, firmware_ota_header, verify_ota_bundle_dir,
+    ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION, EspAppDescriptor, EspMergedVerifyReport,
+    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT,
+    OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaManifest,
+    OtaVerifyReport, check_esp_merged, check_firmware_image, check_ota_bundle, crc32c,
+    firmware_ota_bundle, firmware_ota_header, md5_digest, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
     BundleVerifyReport, CargoSbom, CargoSbomDiff, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT,
     FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT,
     FLEET_DIFF_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest,
-    FlashManifestVerifyReport, FleetPolicyReport, FleetSizeDiff, PackageSourceKind,
-    PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT,
-    RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseVerifyReport, SBOM_DIFF_FORMAT,
-    SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION, SbomPresenceChange, UsbMatch,
-    build_firmware_release, bundle_manifests, check_flash_manifest, check_release_verify,
-    evaluate_fleet_policy, report_cargo_sbom, report_release_diff, report_sbom_diff,
-    size_fleet_diff, verify_firmware_bundle, verify_flash_manifest_in_tree, verify_release_dir,
+    FlashManifestVerifyReport, FleetPolicyReport, FleetSizeDiff, OTA_CATALOG_FILE,
+    OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
+    OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
+    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
+    ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
+    SbomPresenceChange, UsbMatch, build_firmware_release, build_firmware_release_full,
+    build_flash_manifest_artifact, build_ota_manifest_artifact, bundle_manifests,
+    check_flash_manifest, check_ota_manifest, check_release_verify, evaluate_fleet_policy,
+    report_cargo_sbom, report_release_diff, report_sbom_diff, size_fleet_diff,
+    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
+    verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -4826,4 +4831,330 @@ flash_hints = '{hints_json}'
     let err_rel = verify_release_dir(&tamper_fm, None, None)
         .expect_err("tampered flash-manifest CRC must fail verify_release_dir");
     assert!(err_rel.contains("CRC-32C mismatch"), "{err_rel}");
+}
+
+#[test]
+fn ota_manifest_and_esp_merged_gate_compose_in_signed_release_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[55; 32], [5, 4, 3, 2, 1, 0, 9, 8]);
+    let pub_line = secret.public().to_line();
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    // 1) Synthesize a deep-verifiable Espressif merged image (bootloader at 0x2000,
+    //    MD5 partition table at 0x8000, standalone app with esp_app_desc_t at 0x10000).
+    let app_bin = build_standalone_esp_ota_app(0x0017, "merged-ota", "4.0.0");
+    let mut boot_bin = vec![0u8; 24];
+    boot_bin[0] = 0xE9;
+    boot_bin[1] = 1;
+    boot_bin[2] = 0x02;
+    boot_bin[3] = 0x20;
+    boot_bin[4..8].copy_from_slice(&0x4000_1000u32.to_le_bytes());
+    boot_bin[12..14].copy_from_slice(&0x0017u16.to_le_bytes());
+    boot_bin[23] = 0;
+    let boot_seg = [0x11u8; 64];
+    boot_bin.extend_from_slice(&0x4000_1000u32.to_le_bytes());
+    boot_bin.extend_from_slice(&(boot_seg.len() as u32).to_le_bytes());
+    boot_bin.extend_from_slice(&boot_seg);
+    let mut bxor = 0xEFu8;
+    for b in boot_seg {
+        bxor ^= b;
+    }
+    let bpad = (15 - (boot_bin.len() % 16)) % 16;
+    boot_bin.resize(boot_bin.len() + bpad, 0);
+    boot_bin.push(bxor);
+
+    let mut merged = vec![0xFFu8; 0x10000 + app_bin.len()];
+    merged[0x2000..0x2000 + boot_bin.len()].copy_from_slice(&boot_bin);
+    let mut part = [0u8; 32];
+    part[0] = 0xAA;
+    part[1] = 0x50;
+    part[2] = 0x00;
+    part[3] = 0x00;
+    part[4..8].copy_from_slice(&0x10000u32.to_le_bytes());
+    part[8..12].copy_from_slice(&0x10_0000u32.to_le_bytes());
+    part[12..19].copy_from_slice(b"factory");
+    merged[0x8000..0x8020].copy_from_slice(&part);
+    let mut md5_rec = [0xFFu8; 32];
+    md5_rec[0] = 0xEB;
+    md5_rec[1] = 0xEB;
+    md5_rec[16..32].copy_from_slice(&md5_digest(&part));
+    merged[0x8020..0x8040].copy_from_slice(&md5_rec);
+    merged[0x10000..0x10000 + app_bin.len()].copy_from_slice(&app_bin);
+
+    let merged_path = root.join("merged.bin");
+    std::fs::write(&merged_path, &merged).expect("write merged");
+    let raw_ota_path = root.join("app-raw.bin");
+    std::fs::write(&raw_ota_path, &app_bin).expect("write raw app");
+
+    let run_pipeline = |store: &Store, sp: &str| {
+        let merged_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&merged_path).expect("put merged").into(),
+        };
+        let esp_merged_ver = check_esp_merged(
+            sp,
+            merged_art.clone(),
+            "0x2000",
+            0x0017,
+            4 * 1024 * 1024,
+            true,
+            true,
+            true,
+            &Ctx::new(),
+        )
+        .expect("check_esp_merged");
+
+        let raw_ota_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&raw_ota_path).expect("put raw app").into(),
+        };
+        let (ofw_app_art, _) = firmware_ota_header(
+            sp,
+            raw_ota_art,
+            "node-ofw1",
+            1,
+            4,
+            400,
+            "trailer",
+            &Ctx::new(),
+        )
+        .expect("ofw1 stamp");
+
+        // Build FirmwareManifest + FirmwareBundle for the 2 images (merged + OFW1 OTA app).
+        let mk_man = |img: &Artifact, chip: &str| {
+            let p = img.object.path_in(store).expect("in store");
+            let bytes = std::fs::read(&p).expect("read");
+            let sha = gaia_store::Digest::of_bytes(&bytes).hex();
+            let man = gaia_report::FirmwareManifest {
+                format: gaia_report::FIRMWARE_FORMAT.into(),
+                version: gaia_report::FIRMWARE_VERSION,
+                target_triple: Some("riscv32imac-unknown-none-elf".into()),
+                chip: Some(chip.into()),
+                flash: None,
+                elf: gaia_report::ElfManifestEntry {
+                    path: "bin/app".into(),
+                    sha256: "aa".repeat(32),
+                    size_bytes: 1024,
+                    text_bytes: 512,
+                    rodata_bytes: 128,
+                    data_bytes: 64,
+                    bss_bytes: 64,
+                    flash_bytes: 704,
+                    ram_bytes: 128,
+                },
+                image: gaia_report::ImageManifestEntry {
+                    kind: "bin".into(),
+                    sha256: sha,
+                    size_bytes: bytes.len() as u64,
+                },
+            };
+            let mp = root.join(format!("man-{chip}.json"));
+            std::fs::write(&mp, serde_json::to_vec_pretty(&man).expect("json")).expect("write");
+            Artifact {
+                kind: ArtifactKind::parse("manifest"),
+                object: store.put_file(&mp).expect("put man").into(),
+            }
+        };
+        let m1 = mk_man(&merged_art, "chip-merged");
+        let m2 = mk_man(&ofw_app_art, "chip-ota");
+        let (bun, sum) = bundle_manifests(
+            sp,
+            "atlas-orion-fleet",
+            "factory_img,ota_img",
+            &[m1, m2],
+            &Ctx::new(),
+        )
+        .expect("bundle");
+        let bun_ver = verify_firmware_bundle(
+            sp,
+            &bun,
+            "factory_img,ota_img",
+            &[merged_art.clone(), ofw_app_art.clone()],
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .expect("verify bundle");
+        let flash_man = build_flash_manifest_artifact(
+            sp,
+            &bun,
+            "factory_img,ota_img",
+            &[merged_art.clone(), ofw_app_art.clone()],
+            "",
+            &Ctx::new(),
+        )
+        .expect("flash manifest");
+        let ota_man = build_ota_manifest_artifact(
+            sp,
+            &bun,
+            "factory_img,ota_img",
+            &[merged_art.clone(), ofw_app_art.clone()],
+            "4.0.0",
+            4096,
+            r#"{"ota_img":{"min_bootloader_rev":2,"require_ofw1":true}}"#,
+            &Ctx::new(),
+        )
+        .expect("ota manifest");
+
+        let (rel_tree, sums_art) = build_firmware_release_full(
+            sp,
+            &bun,
+            &sum,
+            &bun_ver,
+            "factory_img,ota_img",
+            &[merged_art, ofw_app_art],
+            None,
+            Some(&flash_man),
+            Some(&ota_man),
+            &Ctx::new(),
+        )
+        .expect("release full");
+
+        // Sign SHA256SUMS deterministically and verify the full release tree.
+        let sums_bytes =
+            std::fs::read(sums_art.object.path_in(store).expect("sums in store")).expect("read");
+        let sig = secret.sign(&sums_bytes, "signed release");
+        let sig_path = root.join("SHA256SUMS.minisig");
+        std::fs::write(&sig_path, sig.as_str()).expect("write sig");
+        let sig_art = Artifact {
+            kind: ArtifactKind::parse("signature"),
+            object: store.put_file(&sig_path).expect("put sig").into(),
+        };
+
+        let rel_ver = check_release_verify(
+            sp,
+            rel_tree.clone(),
+            Some(&sig_art),
+            Some(&pub_line),
+            &Ctx::new(),
+        )
+        .expect("check_release_verify");
+        let ota_ver = check_ota_manifest(sp, rel_tree.clone(), None, &Ctx::new())
+            .expect("check_ota_manifest");
+        let (pol, pol_md) = evaluate_fleet_policy(
+            sp,
+            "atlas-orion-fleet",
+            &[esp_merged_ver.clone(), ota_ver.clone(), rel_ver.clone()],
+            "gaia.esp-merged-verify,gaia.ota-manifest-verify,gaia.release-verify",
+            true,
+            &Ctx::new(),
+        )
+        .expect("fleet policy");
+
+        (rel_tree, esp_merged_ver, ota_ver, rel_ver, pol, pol_md)
+    };
+
+    let (rel_a, esp_a, ota_a, rv_a, pol_a, md_a) = run_pipeline(&store_a, &sa);
+    let (rel_b, esp_b, ota_b, rv_b, pol_b, md_b) = run_pipeline(&store_b, &sb);
+
+    // Cross-store reproducibility across every single artifact and tree!
+    assert_eq!(rel_a.object, rel_b.object);
+    assert_eq!(esp_a.object, esp_b.object);
+    assert_eq!(ota_a.object, ota_b.object);
+    assert_eq!(rv_a.object, rv_b.object);
+    assert_eq!(pol_a.object, pol_b.object);
+    assert_eq!(md_a.object, md_b.object);
+
+    let esp_rep: EspMergedVerifyReport = serde_json::from_slice(
+        &std::fs::read(esp_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("esp json");
+    assert_eq!(esp_rep.format, ESP_MERGED_VERIFY_FORMAT);
+    assert_eq!(esp_rep.version, ESP_MERGED_VERIFY_VERSION);
+    assert!(esp_rep.verified);
+    assert_eq!(esp_rep.bootloader_offset_hex, "0x2000");
+
+    let ota_rep: OtaCatalogVerifyReport = serde_json::from_slice(
+        &std::fs::read(ota_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("ota json");
+    assert_eq!(ota_rep.format, OTA_CATALOG_VERIFY_FORMAT);
+    assert_eq!(ota_rep.version, OTA_CATALOG_VERIFY_VERSION);
+    assert!(ota_rep.verified);
+    assert_eq!(ota_rep.entry_count, 2);
+    assert_eq!(ota_rep.ofw1_count, 1);
+
+    let rel_rep: ReleaseVerifyReport = serde_json::from_slice(
+        &std::fs::read(rv_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("rv json");
+    assert!(rel_rep.verified);
+    assert!(rel_rep.signature_verified);
+    assert!(rel_rep.flash_manifest_verified);
+    assert!(rel_rep.ota_manifest_verified);
+    assert_eq!(rel_rep.ota_manifest_entry_count, Some(2));
+
+    let md_text =
+        std::fs::read_to_string(md_a.object.path_in(&store_a).expect("in store")).expect("md");
+    assert!(
+        md_text.contains("`gaia.esp-merged-verify` | PASS"),
+        "{md_text}"
+    );
+    assert!(
+        md_text.contains("`gaia.ota-manifest-verify` | PASS"),
+        "{md_text}"
+    );
+    assert!(
+        md_text.contains("flash_manifest=yes, ota_manifest=yes"),
+        "{md_text}"
+    );
+
+    // Fail-closed tamper: mutating ota-manifest.json's OFW1 firmware_version even
+    // after recomputing unsigned SHA256SUMS STILL fails verify_release_dir!
+    let rel_src = rel_a.object.path_in(&store_a).expect("rel in store");
+    let tamper_dir = root.join("tamper-ota-cat");
+    std::fs::create_dir_all(tamper_dir.join("images")).expect("mkdir");
+    for name in [
+        "SHA256SUMS",
+        "bundle-verify.json",
+        "flash-manifest.json",
+        "fleet-manifest.json",
+        "fleet-summary.md",
+        "ota-manifest.json",
+        "images/factory_img.bin",
+        "images/ota_img.bin",
+    ] {
+        gaia_store::copy_file(rel_src.join(name), tamper_dir.join(name)).expect("copy");
+    }
+    let mut cat: OtaCatalog = serde_json::from_slice(
+        &std::fs::read(tamper_dir.join(OTA_CATALOG_FILE)).expect("read cat"),
+    )
+    .expect("cat json");
+    assert_eq!(cat.format, OTA_CATALOG_FORMAT);
+    assert_eq!(cat.version, OTA_CATALOG_VERSION);
+    let ota_entry = cat
+        .entries
+        .iter_mut()
+        .find(|e| e.name == "ota_img")
+        .expect("ota_img");
+    ota_entry.ofw1.as_mut().expect("ofw1").firmware_version = 9999;
+    let bad_cat_bytes = serde_json::to_vec_pretty(&cat).expect("json");
+    std::fs::write(tamper_dir.join(OTA_CATALOG_FILE), &bad_cat_bytes).expect("write");
+    let bad_sha = gaia_store::Digest::of_bytes(&bad_cat_bytes).hex();
+    let orig_sums = std::fs::read_to_string(tamper_dir.join("SHA256SUMS")).expect("sums");
+    let patched_sums: String = orig_sums
+        .lines()
+        .map(|l| {
+            if l.ends_with("  ota-manifest.json") {
+                format!("{bad_sha}  ota-manifest.json")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(tamper_dir.join("SHA256SUMS"), patched_sums).expect("write sums");
+    let err = verify_release_dir(&tamper_dir, None, None)
+        .expect_err("tampered ota-manifest OFW1 must fail verify_release_dir");
+    assert!(err.contains("OFW1 metadata mismatch"), "{err}");
+    assert!(verify_ota_manifest_in_tree(&tamper_dir, &bad_cat_bytes, "00").is_err());
 }

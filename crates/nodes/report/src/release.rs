@@ -21,6 +21,10 @@ use crate::flash_manifest::{
     FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashManifest,
     verify_flash_manifest_in_tree,
 };
+use crate::ota_manifest::{
+    OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERSION, OtaCatalog,
+    verify_ota_manifest_in_tree,
+};
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -33,7 +37,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 4;
+const RECIPE_VERSION: u32 = 5;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 
@@ -80,7 +84,17 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
 /// `Artifact` for direct signing with `gaia.sign`.
 #[node(
     id = "gaia.report.firmware-release",
-    inputs(store, bundle, summary, verify, names, images, sbom, flash_manifest),
+    inputs(
+        store,
+        bundle,
+        summary,
+        verify,
+        names,
+        images,
+        sbom,
+        flash_manifest,
+        ota_manifest
+    ),
     outputs(release, sha256sums)
 )]
 #[allow(clippy::too_many_arguments)]
@@ -93,10 +107,11 @@ pub fn report_firmware_release(
     images: FanIn<'_, Artifact>,
     sbom: Option<&Artifact>,
     flash_manifest: Option<&Artifact>,
+    ota_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
-    build_firmware_release_with_flash(
+    build_firmware_release_full(
         store,
         &bundle,
         &summary,
@@ -105,6 +120,7 @@ pub fn report_firmware_release(
         &list,
         sbom,
         flash_manifest,
+        ota_manifest,
         cx,
     )
 }
@@ -122,8 +138,8 @@ pub fn build_firmware_release(
     sbom: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
-    build_firmware_release_with_flash(
-        store, bundle, summary, verify, names, images, sbom, None, cx,
+    build_firmware_release_full(
+        store, bundle, summary, verify, names, images, sbom, None, None, cx,
     )
 }
 
@@ -140,6 +156,36 @@ pub fn build_firmware_release_with_flash(
     images: &[Artifact],
     sbom: Option<&Artifact>,
     flash_manifest: Option<&Artifact>,
+    cx: &Ctx,
+) -> Result<(Tree, Artifact), StepError> {
+    build_firmware_release_full(
+        store,
+        bundle,
+        summary,
+        verify,
+        names,
+        images,
+        sbom,
+        flash_manifest,
+        None,
+        cx,
+    )
+}
+
+/// [`report_firmware_release`] on a slice of packed image artifacts with
+/// optional Cargo SBOM (`sbom.json`), `gaia.flash-manifest` v1
+/// (`flash-manifest.json`), and `gaia.ota-manifest` v1 (`ota-manifest.json`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_firmware_release_full(
+    store: &str,
+    bundle: &Artifact,
+    summary: &Artifact,
+    verify: &Artifact,
+    names: &str,
+    images: &[Artifact],
+    sbom: Option<&Artifact>,
+    flash_manifest: Option<&Artifact>,
+    ota_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -283,6 +329,33 @@ pub fn build_firmware_release_with_flash(
         None
     };
 
+    let ota_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(ota_art) = ota_manifest
+    {
+        let obj = ota_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`ota_manifest` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading ota_manifest: {e}")))?;
+        let parsed: OtaCatalog =
+            serde_json::from_slice(&raw).map_err(|e| fail(format!("parsing ota_manifest: {e}")))?;
+        if parsed.format != OTA_CATALOG_FORMAT || parsed.version != OTA_CATALOG_VERSION {
+            return Err(fail(format!(
+                "ota_manifest has format `{}` version {}, expected `{OTA_CATALOG_FORMAT}` version {OTA_CATALOG_VERSION}",
+                parsed.format, parsed.version
+            )));
+        }
+        if parsed.product != parsed_bundle.product {
+            return Err(fail(format!(
+                "ota_manifest product `{}` does not match bundle product `{}`",
+                parsed.product, parsed_bundle.product
+            )));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -292,6 +365,9 @@ pub fn build_firmware_release_with_flash(
     }
     if let Some((fm_obj, _)) = &flash_checked {
         key = key.input("flash_manifest", fm_obj.digest);
+    }
+    if let Some((ota_obj, _)) = &ota_checked {
+        key = key.input("ota_manifest", ota_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -385,6 +461,12 @@ pub fn build_firmware_release_with_flash(
                 verify_flash_manifest_in_tree(&root, fm_raw, &fm_sha).map_err(fail)?;
                 write_file_0644(&root.join(FLASH_MANIFEST_FILE), fm_raw).map_err(fail)?;
                 checksums.insert(FLASH_MANIFEST_FILE.into(), fm_sha);
+            }
+            if let Some((ota_obj, ota_raw)) = &ota_checked {
+                let ota_sha = ota_obj.digest.hex();
+                verify_ota_manifest_in_tree(&root, ota_raw, &ota_sha).map_err(fail)?;
+                write_file_0644(&root.join(OTA_CATALOG_FILE), ota_raw).map_err(fail)?;
+                checksums.insert(OTA_CATALOG_FILE.into(), ota_sha);
             }
 
             let mut sums = String::new();

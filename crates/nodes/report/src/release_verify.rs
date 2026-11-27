@@ -17,6 +17,7 @@
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
+use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use daedalus::prelude::*;
 use gaia_sign::minisign::{self, PublicKey};
@@ -28,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -65,6 +66,10 @@ pub struct ReleaseVerifyReport {
     pub flash_manifest_verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flash_manifest_image_count: Option<usize>,
+    #[serde(default)]
+    pub ota_manifest_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ota_manifest_entry_count: Option<usize>,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -360,6 +365,16 @@ pub fn verify_release_dir(
             (false, None)
         };
 
+    let (ota_manifest_verified, ota_manifest_entry_count) =
+        if let Some(ota_sha) = expected.get(OTA_CATALOG_FILE) {
+            let raw = std::fs::read(root.join(OTA_CATALOG_FILE))
+                .map_err(|e| format!("reading `{OTA_CATALOG_FILE}`: {e}"))?;
+            let rep = verify_ota_manifest_in_tree(root, &raw, ota_sha)?;
+            (true, Some(rep.entry_count))
+        } else {
+            (false, None)
+        };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -373,6 +388,8 @@ pub fn verify_release_dir(
         sbom_package_count,
         flash_manifest_verified,
         flash_manifest_image_count,
+        ota_manifest_verified,
+        ota_manifest_entry_count,
         files: verified_files,
     })
 }

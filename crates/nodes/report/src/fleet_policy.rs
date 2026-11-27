@@ -39,6 +39,7 @@ pub const FLEET_POLICY_VERSION: u32 = 1;
 pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.bench-trend",
     "gaia.cargo-sbom-diff",
+    "gaia.esp-merged-verify",
     "gaia.firmware-bundle-verify",
     "gaia.firmware-image-verify",
     "gaia.flash-manifest-verify",
@@ -46,6 +47,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.fleet-budget",
     "gaia.fleet-size-diff",
     "gaia.ota-bundle-verify",
+    "gaia.ota-manifest-verify",
     "gaia.release-verify",
 ];
 
@@ -206,6 +208,13 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 );
                 if fm {
                     detail.push_str(", flash_manifest=yes");
+                }
+                if val
+                    .get("ota_manifest_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    detail.push_str(", ota_manifest=yes");
                 }
                 (PolicyGateStatus::Pass, detail)
             }
@@ -397,6 +406,44 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Pass,
                     format!("{images} images, {bytes_total} B"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.esp-merged-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let boot = val
+                    .get("bootloader_offset_hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let chip = val
+                    .get("bootloader_chip_id")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let apps = val.get("app_count").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("boot={boot}, chip_id={chip:#06x}, {apps} app(s)"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.ota-manifest-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let entries = val.get("entry_count").and_then(Value::as_u64).unwrap_or(0);
+                let ofw1 = val.get("ofw1_count").and_then(Value::as_u64).unwrap_or(0);
+                let bytes_total = val.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{entries} entries ({ofw1} OFW1), {bytes_total} B"),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),

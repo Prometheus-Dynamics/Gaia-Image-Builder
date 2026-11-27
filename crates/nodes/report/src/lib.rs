@@ -27,6 +27,7 @@ mod fleet_diff;
 mod fleet_policy;
 mod masking;
 mod model;
+mod ota_manifest;
 mod release;
 mod release_diff;
 mod release_verify;
@@ -69,8 +70,15 @@ pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
 };
+pub use ota_manifest::{
+    OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION,
+    OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogEntry, OtaCatalogHint, OtaCatalogOfw1,
+    OtaCatalogVerifyReport, VerifiedOtaCatalogEntry, build_ota_manifest_artifact,
+    check_ota_manifest, firmware_ota_manifest, verify_ota_manifest_in_tree,
+};
 pub use release::{
-    build_firmware_release, build_firmware_release_with_flash, report_firmware_release,
+    build_firmware_release, build_firmware_release_full, build_firmware_release_with_flash,
+    report_firmware_release,
 };
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,
@@ -122,11 +130,13 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 13] = [
+pub const NODES: [&NodeRecord; 15] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
     &flash_manifest::CHECK_FLASH_MANIFEST_NODE,
+    &ota_manifest::FIRMWARE_OTA_MANIFEST_NODE,
+    &ota_manifest::CHECK_OTA_MANIFEST_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
