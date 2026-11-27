@@ -84,7 +84,7 @@ pub use hardware_proof::{
     HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT, HARDWARE_PROOF_VERIFY_VERSION,
     HARDWARE_PROOF_VERSION, HardwareProofAnomalies, HardwareProofBenchRow, HardwareProofClip,
     HardwareProofFlashedImage, HardwareProofRawInputs, HardwareProofReport, HardwareProofRepro,
-    HardwareProofVerifyReport, assemble_hardware_proof, check_hardware_proof,
+    HardwareProofSoak, HardwareProofVerifyReport, assemble_hardware_proof, check_hardware_proof,
     compute_dossier_sha256, render_hardware_proof_html, render_hardware_proof_markdown,
     report_hardware_proof, verify_hardware_proof,
 };

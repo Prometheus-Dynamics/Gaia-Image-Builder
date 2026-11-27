@@ -26,6 +26,7 @@ use crate::flash_manifest::{
     crc32c as flash_crc32c,
 };
 use crate::release_html::escape_html;
+use crate::soak_summary::{SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SoakSummaryReport};
 use daedalus::prelude::*;
 use gaia_sign::minisign::{self, PublicKey};
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -39,8 +40,8 @@ use std::path::{Component, Path};
 
 const NAME: &str = "gaia.report.hardware-proof";
 const CHECK_NAME: &str = "gaia.check.hardware-proof";
-const RECIPE_VERSION: u32 = 1;
-const CHECK_RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
+const CHECK_RECIPE_VERSION: u32 = 2;
 const REPORT_FILE: &str = "hardware-proof.json";
 const SUMMARY_FILE: &str = "hardware-proof.md";
 const HTML_FILE: &str = "hardware-proof.html";
@@ -171,6 +172,25 @@ pub struct HardwareProofAnomalies {
     pub zero_anomalies: bool,
 }
 
+/// Continuous serial soak verification provenance inside [`HardwareProofReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardwareProofSoak {
+    pub board_count: usize,
+    pub total_lines: u64,
+    pub total_frames: u64,
+    pub shortest_soak_duration_ms: u64,
+    pub max_heartbeat_gap_ms: u64,
+    pub total_faults: u64,
+    pub panics: u64,
+    pub backtraces: u64,
+    pub underruns: u64,
+    pub drops: u64,
+    pub csi_errors: u64,
+    pub seq_gaps: u64,
+    pub passed: bool,
+    pub report_sha256: String,
+}
+
 /// Deterministic tamper-evident hardware verification dossier (`hardware-proof.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HardwareProofReport {
@@ -186,6 +206,8 @@ pub struct HardwareProofReport {
     pub clip: Option<HardwareProofClip>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elf_repro: Option<HardwareProofRepro>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soak: Option<HardwareProofSoak>,
     pub bench_format: String,
     pub bench_rows: Vec<HardwareProofBenchRow>,
     pub anomalies: HardwareProofAnomalies,
@@ -204,6 +226,7 @@ pub struct HardwareProofRawInputs<'a> {
     pub clip_manifest: Option<(&'a [u8], &'a str)>,
     pub elf_repro: Option<(&'a [u8], &'a str)>,
     pub anomaly_report: Option<(&'a [u8], &'a str)>,
+    pub soak_summary: Option<(&'a [u8], &'a str)>,
 }
 
 fn short_sha(hex: &str) -> &str {
@@ -523,6 +546,48 @@ pub fn assemble_hardware_proof(
         None => None,
     };
 
+    let soak = match inputs.soak_summary {
+        Some((bytes, sha)) => {
+            input_digests.insert("soak_summary".into(), sha.into());
+            let rep: SoakSummaryReport =
+                serde_json::from_slice(bytes).map_err(|e| format!("parsing soak_summary: {e}"))?;
+            if rep.format != SOAK_SUMMARY_FORMAT || rep.version != SOAK_SUMMARY_VERSION {
+                return Err(format!(
+                    "soak_summary has format `{}` version {}, expected `{SOAK_SUMMARY_FORMAT}` version {SOAK_SUMMARY_VERSION}",
+                    rep.format, rep.version
+                ));
+            }
+            let fault_sum = rep.faults.total().max(rep.total_faults);
+            if !rep.passed || fault_sum > 0 || !rep.violations.is_empty() {
+                violations.push(format!(
+                    "soak_summary failed (passed={}, faults={fault_sum}, panics={}, underruns={}, drops={}, csi_errors={})",
+                    rep.passed,
+                    rep.faults.panics,
+                    rep.faults.underruns,
+                    rep.faults.drops,
+                    rep.faults.csi_errors
+                ));
+            }
+            Some(HardwareProofSoak {
+                board_count: rep.board_count,
+                total_lines: rep.total_lines,
+                total_frames: rep.total_frames,
+                shortest_soak_duration_ms: rep.shortest_soak_duration_ms,
+                max_heartbeat_gap_ms: rep.max_heartbeat_gap_ms,
+                total_faults: fault_sum,
+                panics: rep.faults.panics,
+                backtraces: rep.faults.backtraces,
+                underruns: rep.faults.underruns,
+                drops: rep.faults.drops,
+                csi_errors: rep.faults.csi_errors,
+                seq_gaps: rep.faults.seq_gaps,
+                passed: rep.passed && fault_sum == 0,
+                report_sha256: sha.to_string(),
+            })
+        }
+        None => None,
+    };
+
     let bench_val: Value = serde_json::from_slice(inputs.bench_report_bytes)
         .map_err(|e| format!("parsing bench_report: {e}"))?;
     let bench_format = bench_val
@@ -686,6 +751,7 @@ pub fn assemble_hardware_proof(
         flashed_images,
         clip,
         elf_repro,
+        soak,
         bench_format,
         bench_rows,
         anomalies: HardwareProofAnomalies {
@@ -749,6 +815,18 @@ pub fn render_hardware_proof_markdown(report: &HardwareProofReport) -> String {
             fmt_fps_x10(clip.fps_x10),
             clip.crc32c,
             short_sha(&clip.sha256)
+        );
+    }
+    if let Some(soak) = &report.soak {
+        let _ = writeln!(
+            out,
+            "- **Continuous Soak (`gaia.soak-summary`):** {} ({} board(s), {} frames, soak>={} ms, max gap {} ms, faults={})",
+            if soak.passed { "PASS" } else { "FAIL" },
+            soak.board_count,
+            soak.total_frames,
+            soak.shortest_soak_duration_ms,
+            soak.max_heartbeat_gap_ms,
+            soak.total_faults
         );
     }
     out.push('\n');
@@ -865,6 +943,21 @@ pub fn render_hardware_proof_html(report: &HardwareProofReport) -> String {
             out.push_str("<span class=\"pill pass\">REPRO: PASS</span> ");
         } else {
             out.push_str("<span class=\"pill fail\">REPRO: FAIL</span> ");
+        }
+    }
+    if let Some(soak) = &report.soak {
+        if soak.passed {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">SOAK: PASS ({} ms)</span> ",
+                soak.shortest_soak_duration_ms
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">SOAK: FAIL ({} faults)</span> ",
+                soak.total_faults
+            );
         }
     }
     if let Some(clip) = &report.clip {
@@ -997,6 +1090,34 @@ pub fn render_hardware_proof_html(report: &HardwareProofReport) -> String {
         );
     }
 
+    // Optional Continuous Soak Summary
+    if let Some(soak) = &report.soak {
+        let (scls, stxt) = if soak.passed {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Continuous Soak Verification (<code>gaia.soak-summary</code> v1) <span class=\"pill {scls}\">{stxt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Boards: {} | Lines: {} | Frames: {} | Shortest Soak: {} ms | Max Heartbeat Gap: {} ms | Panics: {} | Backtraces: {} | Underruns: {} | Drops: {} | CSI Errors: {} | Seq Gaps: {}</p>\n</section>",
+            soak.board_count,
+            soak.total_lines,
+            soak.total_frames,
+            soak.shortest_soak_duration_ms,
+            soak.max_heartbeat_gap_ms,
+            soak.panics,
+            soak.backtraces,
+            soak.underruns,
+            soak.drops,
+            soak.csi_errors,
+            soak.seq_gaps
+        );
+    }
+
     // Hardware Bench & Anomaly Table (strictly omitting `min`!)
     out.push_str("<section class=\"card\">\n<h2>Hardware Benchmark &amp; Anomaly Telemetry (AVG / P50 / P90 / P99 / MAX)</h2>\n");
     out.push_str("<table><thead><tr><th>Board</th><th>Resolution</th><th>FOURCC</th><th class=\"num\">FPS</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th class=\"num\">Drops</th><th class=\"num\">Underruns</th><th class=\"num\">Anomalies</th><th>Status</th></tr></thead><tbody>\n");
@@ -1057,6 +1178,7 @@ pub fn render_hardware_proof_html(report: &HardwareProofReport) -> String {
         clip_manifest,
         elf_repro,
         anomaly_report,
+        soak_summary,
         fail_on_violation
     ),
     outputs(report, summary, html)
@@ -1070,6 +1192,7 @@ pub fn report_hardware_proof(
     clip_manifest: Option<&Artifact>,
     elf_repro: Option<&Artifact>,
     anomaly_report: Option<&Artifact>,
+    soak_summary: Option<&Artifact>,
     fail_on_violation: bool,
     cx: &Ctx,
 ) -> Result<(Artifact, Artifact, Artifact), StepError> {
@@ -1101,6 +1224,7 @@ pub fn report_hardware_proof(
     let clip_obj = opt_obj("clip_manifest", clip_manifest)?;
     let repro_obj = opt_obj("elf_repro", elf_repro)?;
     let anom_obj = opt_obj("anomaly_report", anomaly_report)?;
+    let soak_obj = opt_obj("soak_summary", soak_summary)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .config("product", product_trim)
@@ -1118,6 +1242,9 @@ pub fn report_hardware_proof(
     }
     if let Some(o) = anom_obj {
         key = key.input("anomaly_report", o.digest);
+    }
+    if let Some(o) = soak_obj {
+        key = key.input("soak_summary", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -1155,6 +1282,14 @@ pub fn report_hardware_proof(
                 )),
                 None => None,
             };
+            let soak_buf = match soak_obj {
+                Some(o) => Some((
+                    std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading soak_summary: {e}")))?,
+                    o.digest.hex(),
+                )),
+                None => None,
+            };
 
             let fm_sha = fm_obj.digest.hex();
             let ben_sha = ben_obj.digest.hex();
@@ -1167,6 +1302,7 @@ pub fn report_hardware_proof(
                 clip_manifest: clip_buf.as_ref().map(|(b, s)| (b.as_slice(), s.as_str())),
                 elf_repro: repro_buf.as_ref().map(|(b, s)| (b.as_slice(), s.as_str())),
                 anomaly_report: anom_buf.as_ref().map(|(b, s)| (b.as_slice(), s.as_str())),
+                soak_summary: soak_buf.as_ref().map(|(b, s)| (b.as_slice(), s.as_str())),
             })
             .map_err(fail)?;
 
@@ -1237,6 +1373,10 @@ pub struct HardwareProofVerifyReport {
     pub flashed_files_verified: bool,
     pub clip_verified: bool,
     pub elf_repro_verified: bool,
+    #[serde(default)]
+    pub soak_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soak_duration_ms: Option<u64>,
     pub bench_row_count: usize,
     pub zero_anomalies: bool,
     pub signature_verified: bool,
@@ -1420,6 +1560,48 @@ pub fn verify_hardware_proof(
         false
     };
 
+    let (soak_verified, soak_duration_ms) = if let Some(soak) = &report.soak {
+        let mut ok = true;
+        if !soak.passed
+            || soak.total_faults > 0
+            || soak.panics > 0
+            || soak.backtraces > 0
+            || soak.underruns > 0
+            || soak.drops > 0
+            || soak.csi_errors > 0
+            || soak.seq_gaps > 0
+        {
+            problems.push(format!(
+                "embedded soak_summary failed zero-fault check (passed={}, faults={}, panics={}, backtraces={}, underruns={}, drops={}, csi_errors={}, seq_gaps={})",
+                soak.passed,
+                soak.total_faults,
+                soak.panics,
+                soak.backtraces,
+                soak.underruns,
+                soak.drops,
+                soak.csi_errors,
+                soak.seq_gaps
+            ));
+            ok = false;
+        }
+        if soak.board_count == 0 {
+            problems.push("embedded soak_summary reports zero boards".into());
+            ok = false;
+        }
+        if report.input_digests.get("soak_summary").map(String::as_str)
+            != Some(soak.report_sha256.as_str())
+        {
+            problems.push(
+                "embedded soak_summary `report_sha256` does not match dossier `input_digests.soak_summary`"
+                    .into(),
+            );
+            ok = false;
+        }
+        (ok, Some(soak.shortest_soak_duration_ms))
+    } else {
+        (false, None)
+    };
+
     let flashed_files_verified = if let Some(root) = release_root {
         if !root.is_dir() {
             return Err("`release` proof tree is not a directory".into());
@@ -1541,6 +1723,8 @@ pub fn verify_hardware_proof(
         flashed_files_verified,
         clip_verified,
         elf_repro_verified,
+        soak_verified,
+        soak_duration_ms,
         bench_row_count: report.bench_rows.len(),
         zero_anomalies: true,
         signature_verified,
@@ -1809,6 +1993,7 @@ mod tests {
                 Some(&clip_a),
                 Some(&repro_a),
                 Some(&anom_a),
+                None,
                 true,
                 &Ctx::new(),
             )
@@ -1886,6 +2071,7 @@ mod tests {
             None,
             None,
             Some(&bad_a),
+            None,
             true,
             &Ctx::new(),
         )
@@ -2011,6 +2197,7 @@ mod tests {
                 fm_art,
                 ben_art,
                 Some(&clip_man),
+                None,
                 None,
                 None,
                 true,

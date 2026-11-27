@@ -5425,6 +5425,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6199,6 +6200,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/elf-repro.json
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6606,11 +6608,36 @@ trusted = "{pub_line}"
     )
     .expect("write hw bench");
 
+    let soak_dir = root.join("soak-capture");
+    std::fs::create_dir_all(&soak_dir).expect("mkdir soak");
+    std::fs::write(
+        soak_dir.join("fleet-capture-summary.json"),
+        r#"{"streams":[{"board":"riscv_node","port":"/dev/ttyACM0","serial":"RV01","file":"RV01.jsonl","lines":4}]}"#,
+    )
+    .expect("w soak sum");
+    std::fs::write(
+        soak_dir.join("RV01.jsonl"),
+        concat!(
+            "{\"ts_ms\":0,\"seq\":1,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"boot ok dropped_frames=0 underruns=0 csi_errors=0\"}\n",
+            "{\"ts_ms\":1000,\"seq\":2,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=22000 frames=1\"}\n",
+            "{\"ts_ms\":2000,\"seq\":3,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=23500 frames=2\"}\n",
+            "{\"ts_ms\":3000,\"seq\":4,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=25000 frames=3\"}\n"
+        ),
+    )
+    .expect("w rv01");
+
     let ps_a = root.join("proof-a/store");
     let ps_b = root.join("proof-b/store");
     let store_pa = Store::open(&ps_a).expect("pa");
     let store_pb = Store::open(&ps_b).expect("pb");
     let run_proof = |store: &Store, sp: &str| {
+        let soak_tree = Tree {
+            object: store.put_tree(&soak_dir).expect("put soak").into(),
+            entries: Vec::new(),
+        };
+        let (soak_rep, soak_md) =
+            firmware_soak_summary(sp, soak_tree, 2000, 1500, true, &Ctx::new())
+                .expect("soak summary");
         let fm = Artifact {
             kind: ArtifactKind::parse("report"),
             object: store
@@ -6644,6 +6671,7 @@ trusted = "{pub_line}"
             Some(&clip),
             Some(&repro),
             None,
+            Some(&soak_rep),
             true,
             &Ctx::new(),
         )
@@ -6657,15 +6685,18 @@ trusted = "{pub_line}"
             &Ctx::new(),
         )
         .expect("hardware proof policy");
-        (rep, md, html, pol)
+        (rep, md, html, pol, soak_rep, soak_md)
     };
 
-    let (pr_a, pmd_a, phtml_a, ppol_a) = run_proof(&store_pa, &ps_a.display().to_string());
-    let (pr_b, pmd_b, phtml_b, ppol_b) = run_proof(&store_pb, &ps_b.display().to_string());
+    let (pr_a, pmd_a, phtml_a, ppol_a, soak_rep, soak_md) =
+        run_proof(&store_pa, &ps_a.display().to_string());
+    let (pr_b, pmd_b, phtml_b, ppol_b, soak_rep_b, _) =
+        run_proof(&store_pb, &ps_b.display().to_string());
     assert_eq!(pr_a.object, pr_b.object);
     assert_eq!(pmd_a.object, pmd_b.object);
     assert_eq!(phtml_a.object, phtml_b.object);
     assert_eq!(ppol_a.object, ppol_b.object);
+    assert_eq!(soak_rep.object, soak_rep_b.object);
 
     let proof: HardwareProofReport = serde_json::from_slice(
         &std::fs::read(pr_a.object.path_in(&store_pa).expect("pr")).expect("read pr"),
@@ -6746,6 +6777,8 @@ trusted = "{pub_line}"
     assert!(hw_ver_parsed.flashed_files_verified);
     assert!(hw_ver_parsed.clip_verified);
     assert!(hw_ver_parsed.elf_repro_verified);
+    assert!(hw_ver_parsed.soak_verified);
+    assert_eq!(hw_ver_parsed.soak_duration_ms, Some(3000));
     assert!(hw_ver_parsed.zero_anomalies);
     assert!(hw_ver_parsed.signature_verified);
 
@@ -6831,40 +6864,10 @@ trusted = "{pub_line}"
     assert!(final_pol_parsed.passed);
     assert_eq!(final_pol_parsed.passed_gates, 2);
 
-    // 5) Verify serial fleet-capture soak tree via `gaia.firmware.soak-summary` ->
-    //    `gaia.check.fleet-policy`, AND render the complete unified dark-mode
-    //    `release-report.html` embedding both `bench-compare.svg` and the signed
-    //    `gaia.hardware-proof-verify` `dossier_sha256` badge!
-    let soak_dir = root.join("soak-capture");
-    std::fs::create_dir_all(&soak_dir).expect("mkdir soak");
-    std::fs::write(
-        soak_dir.join("fleet-capture-summary.json"),
-        r#"{"streams":[{"board":"riscv_node","port":"/dev/ttyACM0","serial":"RV01","file":"RV01.jsonl","lines":4}]}"#,
-    )
-    .expect("w soak sum");
-    std::fs::write(
-        soak_dir.join("RV01.jsonl"),
-        concat!(
-            "{\"ts_ms\":0,\"seq\":1,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"boot ok dropped_frames=0 underruns=0 csi_errors=0\"}\n",
-            "{\"ts_ms\":1000,\"seq\":2,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=22000 frames=1\"}\n",
-            "{\"ts_ms\":2000,\"seq\":3,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=23500 frames=2\"}\n",
-            "{\"ts_ms\":3000,\"seq\":4,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=25000 frames=3\"}\n"
-        ),
-    )
-    .expect("w rv01");
-    let soak_tree_a = Tree {
-        object: store_pa.put_tree(&soak_dir).expect("put soak a").into(),
-        entries: Vec::new(),
-    };
-    let (soak_rep, soak_md) = firmware_soak_summary(
-        &ps_a.display().to_string(),
-        soak_tree_a,
-        2000,
-        1500,
-        true,
-        &Ctx::new(),
-    )
-    .expect("soak summary");
+    // 5) Verify serial fleet-capture soak summary -> `gaia.check.fleet-policy`,
+    //    AND render the complete unified dark-mode `release-report.html` embedding
+    //    `bench-compare.svg`, signed `gaia.hardware-proof-verify` `dossier_sha256`,
+    //    AND the continuous soak badge & per-board duration/heartbeat card!
     let soak_parsed: SoakSummaryReport = serde_json::from_slice(
         &std::fs::read(soak_rep.object.path_in(&store_pa).expect("soak")).expect("read soak"),
     )
@@ -6881,7 +6884,7 @@ trusted = "{pub_line}"
     let (soak_pol, _) = evaluate_fleet_policy(
         &ps_a.display().to_string(),
         "full-modern-fleet",
-        &[soak_rep, hw_ver.clone()],
+        &[soak_rep.clone(), hw_ver.clone()],
         "gaia.soak-summary,gaia.hardware-proof-verify",
         true,
         &Ctx::new(),
@@ -6899,6 +6902,7 @@ trusted = "{pub_line}"
         None,
         Some(&cmp_svg_a),
         Some(&hw_ver),
+        Some(&soak_rep),
         &Ctx::new(),
     )
     .expect("unified dark release html");
@@ -6910,6 +6914,9 @@ trusted = "{pub_line}"
         "{uhtml}"
     );
     assert!(uhtml.contains("DOSSIER SIGNED"));
+    assert!(uhtml.contains("SOAK: PASS (3000 ms, 0 faults)"));
+    assert!(uhtml.contains("Continuous Soak Verification"));
+    assert!(uhtml.contains("Max Gap (ms)"));
     assert!(uhtml.contains(&hw_ver_parsed.dossier_sha256));
     assert!(uhtml.contains("Multi-MCU Benchmark Comparison Chart"));
     assert!(uhtml.contains("<svg width=\"960\""));

@@ -24,6 +24,7 @@ use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
 use crate::release::{CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE};
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
+use crate::soak_summary::{SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SoakSummaryReport};
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_types::{Artifact, ArtifactKind, Tree};
@@ -33,7 +34,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 3;
+const RECIPE_VERSION: u32 = 4;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -159,6 +160,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub elf_repro: Option<&'a Value>,
     pub bench_compare_svg: Option<&'a str>,
     pub hardware_proof: Option<&'a Value>,
+    pub soak_summary: Option<&'a SoakSummaryReport>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -234,6 +236,21 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             .unwrap_or(false)
         {
             out.push_str("<span class=\"pill pass\">DOSSIER SIGNED</span> ");
+        }
+    }
+    if let Some(soak) = inputs.soak_summary {
+        if soak.passed {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">SOAK: PASS ({} ms, 0 faults)</span> ",
+                soak.shortest_soak_duration_ms
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">SOAK: FAIL ({} faults)</span> ",
+                soak.total_faults
+            );
         }
     }
     if let Some(repro) = inputs.elf_repro {
@@ -831,6 +848,65 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("\n</div>\n</section>\n");
     }
 
+    // 6d) Continuous Soak Verification (`gaia.soak-summary` v1, omitting `min`)
+    if let Some(soak) = inputs.soak_summary {
+        let (scls, stxt) = if soak.passed {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Continuous Soak Verification (<code>gaia.soak-summary</code> v1) <span class=\"pill {scls}\">{stxt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Boards: {} | Lines: {} | Frames: {} | Shortest Soak: {} ms | Max Heartbeat Gap: {} ms | Panics: {} | Backtraces: {} | Underruns: {} | Drops: {} | CSI Errors: {} | Seq Gaps: {}</p>",
+            soak.board_count,
+            soak.total_lines,
+            soak.total_frames,
+            soak.shortest_soak_duration_ms,
+            soak.max_heartbeat_gap_ms,
+            soak.faults.panics,
+            soak.faults.backtraces,
+            soak.faults.underruns,
+            soak.faults.drops,
+            soak.faults.csi_errors,
+            soak.faults.seq_gaps
+        );
+        out.push_str("<table><thead><tr><th>Board</th><th>Port</th><th>Serial</th><th class=\"num\">Lines</th><th class=\"num\">Soak (ms)</th><th class=\"num\">Max Gap (ms)</th><th class=\"num\">Frames</th><th class=\"num\">FPS</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th class=\"num\">Faults</th><th>Status</th></tr></thead><tbody>\n");
+        let opt_u64 = |v: Option<u64>| v.map(|x| x.to_string()).unwrap_or_else(|| "-".into());
+        for b in &soak.boards {
+            let (bcls, bst) = if b.passed {
+                ("pass", "PASS")
+            } else {
+                ("fail", "FAIL")
+            };
+            let fps = b
+                .fps_x10
+                .map(|x| fmt_fps_x10(u64::from(x)))
+                .unwrap_or_else(|| "-".into());
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{fps}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><span class=\"pill {bcls}\">{bst}</span></td></tr>",
+                escape_html(&b.board),
+                escape_html(b.port.as_deref().unwrap_or("-")),
+                escape_html(b.serial.as_deref().unwrap_or("-")),
+                b.line_count,
+                b.soak_duration_ms,
+                b.max_heartbeat_gap_ms,
+                b.frame_count,
+                opt_u64(b.avg_us),
+                opt_u64(b.p50_us),
+                opt_u64(b.p90_us),
+                opt_u64(b.p99_us),
+                opt_u64(b.max_us),
+                b.faults.total()
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -868,7 +944,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         clip_bundle_manifest,
         elf_repro,
         bench_compare_svg,
-        hardware_proof
+        hardware_proof,
+        soak_summary
     ),
     outputs(html)
 )]
@@ -884,6 +961,7 @@ pub fn report_release_html(
     elf_repro: Option<&Artifact>,
     bench_compare_svg: Option<&Artifact>,
     hardware_proof: Option<&Artifact>,
+    soak_summary: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -909,6 +987,7 @@ pub fn report_release_html(
     let repro_obj = opt_obj("elf_repro", elf_repro)?;
     let svg_obj = opt_obj("bench_compare_svg", bench_compare_svg)?;
     let hw_obj = opt_obj("hardware_proof", hardware_proof)?;
+    let soak_obj = opt_obj("soak_summary", soak_summary)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -934,6 +1013,9 @@ pub fn report_release_html(
     }
     if let Some(o) = hw_obj {
         key = key.input("hardware_proof", o.digest);
+    }
+    if let Some(o) = soak_obj {
+        key = key.input("soak_summary", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -1133,6 +1215,25 @@ pub fn report_release_html(
                 None => None,
             };
 
+            let soak_val: Option<SoakSummaryReport> = match soak_obj {
+                Some(o) => {
+                    let raw = std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading soak_summary: {e}")))?;
+                    let parsed: SoakSummaryReport = serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing soak_summary: {e}")))?;
+                    if parsed.format != SOAK_SUMMARY_FORMAT
+                        || parsed.version != SOAK_SUMMARY_VERSION
+                    {
+                        return Err(fail(format!(
+                            "soak_summary has format `{}` version {}, expected `{SOAK_SUMMARY_FORMAT}` version {SOAK_SUMMARY_VERSION}",
+                            parsed.format, parsed.version
+                        )));
+                    }
+                    Some(parsed)
+                }
+                None => None,
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -1147,6 +1248,7 @@ pub fn report_release_html(
                 elf_repro: repro_val.as_ref(),
                 bench_compare_svg: svg_text.as_deref(),
                 hardware_proof: hw_val.as_ref(),
+                soak_summary: soak_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -1321,6 +1423,7 @@ mod tests {
             elf_repro: Some(&repro),
             bench_compare_svg: Some(svg_chart),
             hardware_proof: Some(&hw_ver),
+            soak_summary: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
