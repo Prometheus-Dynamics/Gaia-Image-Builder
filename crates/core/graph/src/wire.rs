@@ -1231,10 +1231,27 @@ fn image_recipe(
             (stages[&to.stage], &to.port),
         );
     }
+    let optional_fleet_inputs: BTreeSet<&str> = group
+        .inputs
+        .iter()
+        .filter_map(|(k, ports)| {
+            let name = k.strip_prefix("fleet.")?;
+            let all_opt = !ports.is_empty()
+                && ports.iter().all(|p| {
+                    g.inputs(stages[&p.stage])
+                        .iter()
+                        .any(|decl| decl.name == p.port && decl.optional)
+                });
+            all_opt.then_some(name)
+        })
+        .collect();
     let fleet_ports: Vec<&str> = group
         .inputs
         .keys()
-        .filter_map(|k| k.strip_prefix("fleet."))
+        .filter_map(|k| {
+            k.strip_prefix("fleet.")
+                .filter(|name| !optional_fleet_inputs.contains(name))
+        })
         .collect();
     let fleet_matched: Vec<&PriorImage> = if !fleet_ports.is_empty()
         || group.inputs.contains_key("fleet-names")
@@ -1262,13 +1279,44 @@ fn image_recipe(
     };
     for (input, ports) in &group.inputs {
         if let Some(output_name) = input.strip_prefix("fleet.") {
-            for p in ports {
-                for (n, (_, outs)) in fleet_matched.iter().enumerate() {
-                    let (producer, producer_port) = &outs[output_name];
-                    g.edge(
-                        (*producer, producer_port),
-                        (stages[&p.stage], &format!("{}{n}", p.port)),
-                    );
+            if optional_fleet_inputs.contains(output_name) {
+                let providers: Vec<_> = at
+                    .prior_images
+                    .iter()
+                    .filter_map(|(name, outs)| {
+                        outs.get(output_name).map(|edge| (name.as_str(), edge))
+                    })
+                    .collect();
+                match providers.as_slice() {
+                    [] => {}
+                    [(_, (producer, producer_port))] => {
+                        for p in ports {
+                            g.edge((*producer, producer_port), (stages[&p.stage], &p.port));
+                        }
+                    }
+                    many => {
+                        let names: Vec<&str> = many.iter().map(|(n, _)| *n).collect();
+                        return Err(Error::at(
+                            product_file,
+                            format!("images[{i}]"),
+                            format!(
+                                "recipe {} takes one optional `{output_name}` from a prior image, and {} prior images emit it ({})",
+                                recipe.name,
+                                many.len(),
+                                names.join(", ")
+                            ),
+                        ));
+                    }
+                }
+            } else {
+                for p in ports {
+                    for (n, (_, outs)) in fleet_matched.iter().enumerate() {
+                        let (producer, producer_port) = &outs[output_name];
+                        g.edge(
+                            (*producer, producer_port),
+                            (stages[&p.stage], &format!("{}{n}", p.port)),
+                        );
+                    }
                 }
             }
         } else if input == "fleet-names" {

@@ -36,6 +36,7 @@ to = "release.verify"
 [inputs]
 "fleet.manifest" = ["bundle.manifests"]
 "fleet.image" = ["verify.images", "release.images"]
+"fleet.sbom" = ["release.sbom"]
 "fleet-names" = ["bundle.names", "verify.names", "release.names"]
 "fleet-product" = ["bundle.product"]
 

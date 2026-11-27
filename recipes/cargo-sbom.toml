@@ -1,0 +1,25 @@
+# Generates a deterministic Cargo SBOM (`sbom.json` and `sbom.md`) from a
+# source tree containing a `Cargo.lock` (v3 or v4), with zero external tools.
+#
+# In a multi-board product, place an image using `cargo-sbom` before an image
+# using `firmware-fleet` or `firmware-fleet-signed` so its `sbom` output is
+# wired automatically into `release/sbom.json` and covered by `SHA256SUMS`.
+version = 1
+name = "cargo-sbom"
+description = "Generates a deterministic Cargo SBOM (sbom.json + sbom.md) from a source tree's Cargo.lock (v3 or v4)."
+
+[stages]
+sbom = "gaia.report.cargo-sbom"
+
+[inputs]
+source = ["sbom.tree"]
+
+[outputs]
+sbom = "sbom.sbom"
+summary = "sbom.summary"
+
+[parameters.lockfile]
+type = "string"
+default = ""
+description = "Relative path of Cargo.lock inside the source tree; empty defaults to Cargo.lock at the tree root."
+sets = ["sbom.lockfile"]

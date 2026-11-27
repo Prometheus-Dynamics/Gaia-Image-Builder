@@ -19,7 +19,10 @@ use gaia_report::{
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
-use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
+use gaia_size::{
+    DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BUDGET_FORMAT,
+    FLEET_BUDGET_VERSION, FleetBudgetCaps, FleetBudgetReport, evaluate_fleet_budget, size_diff,
+};
 use gaia_step::Ctx;
 use gaia_store::Store;
 use gaia_types::{Artifact, ArtifactKind, Tree};
@@ -2554,4 +2557,296 @@ target_triple = "thumbv7em-none-eabihf"
     let checked = verify_key(&sa, sums_a.clone(), sig_a, &pub_line, &Ctx::new())
         .expect("verify SHA256SUMS signature");
     assert_eq!(checked.object, sums_a.object);
+}
+
+#[test]
+fn signed_fleet_recipe_with_cargo_sbom_and_fleet_budget_gates() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[77; 32], [7, 6, 5, 4, 3, 2, 1, 0]);
+    let key_path = root.join("fleet.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write key");
+    let pub_line = secret.public().to_line();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 1000, 100, 400),
+    )
+    .expect("arm elf v1");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 2000, 200, 800),
+    )
+    .expect("rv elf v1");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::create_dir_all(root.join("components/lock-src/files")).expect("mkdir");
+    gaia_store::copy_file(
+        repo().join("Cargo.lock"),
+        root.join("components/lock-src/files/Cargo.lock"),
+    )
+    .expect("copy Cargo.lock");
+    std::fs::write(
+        root.join("components/lock-src/component.toml"),
+        "version = 1\nname = \"lock-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp lock");
+
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "signed-sbom-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+lock_src = "components/lock-src/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-generic"
+target_triple = "riscv32imac-unknown-none-elf"
+
+[[images]]
+name = "workspace_sbom"
+board = "boards/arm-mcu/board.toml"
+components = ["lock_src"]
+recipe = "cargo-sbom"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+recipe = "firmware-fleet-signed"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_SBOM_FLEET_KEY"
+trusted = "{pub_line}"
+"#
+        ),
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    // 1) `gaia plan` wires optional workspace_sbom::sbom.sbom -> fleet::release.sbom!
+    let plan = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "plan",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("plan-store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia plan");
+    assert!(
+        plan.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan_stdout = String::from_utf8_lossy(&plan.stdout);
+    assert!(
+        plan_stdout.contains("workspace_sbom::sbom.sbom -> fleet::release.sbom"),
+        "{plan_stdout}"
+    );
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_SBOM_FLEET_KEY", &key_path)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 2) Cross-store reproducible signed release with embedded sbom.json covered by SHA256SUMS.
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = run_build(&store_a_path);
+    let out_b = run_build(&store_b_path);
+
+    let sbom_bytes = std::fs::read(&out_a["workspace_sbom.sbom"]).expect("sbom");
+    let rel_sbom = std::fs::read(out_a["fleet.release"].join("sbom.json")).expect("rel sbom");
+    assert_eq!(sbom_bytes, rel_sbom);
+
+    let sums_a = std::fs::read_to_string(&out_a["fleet.sha256sums"]).expect("sums a");
+    let sums_b = std::fs::read_to_string(&out_b["fleet.sha256sums"]).expect("sums b");
+    assert_eq!(sums_a, sums_b);
+    assert!(sums_a.contains("  sbom.json\n"), "{sums_a}");
+    assert!(sums_a.contains("  images/cortex_node.bin\n"), "{sums_a}");
+    assert!(sums_a.contains("  images/riscv_node.bin\n"), "{sums_a}");
+    assert_eq!(sums_a.lines().count(), 6, "{sums_a}");
+
+    let sig_a = std::fs::read_to_string(&out_a["fleet.sha256sums_signature"]).expect("sums sig a");
+    let sig_b = std::fs::read_to_string(&out_b["fleet.sha256sums_signature"]).expect("sums sig b");
+    assert_eq!(sig_a, sig_b);
+    let pk = PublicKey::parse(&pub_line).expect("pk");
+    minisign_verify(sums_a.as_bytes(), &sig_a, std::slice::from_ref(&pk))
+        .expect("signed SHA256SUMS covering sbom.json must verify");
+
+    // 3) End-to-end gaia.check.fleet-budget baseline -> v2 growth gating over real built ELFs.
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let sa = store_a_path.display().to_string();
+    let no_caps = FleetBudgetCaps {
+        max_flash_growth_bytes: -1,
+        max_ram_growth_bytes: -1,
+        max_total_flash_growth_bytes: -1,
+        max_total_ram_growth_bytes: -1,
+        max_pct_growth: -1.0,
+    };
+    let arm_rep_v1 =
+        artifact_from_store_file(&store_a, "report", &out_a["cortex_node.size_report"]);
+    let rv_rep_v1 = artifact_from_store_file(&store_a, "report", &out_a["riscv_node.size_report"]);
+    let (baseline_budget, _) = evaluate_fleet_budget(
+        &sa,
+        "signed-sbom-fleet",
+        "cortex_node,riscv_node",
+        &[arm_rep_v1, rv_rep_v1],
+        None,
+        no_caps,
+        &Ctx::new(),
+    )
+    .expect("initial fleet budget baseline");
+
+    // Grow cortex_node text by +110 B (+10.00% of 1100 B flash) and bss by +50 B (+10.00% of 500 B RAM).
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 1110, 100, 450),
+    )
+    .expect("arm elf v2");
+    let out_v2 = run_build(&store_a_path);
+    let arm_rep_v2 =
+        artifact_from_store_file(&store_a, "report", &out_v2["cortex_node.size_report"]);
+    let rv_rep_v2 = artifact_from_store_file(&store_a, "report", &out_v2["riscv_node.size_report"]);
+
+    let (budget_v2, summary_v2) = evaluate_fleet_budget(
+        &sa,
+        "signed-sbom-fleet",
+        "cortex_node,riscv_node",
+        &[arm_rep_v2.clone(), rv_rep_v2.clone()],
+        Some(&baseline_budget),
+        FleetBudgetCaps {
+            max_flash_growth_bytes: 110,
+            max_ram_growth_bytes: 50,
+            max_total_flash_growth_bytes: 110,
+            max_total_ram_growth_bytes: 50,
+            max_pct_growth: 10.0,
+        },
+        &Ctx::new(),
+    )
+    .expect("within exact +10% / +110 B / +50 B budget caps");
+    let parsed_budget: FleetBudgetReport = serde_json::from_slice(
+        &std::fs::read(budget_v2.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("budget json");
+    assert_eq!(parsed_budget.format, FLEET_BUDGET_FORMAT);
+    assert_eq!(parsed_budget.version, FLEET_BUDGET_VERSION);
+    assert_eq!(parsed_budget.boards[0].name, "cortex_node");
+    assert_eq!(parsed_budget.boards[0].arch, "ARM");
+    assert_eq!(parsed_budget.boards[0].flash_delta, Some(110));
+    assert_eq!(parsed_budget.boards[0].ram_delta, Some(50));
+    assert_eq!(
+        parsed_budget.boards[0].flash_pct_delta.as_deref(),
+        Some("+10.00%")
+    );
+    assert_eq!(parsed_budget.boards[1].name, "riscv_node");
+    assert_eq!(parsed_budget.boards[1].arch, "RISC-V");
+    assert_eq!(parsed_budget.boards[1].float_abi.as_deref(), Some("soft"));
+
+    let md = std::fs::read_to_string(summary_v2.object.path_in(&store_a).expect("in store"))
+        .expect("read summary");
+    assert!(md.contains("| cortex_node | ARM |"), "{md}");
+    assert!(md.contains("| riscv_node | RISC-V | - | soft |"), "{md}");
+    assert!(md.contains("+110 (+10.00%)"), "{md}");
+
+    // Tightening max_pct_growth to 5.0% rejects cortex_node's +10.00% flash & RAM growth.
+    let err = evaluate_fleet_budget(
+        &sa,
+        "signed-sbom-fleet",
+        "cortex_node,riscv_node",
+        &[arm_rep_v2, rv_rep_v2],
+        Some(&baseline_budget),
+        FleetBudgetCaps {
+            max_pct_growth: 5.0,
+            ..no_caps
+        },
+        &Ctx::new(),
+    )
+    .expect_err("5% cap must fail on +10% growth");
+    assert!(
+        err.to_string()
+            .contains("board `cortex_node` flash grew by +10.00%")
+            && err
+                .to_string()
+                .contains("board `cortex_node` ram grew by +10.00%"),
+        "{err}"
+    );
 }
