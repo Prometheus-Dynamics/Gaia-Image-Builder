@@ -1,0 +1,512 @@
+//! `gaia.report.firmware-release`: assembles a deterministic, content-addressed
+//! firmware release `Tree` ready for OTA servers or release tarballs.
+//!
+//! Layout of the emitted `Tree`:
+//! - `SHA256SUMS` (canonical sorted `<sha256>  <relpath>\n`, GNU `sha256sum -c` compatible)
+//! - `bundle-verify.json` (`gaia.firmware-bundle-verify` v1)
+//! - `fleet-manifest.json` (`gaia.firmware-bundle` v1)
+//! - `fleet-summary.md` (fleet Markdown summary table)
+//! - `images/<name>.<kind>` (every verified packed image, sorted by name)
+//!
+//! Zero host paths, zero timestamps, fixed file permissions (`0o644` files,
+//! `0o755` directories), fan-in order independent, and byte-identical across
+//! fresh stores.
+
+use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
+use crate::bundle_check::{BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport};
+use daedalus::prelude::*;
+use daedalus_cpu_author::FanIn;
+use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
+use gaia_store::file_digest;
+use gaia_types::{Artifact, Tree};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+const NAME: &str = "gaia.report.firmware-release";
+const RECIPE_VERSION: u32 = 1;
+const RELEASE_DIR: &str = "release";
+
+fn parse_names(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn safe_token(label: &str, value: &str) -> Result<(), String> {
+    let ok = !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains('\0')
+        && !value.chars().any(char::is_whitespace);
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "unsafe {label} `{value}` in firmware release bundle"
+        ))
+    }
+}
+
+fn write_file_0644(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+fn mkdir_0755(path: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| format!("mkdir {}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {}: {e}", path.display()))
+}
+
+/// Assembles `fleet-manifest.json`, `fleet-summary.md`, `bundle-verify.json`,
+/// verified packed `images/<name>.<kind>`, and a canonical sorted `SHA256SUMS`
+/// into one content-addressed release `Tree`.
+#[node(
+    id = "gaia.report.firmware-release",
+    inputs(store, bundle, summary, verify, names, images),
+    outputs(release)
+)]
+pub fn report_firmware_release(
+    store: &str,
+    bundle: Artifact,
+    summary: Artifact,
+    verify: Artifact,
+    names: &str,
+    images: FanIn<'_, Artifact>,
+    cx: &Ctx,
+) -> Result<Tree, StepError> {
+    let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
+    build_firmware_release(store, &bundle, &summary, &verify, names, &list, cx)
+}
+
+/// [`report_firmware_release`] on a slice of packed image artifacts.
+pub fn build_firmware_release(
+    store: &str,
+    bundle: &Artifact,
+    summary: &Artifact,
+    verify: &Artifact,
+    names: &str,
+    images: &[Artifact],
+    cx: &Ctx,
+) -> Result<Tree, StepError> {
+    let store = Store::open(store).map_err(StepError::store(NAME))?;
+    let fail = |msg: String| StepError::body(NAME, msg);
+
+    let bundle_obj = bundle
+        .object
+        .object_ref()
+        .ok_or_else(|| fail("`bundle` artifact is not in the store".into()))?;
+    let summary_obj = summary
+        .object
+        .object_ref()
+        .ok_or_else(|| fail("`summary` artifact is not in the store".into()))?;
+    let verify_obj = verify
+        .object
+        .object_ref()
+        .ok_or_else(|| fail("`verify` artifact is not in the store".into()))?;
+
+    let bundle_raw =
+        std::fs::read(store.path(&bundle_obj)).map_err(|e| fail(format!("reading bundle: {e}")))?;
+    let parsed_bundle: FirmwareBundle =
+        serde_json::from_slice(&bundle_raw).map_err(|e| fail(format!("parsing bundle: {e}")))?;
+    if parsed_bundle.format != BUNDLE_FORMAT || parsed_bundle.version != BUNDLE_VERSION {
+        return Err(fail(format!(
+            "bundle has format `{}` version {}, expected `{BUNDLE_FORMAT}` version {BUNDLE_VERSION}",
+            parsed_bundle.format, parsed_bundle.version
+        )));
+    }
+    if parsed_bundle.images.is_empty() {
+        return Err(fail("bundle contains no images".into()));
+    }
+
+    let verify_raw = std::fs::read(store.path(&verify_obj))
+        .map_err(|e| fail(format!("reading verify report: {e}")))?;
+    let parsed_verify: BundleVerifyReport = serde_json::from_slice(&verify_raw)
+        .map_err(|e| fail(format!("parsing verify report: {e}")))?;
+    if parsed_verify.format != BUNDLE_VERIFY_FORMAT
+        || parsed_verify.version != BUNDLE_VERIFY_VERSION
+    {
+        return Err(fail(format!(
+            "verify report has format `{}` version {}, expected `{BUNDLE_VERIFY_FORMAT}` version {BUNDLE_VERIFY_VERSION}",
+            parsed_verify.format, parsed_verify.version
+        )));
+    }
+    if !parsed_verify.verified {
+        return Err(fail("verify report is not marked verified".into()));
+    }
+    let bundle_sha = bundle_obj.digest.hex();
+    if parsed_verify.bundle_sha256 != bundle_sha {
+        return Err(fail(format!(
+            "verify report is for bundle {}, not {}",
+            parsed_verify.bundle_sha256, bundle_sha
+        )));
+    }
+    if parsed_verify.product != parsed_bundle.product {
+        return Err(fail(format!(
+            "verify report product `{}` does not match bundle product `{}`",
+            parsed_verify.product, parsed_bundle.product
+        )));
+    }
+
+    let given_names = parse_names(names);
+    if !given_names.is_empty() && given_names.len() != images.len() {
+        return Err(fail(format!(
+            "`names` lists {} image name(s), but {} image artifact(s) were given",
+            given_names.len(),
+            images.len()
+        )));
+    }
+    if given_names.is_empty() && images.len() != parsed_bundle.images.len() {
+        return Err(fail(format!(
+            "bundle lists {} image(s), but {} image artifact(s) were given (pass `names` to map explicitly)",
+            parsed_bundle.images.len(),
+            images.len()
+        )));
+    }
+
+    let mut image_map: BTreeMap<String, gaia_store::ObjectRef> = BTreeMap::new();
+    for (idx, art) in images.iter().enumerate() {
+        let obj = art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail(format!("images[{idx}] is not in the store")))?;
+        let name = if let Some(n) = given_names.get(idx) {
+            n.clone()
+        } else {
+            parsed_bundle.images[idx].name.clone()
+        };
+        if image_map.insert(name.clone(), obj).is_some() {
+            return Err(fail(format!(
+                "duplicate image name `{name}` in `names` input"
+            )));
+        }
+    }
+
+    let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
+        .input("bundle", bundle_obj.digest)
+        .input("summary", summary_obj.digest)
+        .input("verify", verify_obj.digest);
+    for (idx, (name, obj)) in image_map.iter().enumerate() {
+        key = key
+            .config(&format!("image.{idx}.name"), name)
+            .input(&format!("image.{idx}"), obj.digest);
+    }
+
+    let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
+        &[("release", Path::new(RELEASE_DIR))],
+        |work| {
+            let mut seen = BTreeSet::new();
+            for entry in &parsed_bundle.images {
+                safe_token("image name", &entry.name).map_err(fail)?;
+                safe_token("image kind", &entry.image.kind).map_err(fail)?;
+                if !seen.insert(entry.name.as_str()) {
+                    return Err(fail(format!(
+                        "duplicate image name `{}` in bundle",
+                        entry.name
+                    )));
+                }
+            }
+            for name in image_map.keys() {
+                if !seen.contains(name.as_str()) {
+                    return Err(fail(format!(
+                        "unexpected image `{name}` not present in bundle"
+                    )));
+                }
+            }
+
+            let root = work.dir().join(RELEASE_DIR);
+            let images_dir = root.join("images");
+            mkdir_0755(&root).map_err(fail)?;
+            mkdir_0755(&images_dir).map_err(fail)?;
+
+            let summary_raw = std::fs::read(store.path(&summary_obj))
+                .map_err(|e| fail(format!("reading summary: {e}")))?;
+
+            let mut checksums: BTreeMap<String, String> = BTreeMap::new();
+            write_file_0644(&root.join("fleet-manifest.json"), &bundle_raw).map_err(fail)?;
+            checksums.insert("fleet-manifest.json".into(), bundle_sha.clone());
+
+            write_file_0644(&root.join("fleet-summary.md"), &summary_raw).map_err(fail)?;
+            checksums.insert("fleet-summary.md".into(), summary_obj.digest.hex());
+
+            write_file_0644(&root.join("bundle-verify.json"), &verify_raw).map_err(fail)?;
+            checksums.insert("bundle-verify.json".into(), verify_obj.digest.hex());
+
+            let mut sorted_entries: Vec<&_> = parsed_bundle.images.iter().collect();
+            sorted_entries.sort_by(|a, b| a.name.cmp(&b.name));
+            for entry in sorted_entries {
+                let Some(obj) = image_map.get(&entry.name) else {
+                    return Err(fail(format!(
+                        "missing image artifact for `{}` listed in bundle",
+                        entry.name
+                    )));
+                };
+                let src = store.path(obj);
+                let img_bytes = std::fs::read(&src)
+                    .map_err(|e| fail(format!("reading `{}`: {e}", entry.name)))?;
+                let actual_sha = file_digest(&src)
+                    .map_err(|e| fail(format!("digest `{}`: {e}", entry.name)))?
+                    .hex();
+                if img_bytes.len() as u64 != entry.image.size_bytes
+                    || actual_sha != entry.image.sha256
+                {
+                    return Err(fail(format!(
+                        "`{}` does not match bundle entry (expected {} bytes {}, got {} bytes {})",
+                        entry.name,
+                        entry.image.size_bytes,
+                        entry.image.sha256,
+                        img_bytes.len(),
+                        actual_sha
+                    )));
+                }
+                let filename = format!("{}.{}", entry.name, entry.image.kind);
+                let rel = format!("images/{filename}");
+                write_file_0644(&images_dir.join(&filename), &img_bytes).map_err(fail)?;
+                checksums.insert(rel, actual_sha);
+            }
+
+            let mut sums = String::new();
+            for (rel, sha) in &checksums {
+                let _ = writeln!(sums, "{sha}  {rel}");
+            }
+            write_file_0644(&root.join("SHA256SUMS"), sums.as_bytes()).map_err(fail)
+        },
+    )?;
+
+    Ok(Tree {
+        object: made.outputs["release"].into(),
+        entries: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::bundle_manifests;
+    use crate::bundle_check::verify_firmware_bundle;
+    use crate::firmware::{
+        ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, ImageManifestEntry,
+    };
+    use gaia_step::{logs_dir, step_records};
+    use gaia_types::ArtifactKind;
+
+    fn make_image_and_manifest(
+        store: &Store,
+        elf_path: &str,
+        flash: u64,
+        ram: u64,
+        img_bytes: &[u8],
+    ) -> (Artifact, Artifact) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let img_file = dir.path().join("firmware.bin");
+        std::fs::write(&img_file, img_bytes).expect("write img");
+        let img_sha = file_digest(&img_file).expect("digest").hex();
+        let img_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&img_file).expect("put img").into(),
+        };
+
+        let manifest = FirmwareManifest {
+            format: FIRMWARE_FORMAT.into(),
+            version: FIRMWARE_VERSION,
+            target_triple: Some("riscv32imac-unknown-none-elf".into()),
+            chip: Some("mcu-a".into()),
+            flash: None,
+            elf: ElfManifestEntry {
+                path: elf_path.into(),
+                size_bytes: flash + 256,
+                sha256: "b".repeat(64),
+                text_bytes: flash,
+                rodata_bytes: 0,
+                data_bytes: 0,
+                bss_bytes: ram,
+                flash_bytes: flash,
+                ram_bytes: ram,
+            },
+            image: ImageManifestEntry {
+                kind: "bin".into(),
+                size_bytes: img_bytes.len() as u64,
+                sha256: img_sha,
+            },
+        };
+        let man_file = dir.path().join("manifest.json");
+        std::fs::write(
+            &man_file,
+            serde_json::to_vec_pretty(&manifest).expect("json"),
+        )
+        .expect("write man");
+        let man_art = Artifact {
+            kind: ArtifactKind::parse("manifest"),
+            object: store.put_file(&man_file).expect("put man").into(),
+        };
+        (img_art, man_art)
+    }
+
+    #[test]
+    fn builds_reproducible_release_tree_with_sha256sums_and_refuses_stale_verify() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let store_a_path = work.path().join("a/store");
+        let store_b_path = work.path().join("b/store");
+        let store_a = Store::open(&store_a_path).expect("store a");
+        let store_b = Store::open(&store_b_path).expect("store b");
+        let sa = store_a_path.display().to_string();
+        let sb = store_b_path.display().to_string();
+
+        let (img1_a, man1_a) =
+            make_image_and_manifest(&store_a, "bin/a", 12_000, 4_000, b"IMG-ALPHA");
+        let (img2_a, man2_a) =
+            make_image_and_manifest(&store_a, "bin/b", 18_000, 6_000, b"IMG-BETA!");
+        let (img1_b, man1_b) =
+            make_image_and_manifest(&store_b, "bin/a", 12_000, 4_000, b"IMG-ALPHA");
+        let (img2_b, man2_b) =
+            make_image_and_manifest(&store_b, "bin/b", 18_000, 6_000, b"IMG-BETA!");
+
+        let (bun_a, sum_a) = bundle_manifests(
+            &sa,
+            "fleet-rel",
+            "alpha,beta",
+            &[man1_a, man2_a],
+            &Ctx::new(),
+        )
+        .expect("bundle a");
+        let ver_a = verify_firmware_bundle(
+            &sa,
+            &bun_a,
+            "alpha,beta",
+            &[img1_a.clone(), img2_a.clone()],
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .expect("verify a");
+
+        let (bun_b, sum_b) = bundle_manifests(
+            &sb,
+            "fleet-rel",
+            "beta,alpha",
+            &[man2_b, man1_b],
+            &Ctx::new(),
+        )
+        .expect("bundle b");
+        let ver_b = verify_firmware_bundle(
+            &sb,
+            &bun_b,
+            "beta,alpha",
+            &[img2_b.clone(), img1_b.clone()],
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .expect("verify b");
+
+        // Order-independent release tree + store cache hit.
+        let rel_a1 = build_firmware_release(
+            &sa,
+            &bun_a,
+            &sum_a,
+            &ver_a,
+            "alpha,beta",
+            &[img1_a.clone(), img2_a.clone()],
+            &Ctx::new(),
+        )
+        .expect("release a1");
+        let rel_a2 = build_firmware_release(
+            &sa,
+            &bun_a,
+            &sum_a,
+            &ver_a,
+            "beta,alpha",
+            &[img2_a.clone(), img1_a.clone()],
+            &Ctx::new(),
+        )
+        .expect("release a2 reversed");
+        assert_eq!(rel_a1.object, rel_a2.object);
+
+        // Fresh store produces the exact same tree digest.
+        let rel_b = build_firmware_release(
+            &sb,
+            &bun_b,
+            &sum_b,
+            &ver_b,
+            "alpha beta",
+            &[img1_b, img2_b],
+            &Ctx::new(),
+        )
+        .expect("release b");
+        assert_eq!(rel_a1.object, rel_b.object);
+
+        // Verify tree files and every entry in SHA256SUMS.
+        let root = rel_a1.object.path_in(&store_a).expect("in store");
+        let sums = std::fs::read_to_string(root.join("SHA256SUMS")).expect("read SHA256SUMS");
+        assert!(
+            !sums.contains(&work.path().display().to_string()),
+            "no host path in SHA256SUMS"
+        );
+        let lines: Vec<&str> = sums.lines().collect();
+        assert_eq!(lines.len(), 5, "{sums}");
+        let paths: Vec<&str> = lines
+            .iter()
+            .map(|l| {
+                let (sha, rel) = l.split_once("  ").expect("two spaces");
+                let actual = file_digest(&root.join(rel)).expect("digest").hex();
+                assert_eq!(sha, actual, "SHA256SUMS mismatch for {rel}");
+                rel
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "bundle-verify.json",
+                "fleet-manifest.json",
+                "fleet-summary.md",
+                "images/alpha.bin",
+                "images/beta.bin",
+            ]
+        );
+
+        let records = step_records(&logs_dir(&store_a));
+        let rel_made: Vec<bool> = records
+            .iter()
+            .filter(|r| r.step == NAME)
+            .map(|r| r.made)
+            .collect();
+        assert_eq!(rel_made, [true, false]);
+
+        // Mismatched verify report (wrong bundle_sha256) is refused.
+        let mut stale: BundleVerifyReport = serde_json::from_slice(
+            &std::fs::read(ver_a.object.path_in(&store_a).expect("in store")).expect("read"),
+        )
+        .expect("json");
+        stale.bundle_sha256 = "0".repeat(64);
+        let stale_path = work.path().join("stale.json");
+        std::fs::write(
+            &stale_path,
+            serde_json::to_vec_pretty(&stale).expect("json"),
+        )
+        .expect("write");
+        let stale_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store_a.put_file(&stale_path).expect("put").into(),
+        };
+        let err = build_firmware_release(
+            &sa,
+            &bun_a,
+            &sum_a,
+            &stale_art,
+            "alpha,beta",
+            &[img1_a, img2_a],
+            &Ctx::new(),
+        )
+        .expect_err("stale verify must fail");
+        assert!(
+            err.to_string().contains("verify report is for bundle"),
+            "{err}"
+        );
+    }
+}

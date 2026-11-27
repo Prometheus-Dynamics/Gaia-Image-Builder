@@ -9,7 +9,7 @@
 
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BundleVerifyReport,
-    FirmwareBundle, bundle_manifests, verify_firmware_bundle,
+    FirmwareBundle, build_firmware_release, bundle_manifests, verify_firmware_bundle,
 };
 use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
 use gaia_step::Ctx;
@@ -827,6 +827,7 @@ recipe = "mcu-firmware-prebuilt"
 chip = "cortex-m4"
 target_triple = "thumbv7em-none-eabihf"
 forbid_symbols = "__adddf3,__muldf3,core::fmt::*"
+section_caps = ".text=64,.bss=256"
 pad_byte = 255
 max_bytes = 65536
 uf2_family_id = 0x57755A57
@@ -942,7 +943,7 @@ uf2_family_id = 0
     let store_a = Store::open(&store_a_path).expect("store a");
     let m_arm = artifact_from_store_file(&store_a, "manifest", &out_a["cortex_node.manifest"]);
     let m_rv = artifact_from_store_file(&store_a, "manifest", &out_a["riscv_node.manifest"]);
-    let (bun, _) = bundle_manifests(
+    let (bun, sum) = bundle_manifests(
         &store_a_path.display().to_string(),
         "generic-mcu-fleet",
         "cortex_node,riscv_node",
@@ -980,6 +981,64 @@ uf2_family_id = 0
     assert_eq!(vrep.image_count, 2);
     assert_eq!(vrep.total_image_bytes, (0x50 + 16) * 2);
 
+    // Assemble a deterministic firmware release tree with canonical SHA256SUMS across two fresh stores.
+    let rel_a = build_firmware_release(
+        &store_a_path.display().to_string(),
+        &bun,
+        &sum,
+        &verify_art,
+        "cortex_node,riscv_node",
+        &[img_arm.clone(), img_rv.clone()],
+        &Ctx::new(),
+    )
+    .expect("gaia.report.firmware-release store a");
+
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sb = store_b_path.display().to_string();
+    let m_arm_b = artifact_from_store_file(&store_b, "manifest", &out_b["cortex_node.manifest"]);
+    let m_rv_b = artifact_from_store_file(&store_b, "manifest", &out_b["riscv_node.manifest"]);
+    let img_arm_b = artifact_from_store_file(&store_b, "bin", &out_b["cortex_node.image"]);
+    let img_rv_b = artifact_from_store_file(&store_b, "bin", &out_b["riscv_node.image"]);
+    let (bun_b, sum_b) = bundle_manifests(
+        &sb,
+        "generic-mcu-fleet",
+        "riscv_node,cortex_node",
+        &[m_rv_b, m_arm_b],
+        &Ctx::new(),
+    )
+    .expect("bundle b");
+    let ver_b = verify_firmware_bundle(
+        &sb,
+        &bun_b,
+        "riscv_node,cortex_node",
+        &[img_rv_b.clone(), img_arm_b.clone()],
+        1024,
+        1024,
+        &Ctx::new(),
+    )
+    .expect("verify b");
+    let rel_b = build_firmware_release(
+        &sb,
+        &bun_b,
+        &sum_b,
+        &ver_b,
+        "riscv_node,cortex_node",
+        &[img_rv_b, img_arm_b],
+        &Ctx::new(),
+    )
+    .expect("gaia.report.firmware-release store b");
+    assert_eq!(rel_a.object, rel_b.object);
+
+    let rel_root = rel_a.object.path_in(&store_a).expect("release in store");
+    let sha_sums = std::fs::read_to_string(rel_root.join("SHA256SUMS")).expect("SHA256SUMS");
+    assert!(
+        sha_sums.contains("  images/cortex_node.bin\n"),
+        "{sha_sums}"
+    );
+    assert!(sha_sums.contains("  images/riscv_node.bin\n"), "{sha_sums}");
+    assert!(sha_sums.contains("  fleet-manifest.json\n"), "{sha_sums}");
+    assert!(sha_sums.contains("  bundle-verify.json\n"), "{sha_sums}");
+
     // Passing swapped images to gaia.check.firmware-bundle must fail deterministically.
     assert!(
         verify_firmware_bundle(
@@ -992,6 +1051,29 @@ uf2_family_id = 0
             &Ctx::new(),
         )
         .is_err()
+    );
+
+    // Tightening a hardware memory-bank cap via --setting fails deterministically naming the section and top symbol.
+    let over_bank = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+            "--setting",
+            "riscv_node.section_caps=.bss=128",
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("d/store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia build section_caps");
+    assert!(!over_bank.status.success(), "tight section_caps must fail");
+    let bank_stderr = String::from_utf8_lossy(&over_bank.stderr);
+    assert!(
+        bank_stderr.contains("section `.bss` is 256 bytes, over cap 128 bytes")
+            && bank_stderr.contains("HEAP (256 B in .bss)"),
+        "{bank_stderr}"
     );
 
     // Inject forbidden soft-float + panic-formatting symbols into cortex_node -> must fail build!

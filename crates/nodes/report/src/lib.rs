@@ -24,6 +24,7 @@ mod delta;
 mod firmware;
 mod masking;
 mod model;
+mod release;
 mod render;
 
 pub use bundle::{
@@ -43,6 +44,7 @@ pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
 };
+pub use release::{build_firmware_release, report_firmware_release};
 pub use render::render_text;
 
 use daedalus::prelude::*;
@@ -77,11 +79,12 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 4] = [
+pub const NODES: [&NodeRecord; 5] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
+    &release::REPORT_FIRMWARE_RELEASE_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
