@@ -15,8 +15,9 @@ pub use convert::{
     to_intel_hex, to_srec, to_uf2,
 };
 pub use verify::{
-    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, check_firmware_image,
-    detect_format, verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
+    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, PartitionVerifyEntry,
+    check_firmware_image, detect_format, md5_digest, verify_esp_bin, verify_image_bytes,
+    verify_intel_hex, verify_srec, verify_uf2,
 };
 
 use daedalus::prelude::*;

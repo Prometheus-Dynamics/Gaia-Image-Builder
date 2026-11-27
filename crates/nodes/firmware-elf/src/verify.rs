@@ -19,18 +19,34 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const NAME: &str = "gaia.check.firmware-image";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const REPORT_FILE: &str = "image-verify.json";
 
 const ESP_IMAGE_MAGIC: u8 = 0xE9;
 const ESP_CHECKSUM_MAGIC: u8 = 0xEF;
 const ESP_PART_TABLE_OFFSET: usize = 0x8000;
+const ESP_PART_TABLE_SECTOR_END: usize = 0x9000;
+const ESP_PART_TABLE_MAX_BYTES: usize = 0xC00;
 const ESP_PART_MAGIC: [u8; 2] = [0xAA, 0x50];
+const ESP_PART_MD5_MAGIC: [u8; 2] = [0xEB, 0xEB];
+const ESP_PART_EMPTY_MAGIC: [u8; 2] = [0xFF, 0xFF];
 
 /// Schema identifier of [`ImageVerifyReport`].
 pub const IMAGE_VERIFY_FORMAT: &str = "gaia.firmware-image-verify";
 /// Schema version of [`ImageVerifyReport`].
 pub const IMAGE_VERIFY_VERSION: u32 = 1;
+
+/// One verified entry from an Espressif binary partition table (`0x8000`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartitionVerifyEntry {
+    pub label: String,
+    pub kind: String,
+    pub subtype: String,
+    pub offset: u64,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_bytes: Option<u64>,
+}
 
 /// Deterministic firmware image integrity report (`image-verify.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +71,167 @@ pub struct ImageVerifyReport {
     pub esp_images_verified: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esp_hash_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esp_partition_table_md5_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partitions: Vec<PartitionVerifyEntry>,
+}
+
+/// Pure-Rust RFC 1321 MD5 digest, used for verifying Espressif binary partition
+/// table integrity records (`0xEB 0xEB`).
+pub fn md5_digest(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76a_a478,
+        0xe8c7_b756,
+        0x2420_70db,
+        0xc1bd_ceee,
+        0xf57c_0faf,
+        0x4787_c62a,
+        0xa830_4613,
+        0xfd46_9501,
+        0x6980_98d8,
+        0x8b44_f7af,
+        0xffff_5bb1,
+        0x895c_d7be,
+        0x6b90_1122,
+        0xfd98_7193,
+        0xa679_438e,
+        0x49b4_0821,
+        0xf61e_2562,
+        0xc040_b340,
+        0x265e_5a51,
+        0xe9b6_c7aa,
+        0xd62f_105d,
+        0x0244_1453,
+        0xd8a1_e681,
+        0xe7d3_fbc8,
+        0x21e1_cde6,
+        0xc337_07d6,
+        0xf4d5_0d87,
+        0x455a_14ed,
+        0xa9e3_e905,
+        0xfcef_a3f8,
+        0x676f_02d9,
+        0x8d2a_4c8a,
+        0xfffa_3942,
+        0x8771_f681,
+        0x6d9d_6122,
+        0xfde5_380c,
+        0xa4be_ea44,
+        0x4bde_cfa9,
+        0xf6bb_4b60,
+        0xbebf_bc70,
+        0x289b_7ec6,
+        0xeaa1_27fa,
+        0xd4ef_3085,
+        0x0488_1d05,
+        0xd9d4_d039,
+        0xe6db_99e5,
+        0x1fa2_7cf8,
+        0xc4ac_5665,
+        0xf429_2244,
+        0x432a_ff97,
+        0xab94_23a7,
+        0xfc93_a039,
+        0x655b_59c3,
+        0x8f0c_cc92,
+        0xffef_f47d,
+        0x8584_5dd1,
+        0x6fa8_7e4f,
+        0xfe2c_e6e0,
+        0xa301_4314,
+        0x4e08_11a1,
+        0xf753_7e82,
+        0xbd3a_f235,
+        0x2ad7_d2bb,
+        0xeb86_d391,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_le_bytes());
+
+    let (mut a0, mut b0, mut c0, mut d0) = (
+        0x6745_2301u32,
+        0xefcd_ab89u32,
+        0x98ba_dcfeu32,
+        0x1032_5476u32,
+    );
+
+    for block in padded.as_chunks::<64>().0 {
+        let mut m = [0u32; 16];
+        for (i, w) in block.as_chunks::<4>().0.iter().enumerate() {
+            m[i] = u32::from_le_bytes(*w);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let f = f.wrapping_add(a).wrapping_add(K[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(f.rotate_left(S[i]));
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..16].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn esp_part_kind_name(kind: u8) -> String {
+    match kind {
+        0x00 => "app".into(),
+        0x01 => "data".into(),
+        0x3F => "bootloader".into(),
+        other => format!("{other:#04x}"),
+    }
+}
+
+fn esp_part_subtype_name(kind: u8, subtype: u8) -> String {
+    match (kind, subtype) {
+        (0x00, 0x00) => "factory".into(),
+        (0x00, 0x10..=0x1F) => format!("ota_{}", subtype - 0x10),
+        (0x00, 0x20) => "test".into(),
+        (0x01, 0x00) => "ota".into(),
+        (0x01, 0x01) => "phy".into(),
+        (0x01, 0x02) => "nvs".into(),
+        (0x01, 0x03) => "coredump".into(),
+        (0x01, 0x04) => "nvs_keys".into(),
+        (0x01, 0x05) => "efuse".into(),
+        (0x01, 0x06) => "undefined".into(),
+        (0x01, 0x80) => "esphttpd".into(),
+        (0x01, 0x81) => "fat".into(),
+        (0x01, 0x82) => "spiffs".into(),
+        (0x01, 0x83) => "littlefs".into(),
+        (_, other) => format!("{other:#04x}"),
+    }
 }
 
 /// Detects the firmware image format from its raw bytes.
@@ -198,6 +375,8 @@ pub fn verify_intel_hex(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport,
         entry_point,
         esp_images_verified: None,
         esp_hash_verified: None,
+        esp_partition_table_md5_verified: None,
+        partitions: Vec::new(),
     })
 }
 
@@ -336,6 +515,8 @@ pub fn verify_srec(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, Stri
         entry_point,
         esp_images_verified: None,
         esp_hash_verified: None,
+        esp_partition_table_md5_verified: None,
+        partitions: Vec::new(),
     })
 }
 
@@ -434,6 +615,8 @@ pub fn verify_uf2(
         entry_point: None,
         esp_images_verified: None,
         esp_hash_verified: None,
+        esp_partition_table_md5_verified: None,
+        partitions: Vec::new(),
     })
 }
 
@@ -572,25 +755,140 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
             }
         }
 
-        // Parse partition table entries at 0x8000 and verify every populated app partition.
+        // Parse and deeply verify the binary partition table at 0x8000 (32 B/entry,
+        // optional trailing 0xEB 0xEB MD5 checksum, non-overlapping bounds, and
+        // per-app partition fit).
         let mut p = ESP_PART_TABLE_OFFSET;
-        let p_limit = (ESP_PART_TABLE_OFFSET + 0xC00).min(bytes.len());
+        let p_limit = (ESP_PART_TABLE_OFFSET + ESP_PART_TABLE_MAX_BYTES).min(bytes.len());
+        let mut md5_verified = false;
+        let mut raw_entries: Vec<(u8, PartitionVerifyEntry)> = Vec::new();
         while p + 32 <= p_limit {
-            if bytes[p..p + 2] != ESP_PART_MAGIC {
+            let magic = [bytes[p], bytes[p + 1]];
+            if magic == ESP_PART_MAGIC {
+                let part_type = bytes[p + 2];
+                let part_subtype = bytes[p + 3];
+                let part_off = u64::from(u32::from_le_bytes([
+                    bytes[p + 4],
+                    bytes[p + 5],
+                    bytes[p + 6],
+                    bytes[p + 7],
+                ]));
+                let part_size = u64::from(u32::from_le_bytes([
+                    bytes[p + 8],
+                    bytes[p + 9],
+                    bytes[p + 10],
+                    bytes[p + 11],
+                ]));
+                let label_raw = &bytes[p + 12..p + 28];
+                let nul = label_raw
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(label_raw.len());
+                let label = std::str::from_utf8(&label_raw[..nul])
+                    .map_err(|_| {
+                        format!("Espressif partition table at {p:#x}: non-UTF-8 partition label")
+                    })?
+                    .to_string();
+                if label.is_empty() {
+                    return Err(format!(
+                        "Espressif partition table at {p:#x}: empty partition label"
+                    ));
+                }
+                if part_size == 0 {
+                    return Err(format!("Espressif partition `{label}` has size 0"));
+                }
+                if part_off.checked_add(part_size).is_none() {
+                    return Err(format!(
+                        "Espressif partition `{label}` offset {part_off:#x} + size {part_size:#x} overflows u64"
+                    ));
+                }
+                if part_off < ESP_PART_TABLE_SECTOR_END as u64 {
+                    return Err(format!(
+                        "Espressif partition `{label}` at {part_off:#x} overlaps partition table sector {ESP_PART_TABLE_OFFSET:#x}..{ESP_PART_TABLE_SECTOR_END:#x}"
+                    ));
+                }
+                raw_entries.push((
+                    part_type,
+                    PartitionVerifyEntry {
+                        label,
+                        kind: esp_part_kind_name(part_type),
+                        subtype: esp_part_subtype_name(part_type, part_subtype),
+                        offset: part_off,
+                        size: part_size,
+                        used_bytes: None,
+                    },
+                ));
+                p += 32;
+            } else if magic == ESP_PART_MD5_MAGIC {
+                if !bytes[p + 2..p + 16].iter().all(|&b| b == 0xFF) {
+                    return Err(format!(
+                        "Espressif partition table MD5 record at {p:#x} has invalid padding bytes"
+                    ));
+                }
+                let stored = &bytes[p + 16..p + 32];
+                let computed = md5_digest(&bytes[ESP_PART_TABLE_OFFSET..p]);
+                if stored != computed {
+                    return Err(format!(
+                        "Espressif partition table MD5 mismatch (stored {}, computed {})",
+                        hex_bytes(stored),
+                        hex_bytes(&computed)
+                    ));
+                }
+                md5_verified = true;
                 break;
+            } else if magic == ESP_PART_EMPTY_MAGIC {
+                break;
+            } else {
+                return Err(format!(
+                    "Espressif partition table at {p:#x}: unexpected entry magic {:#04x} {:#04x}",
+                    magic[0], magic[1]
+                ));
             }
-            let part_type = bytes[p + 2];
-            let part_off =
-                u32::from_le_bytes([bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]])
-                    as usize;
-            if part_type == 0x00 && part_off < bytes.len() && bytes[part_off] != 0xFF {
-                let res = verify_esp_single_at(bytes, part_off, "app")?;
+        }
+
+        // Verify zero overlapping partitions across the entire table.
+        let mut spans: Vec<(u64, u64, &str)> = raw_entries
+            .iter()
+            .map(|(_, e)| (e.offset, e.offset + e.size, e.label.as_str()))
+            .collect();
+        spans.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(b.2))
+        });
+        for pair in spans.windows(2) {
+            let (a_start, a_end, a_label) = pair[0];
+            let (b_start, b_end, b_label) = pair[1];
+            if a_end > b_start {
+                return Err(format!(
+                    "Espressif partition `{a_label}` ({a_start:#x}..{a_end:#x}) overlaps `{b_label}` ({b_start:#x}..{b_end:#x})"
+                ));
+            }
+        }
+
+        // Verify every populated app partition image and enforce partition bounds.
+        let mut partitions = Vec::with_capacity(raw_entries.len());
+        for (part_type, mut entry) in raw_entries {
+            if part_type == 0x00
+                && let Ok(part_off) = usize::try_from(entry.offset)
+                && part_off < bytes.len()
+                && bytes[part_off] != 0xFF
+            {
+                let res = verify_esp_single_at(bytes, part_off, &format!("app `{}`", entry.label))?;
+                let used = res.total_len as u64;
+                if used > entry.size {
+                    return Err(format!(
+                        "Espressif app `{}` at {part_off:#x} is {used} bytes, exceeding partition size {} bytes",
+                        entry.label, entry.size
+                    ));
+                }
+                entry.used_bytes = Some(used);
                 verified_count += 1;
                 total_payload = total_payload.saturating_add(res.payload_bytes);
                 any_hash_verified |= res.hash_verified;
                 app_entry.get_or_insert(res.entry_addr);
             }
-            p += 32;
+            partitions.push(entry);
         }
 
         if verified_count == 0 {
@@ -614,6 +912,8 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
             entry_point: app_entry.map(|a| format!("{a:#010x}")),
             esp_images_verified: Some(verified_count),
             esp_hash_verified: Some(any_hash_verified),
+            esp_partition_table_md5_verified: Some(md5_verified),
+            partitions,
         });
     }
 
@@ -638,6 +938,8 @@ pub fn verify_esp_bin(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, S
         entry_point: Some(format!("{:#010x}", res.entry_addr)),
         esp_images_verified: Some(1),
         esp_hash_verified: Some(res.hash_verified),
+        esp_partition_table_md5_verified: None,
+        partitions: Vec::new(),
     })
 }
 

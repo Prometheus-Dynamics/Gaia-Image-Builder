@@ -5,8 +5,8 @@
 
 use gaia_firmware_elf::{
     ElfLoadImage, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, LoadSegment,
-    check_firmware_image, to_intel_hex, to_srec, to_uf2, verify_esp_bin, verify_image_bytes,
-    verify_intel_hex, verify_srec, verify_uf2,
+    PartitionVerifyEntry, check_firmware_image, md5_digest, to_intel_hex, to_srec, to_uf2,
+    verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::{Digest, Store};
@@ -291,4 +291,157 @@ fn verifies_srec_16_24_and_32_bit_and_catches_corruption() {
     // Extra record after terminator fails.
     let extra = format!("{srec}S70500000000FA\n");
     assert!(verify_srec(extra.as_bytes(), &sha).is_err());
+}
+
+fn make_part_entry(kind: u8, subtype: u8, offset: u32, size: u32, label: &str) -> [u8; 32] {
+    let mut e = [0u8; 32];
+    e[0] = 0xAA;
+    e[1] = 0x50;
+    e[2] = kind;
+    e[3] = subtype;
+    e[4..8].copy_from_slice(&offset.to_le_bytes());
+    e[8..12].copy_from_slice(&size.to_le_bytes());
+    let lb = label.as_bytes();
+    e[12..12 + lb.len().min(16)].copy_from_slice(&lb[..lb.len().min(16)]);
+    e
+}
+
+fn make_md5_record(entries_bytes: &[u8]) -> [u8; 32] {
+    let mut rec = [0xFFu8; 32];
+    rec[0] = 0xEB;
+    rec[1] = 0xEB;
+    let sum = md5_digest(entries_bytes);
+    rec[16..32].copy_from_slice(&sum);
+    rec
+}
+
+#[test]
+fn md5_matches_rfc1321_vectors() {
+    let hex = |b: [u8; 16]| -> String { b.iter().map(|x| format!("{x:02x}")).collect() };
+    assert_eq!(hex(md5_digest(b"")), "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(hex(md5_digest(b"a")), "0cc175b9c0f1b6a831c399e269772661");
+    assert_eq!(hex(md5_digest(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(
+        hex(md5_digest(b"message digest")),
+        "f96b697d7cb7938d525a2f31aaf161d0"
+    );
+    assert_eq!(
+        hex(md5_digest(b"abcdefghijklmnopqrstuvwxyz")),
+        "c3fcd3d76192e4007dfb496cca67e13b"
+    );
+}
+
+#[test]
+fn verifies_espressif_partition_table_md5_overlaps_and_app_bounds() {
+    let boot = build_esp_image(0x4000_1000, &[(0x4000_1000, &[0x11; 48])], false);
+    let app = build_esp_image(
+        0x4200_0020,
+        &[(0x4200_0020, &[0x33; 256]), (0x3FC8_0000, &[0x77; 64])],
+        true,
+    );
+    let app_offset = 0x10000usize;
+    let build_with_table = |entries: &[[u8; 32]], with_md5: bool| -> Vec<u8> {
+        let mut img = vec![0xFFu8; app_offset + app.len()];
+        img[0x2000..0x2000 + boot.len()].copy_from_slice(&boot);
+        let mut table_raw = Vec::with_capacity(entries.len() * 32);
+        for e in entries {
+            table_raw.extend_from_slice(e);
+        }
+        img[0x8000..0x8000 + table_raw.len()].copy_from_slice(&table_raw);
+        if with_md5 {
+            let md5_rec = make_md5_record(&table_raw);
+            let at = 0x8000 + table_raw.len();
+            img[at..at + 32].copy_from_slice(&md5_rec);
+        }
+        img[app_offset..app_offset + app.len()].copy_from_slice(&app);
+        img
+    };
+
+    let valid_entries = [
+        make_part_entry(0x01, 0x02, 0x9000, 0x6000, "nvs"),
+        make_part_entry(0x01, 0x01, 0xF000, 0x1000, "phy_init"),
+        make_part_entry(0x00, 0x00, 0x10000, 0x10_0000, "factory"),
+    ];
+    let merged = build_with_table(&valid_entries, true);
+    let sha = Digest::of_bytes(&merged).hex();
+    let rep = verify_esp_bin(&merged, &sha).expect("valid merged with MD5 partition table");
+    assert_eq!(rep.image_format, "esp-merged");
+    assert_eq!(rep.esp_partition_table_md5_verified, Some(true));
+    assert_eq!(rep.esp_images_verified, Some(2));
+    assert_eq!(
+        rep.partitions,
+        vec![
+            PartitionVerifyEntry {
+                label: "nvs".into(),
+                kind: "data".into(),
+                subtype: "nvs".into(),
+                offset: 0x9000,
+                size: 0x6000,
+                used_bytes: None,
+            },
+            PartitionVerifyEntry {
+                label: "phy_init".into(),
+                kind: "data".into(),
+                subtype: "phy".into(),
+                offset: 0xF000,
+                size: 0x1000,
+                used_bytes: None,
+            },
+            PartitionVerifyEntry {
+                label: "factory".into(),
+                kind: "app".into(),
+                subtype: "factory".into(),
+                offset: 0x10000,
+                size: 0x10_0000,
+                used_bytes: Some(app.len() as u64),
+            },
+        ]
+    );
+
+    // 1) Corrupted partition table MD5 fails deterministically.
+    let mut bad_md5 = merged.clone();
+    let md5_byte = 0x8000 + valid_entries.len() * 32 + 16;
+    bad_md5[md5_byte] ^= 0x01;
+    let err_md5 = verify_esp_bin(&bad_md5, &sha).expect_err("bad MD5");
+    assert!(
+        err_md5.contains("partition table MD5 mismatch"),
+        "{err_md5}"
+    );
+
+    // 2) Overlapping partitions (nvs extends into phy_init) fail deterministically.
+    let overlap_entries = [
+        make_part_entry(0x01, 0x02, 0x9000, 0x7000, "nvs"),
+        make_part_entry(0x01, 0x01, 0xF000, 0x1000, "phy_init"),
+        make_part_entry(0x00, 0x00, 0x10000, 0x10_0000, "factory"),
+    ];
+    let overlap_img = build_with_table(&overlap_entries, true);
+    let err_ov = verify_esp_bin(&overlap_img, &sha).expect_err("overlapping partitions");
+    assert!(
+        err_ov.contains("partition `nvs`") && err_ov.contains("overlaps `phy_init`"),
+        "{err_ov}"
+    );
+
+    // 3) App image exceeding its declared partition size fails deterministically.
+    let tight_entries = [
+        make_part_entry(0x01, 0x02, 0x9000, 0x6000, "nvs"),
+        make_part_entry(0x00, 0x00, 0x10000, (app.len() - 16) as u32, "factory"),
+    ];
+    let tight_img = build_with_table(&tight_entries, true);
+    let err_fit = verify_esp_bin(&tight_img, &sha).expect_err("app overflows partition");
+    assert!(
+        err_fit.contains("app `factory`") && err_fit.contains("exceeding partition size"),
+        "{err_fit}"
+    );
+
+    // 4) Partition overlapping partition table sector 0x8000..0x9000 fails cleanly.
+    let low_entries = [
+        make_part_entry(0x01, 0x02, 0x8800, 0x1000, "bad_low"),
+        make_part_entry(0x00, 0x00, 0x10000, 0x10_0000, "factory"),
+    ];
+    let low_img = build_with_table(&low_entries, true);
+    let err_low = verify_esp_bin(&low_img, &sha).expect_err("partition overlaps 0x8000..0x9000");
+    assert!(
+        err_low.contains("overlaps partition table sector"),
+        "{err_low}"
+    );
 }
