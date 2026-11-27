@@ -19,6 +19,7 @@
 
 mod bundle;
 mod bundle_check;
+mod calibration_bundle;
 mod clip_bundle;
 mod collect;
 mod delta;
@@ -48,6 +49,15 @@ pub use bundle::{
 pub use bundle_check::{
     BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport, VerifiedFleetImage,
     check_firmware_bundle, verify_firmware_bundle,
+};
+pub use calibration_bundle::{
+    CALIBRATION_BIN_BYTES, CALIBRATION_BIN_MAGIC, CALIBRATION_BIN_VERSION,
+    CALIBRATION_BUNDLE_FORMAT, CALIBRATION_BUNDLE_VERSION, CALIBRATION_VERIFY_FORMAT,
+    CALIBRATION_VERIFY_VERSION, CalibrationBundleManifest, CalibrationFixedPoint, CalibrationSpec,
+    CalibrationVerifyReport, DISTORTION_Q24_SCALE, INTRINSICS_Q16_SCALE, build_calibration_bundle,
+    check_calibration_bundle, decode_calibration_bin, encode_calibration_bin,
+    firmware_calibration_bundle, parse_calibration_spec, quantize_calibration,
+    render_calibration_const_rs, verify_calibration_bundle_dir,
 };
 pub use clip_bundle::{
     CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION,
@@ -171,13 +181,15 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 24] = [
+pub const NODES: [&NodeRecord; 26] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
     &flash_manifest::CHECK_FLASH_MANIFEST_NODE,
     &ota_manifest::FIRMWARE_OTA_MANIFEST_NODE,
     &ota_manifest::CHECK_OTA_MANIFEST_NODE,
+    &calibration_bundle::FIRMWARE_CALIBRATION_BUNDLE_NODE,
+    &calibration_bundle::CHECK_CALIBRATION_BUNDLE_NODE,
     &clip_bundle::FIRMWARE_CLIP_BUNDLE_NODE,
     &clip_bundle::CHECK_CLIP_BUNDLE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,

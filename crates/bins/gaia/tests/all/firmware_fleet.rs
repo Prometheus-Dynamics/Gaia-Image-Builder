@@ -9,42 +9,47 @@
 
 use gaia_firmware_elf::{
     ELF_REPRO_FORMAT, ELF_REPRO_VERSION, ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION,
-    ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, IMAGE_VERIFY_FORMAT,
-    IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION,
-    OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION,
-    OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport,
-    OtaManifest, OtaVerifyReport, PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT,
+    ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, IMAGE_COMPOSE_FORMAT,
+    IMAGE_COMPOSE_VERSION, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageComposeManifest,
+    ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_DELTA_FORMAT,
+    OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT,
+    OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest,
+    OtaVerifyReport, PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT,
     PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION, PartitionPlanManifest,
     PartitionPlanVerifyReport, SectionReproStatus, apply_and_verify_ota_delta_dir, check_elf_repro,
     check_esp_merged, check_firmware_image, check_ota_bundle, check_ota_delta,
-    check_partition_plan, crc32c, firmware_ota_bundle, firmware_ota_delta, firmware_ota_header,
-    firmware_partition_plan, md5_digest, verify_ota_bundle_dir,
+    check_partition_plan, compose_image_artifacts, crc32c, firmware_ota_bundle, firmware_ota_delta,
+    firmware_ota_header, firmware_partition_plan, md5_digest, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
-    BundleVerifyReport, CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT,
-    CLIP_VERIFY_VERSION, CargoSbom, CargoSbomDiff, ClipManifest, ClipVerifyReport,
-    FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT,
-    FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FLEET_MATRIX_FORMAT,
-    FLEET_MATRIX_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest,
-    FlashManifestVerifyReport, FleetMatrixReport, FleetPolicyReport, FleetSizeDiff,
-    HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT, HARDWARE_PROOF_VERIFY_VERSION,
-    HARDWARE_PROOF_VERSION, HardwareProofReport, HardwareProofVerifyReport, OTA_CATALOG_FILE,
-    OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
-    OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
-    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
-    ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
-    SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
-    UsbMatch, WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION,
-    WEB_BUNDLE_VERSION, WebBundleManifest, WebBundleVerifyReport, build_firmware_release,
-    build_firmware_release_full, build_firmware_release_with_extras,
-    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_matrix,
-    build_ota_manifest_artifact, bundle_manifests, check_clip_bundle, check_flash_manifest,
+    BundleVerifyReport, CALIBRATION_BIN_BYTES, CALIBRATION_BUNDLE_FORMAT,
+    CALIBRATION_BUNDLE_VERSION, CALIBRATION_VERIFY_FORMAT, CALIBRATION_VERIFY_VERSION,
+    CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION,
+    CalibrationBundleManifest, CalibrationVerifyReport, CargoSbom, CargoSbomDiff, ClipManifest,
+    ClipVerifyReport, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
+    FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
+    FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION,
+    FirmwareBundle, FlashManifest, FlashManifestVerifyReport, FleetMatrixReport, FleetPolicyReport,
+    FleetSizeDiff, HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT,
+    HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION, HardwareProofReport,
+    HardwareProofVerifyReport, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT,
+    OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogVerifyReport,
+    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
+    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseExtras,
+    ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
+    SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport, UsbMatch,
+    WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
+    WebBundleManifest, WebBundleVerifyReport, build_firmware_release, build_firmware_release_full,
+    build_firmware_release_with_extras, build_firmware_release_with_section_map,
+    build_flash_manifest_artifact, build_fleet_matrix, build_ota_manifest_artifact,
+    bundle_manifests, check_calibration_bundle, check_clip_bundle, check_flash_manifest,
     check_hardware_proof, check_ota_manifest, check_release_verify, check_web_bundle,
-    evaluate_fleet_policy, firmware_clip_bundle, firmware_soak_summary, firmware_web_bundle,
-    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
-    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
-    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
+    evaluate_fleet_policy, firmware_calibration_bundle, firmware_clip_bundle,
+    firmware_soak_summary, firmware_web_bundle, report_cargo_sbom, report_hardware_proof,
+    report_release_diff, report_release_html, report_sbom_diff, size_fleet_diff,
+    verify_clip_bundle_dir, verify_firmware_bundle, verify_flash_manifest_in_tree,
+    verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -7250,4 +7255,161 @@ trusted = "{pub_line}"
     assert!(ppmd.contains("gaia.partition-plan-verify"), "{ppmd}");
     assert!(ppmd.contains("7 partitions (2 OTA slots)"), "{ppmd}");
     assert!(ppmd.contains("md5=ok"), "{ppmd}");
+
+    // 9) Camera calibration bundler (`gaia.firmware.calibration-bundle` ->
+    //    `gaia.check.calibration-bundle`) + full pure-Rust multi-partition
+    //    `esp-merged` flash composition (`gaia.firmware.image-compose`) uniting
+    //    bootloader + partition-plan + app + web_assets + clip_fixture +
+    //    calibration -> `gaia.check.esp-merged` -> `gaia.check.fleet-policy`!
+    let cal_spec = r#"{
+      "name": "mono-gs-640x480",
+      "width": 640,
+      "height": 480,
+      "fx": 512.25,
+      "fy": 511.75,
+      "cx": 320.5,
+      "cy": 240.25,
+      "k1": -0.125,
+      "k2": 0.0625,
+      "p1": 0.001,
+      "p2": -0.002,
+      "k3": -0.015625,
+      "tag_size_mm": 165.1,
+      "reprojection_error_px": 0.24
+    }"#;
+    let compose_part_spec = r#"[
+      {"name":"nvs",          "type":"data", "subtype":"nvs",      "offset":"0x9000", "size":"24K"},
+      {"name":"otadata",      "type":"data", "subtype":"ota",      "size":"8K"},
+      {"name":"ota_0",        "type":"app",  "subtype":"ota_0",    "size":"128K"},
+      {"name":"web_assets",   "type":"data", "subtype":"spiffs",   "size":"16K", "flags":["readonly"]},
+      {"name":"clip_fixture", "type":"data", "subtype":"0x40",     "size":"64K", "flags":["readonly"]},
+      {"name":"calibration",  "type":"data", "subtype":"0x41",     "size":"4K",  "flags":["readonly"]},
+      {"name":"coredump",     "type":"data", "subtype":"coredump", "size":"64K"}
+    ]"#;
+    let boot_bin_bytes = build_standalone_esp_ota_app(9, "bootloader", "1.0.0");
+    let app_bin_bytes = build_standalone_esp_ota_app(9, "vision-fw", "2.4.0");
+    let boot_bin_p = root.join("compose-boot.bin");
+    let app_bin_p = root.join("compose-app.bin");
+    std::fs::write(&boot_bin_p, &boot_bin_bytes).expect("w boot");
+    std::fs::write(&app_bin_p, &app_bin_bytes).expect("w app");
+    let compose_flash = 512 * 1024u64;
+
+    let run_compose = |store: &Store, sp: &str| {
+        let (cbun, cbin, cman, crs) =
+            firmware_calibration_bundle(sp, cal_spec, &Ctx::new()).expect("cal bundle");
+        let cver = check_calibration_bundle(sp, cbun, 640, 480, &Ctx::new()).expect("cal ver");
+
+        let (_, pt_bin, _, _) =
+            firmware_partition_plan(sp, compose_part_spec, compose_flash, 0, &Ctx::new())
+                .expect("compose pt");
+        let web_tree = Tree {
+            object: store.put_tree(&web_src).expect("put web").into(),
+            entries: Vec::new(),
+        };
+        let (wbun, _, _) =
+            firmware_web_bundle(sp, web_tree, 4096, &Ctx::new()).expect("compose web");
+        let wbin = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store
+                .put_file(&wbun.object.path_in(store).expect("wb").join("assets.bin"))
+                .expect("put assets.bin")
+                .into(),
+        };
+        let clip_frames = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store
+                .put_file(&root.join("components/fleet-fixtures/files/clip.bin"))
+                .expect("put clip")
+                .into(),
+        };
+        let boot_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&boot_bin_p).expect("put boot").into(),
+        };
+        let app_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&app_bin_p).expect("put app").into(),
+        };
+
+        let (merged_img, compose_man) = compose_image_artifacts(
+            sp,
+            &boot_art,
+            0x0,
+            &pt_bin,
+            &app_art,
+            "ota_0",
+            "web_assets,clip_fixture,calibration",
+            &[wbin, clip_frames, cbin.clone()],
+            compose_flash,
+            false,
+            &Ctx::new(),
+        )
+        .expect("image compose");
+        let esp_ver = check_esp_merged(
+            sp,
+            merged_img.clone(),
+            "0x0",
+            9,
+            compose_flash,
+            true,
+            true,
+            true,
+            &Ctx::new(),
+        )
+        .expect("esp merged verify");
+        let (pol, pol_md) = evaluate_fleet_policy(
+            sp,
+            "full-modern-fleet",
+            &[cver.clone(), compose_man.clone(), esp_ver.clone()],
+            "gaia.calibration-bundle-verify,gaia.image-compose,gaia.esp-merged-verify",
+            true,
+            &Ctx::new(),
+        )
+        .expect("compose policy");
+        (cbin, cman, crs, cver, merged_img, compose_man, pol, pol_md)
+    };
+
+    let (cb_a, cm_a, cr_a, cv_a, mi_a, im_a, ip_a, ipm_a) =
+        run_compose(&store_pa, &ps_a.display().to_string());
+    let (cb_b, cm_b, cr_b, cv_b, mi_b, im_b, ip_b, _) =
+        run_compose(&store_pb, &ps_b.display().to_string());
+    assert_eq!(cb_a.object, cb_b.object);
+    assert_eq!(cm_a.object, cm_b.object);
+    assert_eq!(cr_a.object, cr_b.object);
+    assert_eq!(cv_a.object, cv_b.object);
+    assert_eq!(mi_a.object, mi_b.object);
+    assert_eq!(im_a.object, im_b.object);
+    assert_eq!(ip_a.object, ip_b.object);
+
+    let cm_parsed: CalibrationBundleManifest = serde_json::from_slice(
+        &std::fs::read(cm_a.object.path_in(&store_pa).expect("cm")).expect("read cm"),
+    )
+    .expect("parse cm");
+    assert_eq!(cm_parsed.format, CALIBRATION_BUNDLE_FORMAT);
+    assert_eq!(cm_parsed.version, CALIBRATION_BUNDLE_VERSION);
+    assert_eq!(cm_parsed.bin_size_bytes, CALIBRATION_BIN_BYTES as u64);
+
+    let cv_parsed: CalibrationVerifyReport = serde_json::from_slice(
+        &std::fs::read(cv_a.object.path_in(&store_pa).expect("cv")).expect("read cv"),
+    )
+    .expect("parse cv");
+    assert_eq!(cv_parsed.format, CALIBRATION_VERIFY_FORMAT);
+    assert_eq!(cv_parsed.version, CALIBRATION_VERIFY_VERSION);
+    assert!(cv_parsed.verified);
+    assert!(cv_parsed.const_rs_verified);
+
+    let im_parsed: ImageComposeManifest = serde_json::from_slice(
+        &std::fs::read(im_a.object.path_in(&store_pa).expect("im")).expect("read im"),
+    )
+    .expect("parse im");
+    assert_eq!(im_parsed.format, IMAGE_COMPOSE_FORMAT);
+    assert_eq!(im_parsed.version, IMAGE_COMPOSE_VERSION);
+    assert!(im_parsed.verified);
+    assert!(im_parsed.esp_merged_verified);
+    assert_eq!(im_parsed.segment_count, 6);
+
+    let ipmd = std::fs::read_to_string(ipm_a.object.path_in(&store_pa).expect("ipm")).expect("ipm");
+    assert!(ipmd.contains("gaia.calibration-bundle-verify"), "{ipmd}");
+    assert!(ipmd.contains("gaia.image-compose"), "{ipmd}");
+    assert!(ipmd.contains("gaia.esp-merged-verify"), "{ipmd}");
 }

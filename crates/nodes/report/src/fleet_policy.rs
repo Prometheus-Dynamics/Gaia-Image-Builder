@@ -39,6 +39,7 @@ pub const FLEET_POLICY_VERSION: u32 = 1;
 pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.bench-compare",
     "gaia.bench-trend",
+    "gaia.calibration-bundle-verify",
     "gaia.cargo-sbom-diff",
     "gaia.clip-bundle-verify",
     "gaia.elf-repro",
@@ -603,6 +604,23 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                         pct / 10,
                         pct.unsigned_abs() % 10
                     ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.calibration-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let name = val.get("name").and_then(Value::as_str).unwrap_or("-");
+                let w = val.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let h = val.get("height").and_then(Value::as_u64).unwrap_or(0);
+                let tag = val.get("tag_size_um").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{name} ({w}x{h}, tag={tag} um, const_rs verified)"),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
