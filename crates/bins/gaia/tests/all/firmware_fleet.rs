@@ -27,9 +27,10 @@ use gaia_report::{
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
 use gaia_size::{
-    DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT,
-    FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport,
-    FleetBudgetCaps, FleetBudgetReport, check_fleet_bench, evaluate_fleet_budget, size_diff,
+    BENCH_TREND_FORMAT, BENCH_TREND_VERSION, BenchTrendReport, DIFF_FORMAT, DIFF_VERSION, EM_ARM,
+    EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION,
+    FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport, FleetBudgetCaps,
+    FleetBudgetReport, check_fleet_bench, evaluate_bench_trend, evaluate_fleet_budget, size_diff,
 };
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -4169,4 +4170,359 @@ trusted = "{pub_line}"
     let md2_text =
         std::fs::read_to_string(md2.object.path_in(&store_a).expect("in store")).expect("read md2");
     assert!(md2_text.contains("ofw1=riscv_node@v200"), "{md2_text}");
+}
+
+#[test]
+fn ota_bundle_ofw1_recipes_compose_with_fleet_ci_bloat_attribution_and_bench_trend() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[88; 32], [1, 3, 5, 7, 9, 2, 4, 6]);
+    let pub_line = secret.public().to_line();
+    let key_path = root.join("ofw1.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write key");
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_full_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, &[]),
+    )
+    .expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 256, 64, 64),
+    )
+    .expect("rv elf v1");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "ofw1-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+
+[[images]]
+name = "arm_ofw1"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "ota-bundle-ofw1"
+
+[images.settings]
+board = "arm_ofw1"
+target_triple = "thumbv7em-none-eabihf"
+firmware_version = "3.1.0"
+ofw1_target_id = "arm-node"
+ofw1_version = 310
+hw_rev_min = 1
+hw_rev_max = 4
+ofw1_location = "trailer"
+chunk_size = 256
+
+[[images]]
+name = "rv_ofw1_signed"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "ota-bundle-ofw1-signed"
+
+[images.settings]
+board = "rv_ofw1_signed"
+target_triple = "riscv32imac-unknown-none-elf"
+firmware_version = "3.1.0"
+ofw1_target_id = "rv-node"
+ofw1_version = 311
+hw_rev_min = 2
+hw_rev_max = 8
+ofw1_location = "prepend"
+chunk_size = 256
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_OFW1_KEY"
+trusted = "{pub_line}"
+
+[[images]]
+name = "fleet_ci"
+board = "boards/rv-mcu/board.toml"
+components = []
+recipe = "firmware-fleet-ci"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_OFW1_KEY"
+trusted = "{pub_line}"
+"#
+        ),
+    )
+    .expect("product");
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_OFW1_KEY", &key_path)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = run_build(&store_a_path);
+    let out_b = run_build(&store_b_path);
+
+    // Cross-store reproducibility on OFW1-stamped images, OTA verify reports, and CI policy.
+    for key in [
+        "arm_ofw1.image",
+        "arm_ofw1.ota_verify",
+        "rv_ofw1_signed.image",
+        "rv_ofw1_signed.ota_verify",
+        "rv_ofw1_signed.ota_manifest_signature",
+        "fleet_ci.policy_report",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "mismatch on {key}"
+        );
+    }
+
+    let arm_ver: OtaVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["arm_ofw1.ota_verify"]).expect("read"))
+            .expect("json");
+    let arm_ofw = arm_ver.ofw1.as_ref().expect("arm ofw1");
+    assert_eq!(arm_ofw.location, Ofw1Location::Trailer);
+    assert_eq!(arm_ofw.target_id, "arm-node");
+    assert_eq!(arm_ofw.firmware_version, 310);
+
+    let rv_ver: OtaVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["rv_ofw1_signed.ota_verify"]).expect("read"))
+            .expect("json");
+    let rv_ofw = rv_ver.ofw1.as_ref().expect("rv ofw1");
+    assert_eq!(rv_ofw.location, Ofw1Location::Prepend);
+    assert_eq!(rv_ofw.target_id, "rv-node");
+    assert_eq!(rv_ofw.firmware_version, 311);
+
+    // Verify signed ota-manifest.json with minisign.
+    let pk = PublicKey::parse(&pub_line).expect("pk");
+    let man_bytes = std::fs::read(&out_a["rv_ofw1_signed.ota_manifest"]).expect("read man");
+    let sig_text =
+        std::fs::read_to_string(&out_a["rv_ofw1_signed.ota_manifest_signature"]).expect("read sig");
+    minisign_verify(&man_bytes, &sig_text, std::slice::from_ref(&pk)).expect("minisign ok");
+
+    // 2) Mutate rv_ofw1_signed ELF to grow `Reset_Handler` (+512 B) and verify
+    //    gaia.check.fleet-budget attributes the exact growing symbol + crate!
+    let baseline_budget_path = out_a["fleet_ci.budget_report"].clone();
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 768, 64, 64),
+    )
+    .expect("rv elf v2");
+    let out_v2 = run_build(&store_a_path);
+
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let sa = store_a_path.display().to_string();
+    let baseline_art = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_a
+            .put_file(&baseline_budget_path)
+            .expect("put base")
+            .into(),
+    };
+    let arm_sz = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_a
+            .put_file(&out_v2["arm_ofw1.size_report"])
+            .expect("put arm sz")
+            .into(),
+    };
+    let rv_sz = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_a
+            .put_file(&out_v2["rv_ofw1_signed.size_report"])
+            .expect("put rv sz")
+            .into(),
+    };
+    let (v2_budget, v2_md) = evaluate_fleet_budget(
+        &sa,
+        "ofw1-fleet",
+        "arm_ofw1,rv_ofw1_signed",
+        &[arm_sz.clone(), rv_sz.clone()],
+        Some(&baseline_art),
+        FleetBudgetCaps {
+            max_flash_growth_bytes: -1,
+            max_ram_growth_bytes: -1,
+            max_total_flash_growth_bytes: -1,
+            max_total_ram_growth_bytes: -1,
+            max_pct_growth: -1.0,
+        },
+        &Ctx::new(),
+    )
+    .expect("v2 budget with attribution");
+    let v2_parsed: FleetBudgetReport = serde_json::from_slice(
+        &std::fs::read(v2_budget.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    let rv_board = v2_parsed
+        .boards
+        .iter()
+        .find(|b| b.name == "rv_ofw1_signed")
+        .expect("rv board");
+    assert_eq!(rv_board.flash_delta, Some(512));
+    assert!(
+        rv_board
+            .top_growing_symbols
+            .iter()
+            .any(|s| s.name == "Reset_Handler" && s.delta == 512),
+        "{:?}",
+        rv_board.top_growing_symbols
+    );
+    let v2_md_text =
+        std::fs::read_to_string(v2_md.object.path_in(&store_a).expect("in store")).expect("md");
+    assert!(v2_md_text.contains("## Bloat Attribution"), "{v2_md_text}");
+    assert!(v2_md_text.contains("`Reset_Handler`"), "{v2_md_text}");
+
+    let bloat_err = evaluate_fleet_budget(
+        &sa,
+        "ofw1-fleet",
+        "arm_ofw1,rv_ofw1_signed",
+        &[arm_sz, rv_sz],
+        Some(&baseline_art),
+        FleetBudgetCaps {
+            max_flash_growth_bytes: 128,
+            max_ram_growth_bytes: -1,
+            max_total_flash_growth_bytes: -1,
+            max_total_ram_growth_bytes: -1,
+            max_pct_growth: -1.0,
+        },
+        &Ctx::new(),
+    )
+    .expect_err("tight cap must fail with symbol attribution");
+    assert!(
+        bloat_err.to_string().contains("Reset_Handler (+512 B)"),
+        "{bloat_err}"
+    );
+
+    // 3) Run gaia.report.bench-trend across 2 commits and feed it into gaia.check.fleet-policy!
+    let s1_path = root.join("bench-c1.json");
+    let s2_path = root.join("bench-c2.json");
+    std::fs::write(
+        &s1_path,
+        r#"{"rows":[{"device_id":"rv_ofw1_signed","width":160,"height":120,"fps_x10":220,"avg_us":41000,"p50_us":40000,"p90_us":44000,"p99_us":46000,"max_us":49000}]}"#,
+    )
+    .expect("s1");
+    std::fs::write(
+        &s2_path,
+        r#"{"rows":[{"device_id":"rv_ofw1_signed","width":160,"height":120,"fps_x10":275,"avg_us":33000,"p50_us":32000,"p90_us":35000,"p99_us":37000,"max_us":39000}]}"#,
+    )
+    .expect("s2");
+    let s1_art = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_a.put_file(&s1_path).expect("put s1").into(),
+    };
+    let s2_art = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_a.put_file(&s2_path).expect("put s2").into(),
+    };
+    let (trend_rep, trend_md) = evaluate_bench_trend(
+        &sa,
+        "ofw1-fleet",
+        &[s1_art, s2_art],
+        "v1,v2",
+        5.0,
+        5.0,
+        &Ctx::new(),
+    )
+    .expect("bench trend");
+    let trend: BenchTrendReport = serde_json::from_slice(
+        &std::fs::read(trend_rep.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("trend json");
+    assert_eq!(trend.format, BENCH_TREND_FORMAT);
+    assert_eq!(trend.version, BENCH_TREND_VERSION);
+    assert!(trend.passed);
+    assert_eq!(trend.series[0].fps_x10_delta, 55);
+    assert_eq!(trend.series[0].p99_us_delta, -9_000);
+    let trend_md_text =
+        std::fs::read_to_string(trend_md.object.path_in(&store_a).expect("in store")).expect("md");
+    assert!(!trend_md_text.contains("min (us)"), "{trend_md_text}");
+
+    let rv_ota_ver = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_a
+            .put_file(&out_a["rv_ofw1_signed.ota_verify"])
+            .expect("put ota ver")
+            .into(),
+    };
+    let (pol, pol_md) = evaluate_fleet_policy(
+        &sa,
+        "ofw1-fleet",
+        &[v2_budget, trend_rep, rv_ota_ver],
+        "gaia.fleet-budget,gaia.bench-trend,gaia.ota-bundle-verify",
+        true,
+        &Ctx::new(),
+    )
+    .expect("fleet policy with bench-trend + ofw1");
+    let pol_parsed: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(pol.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("pol json");
+    assert!(pol_parsed.passed);
+    assert_eq!(pol_parsed.passed_gates, 3);
+    let pol_md_text =
+        std::fs::read_to_string(pol_md.object.path_in(&store_a).expect("in store")).expect("md");
+    assert!(
+        pol_md_text.contains("`gaia.bench-trend` | PASS"),
+        "{pol_md_text}"
+    );
+    assert!(pol_md_text.contains("ofw1=rv-node@v311"), "{pol_md_text}");
 }
