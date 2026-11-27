@@ -307,6 +307,8 @@ fn build(
         None,
         None,
         None,
+        None,
+        None,
         &Ctx::new(),
     )
     .expect("builds");
@@ -551,6 +553,8 @@ fn a_repository_is_vendored_from_its_lock_and_built_with_its_profile_and_flags()
         None,
         None,
         None,
+        None,
+        None,
         &Ctx::new(),
     )
     .expect("builds with the service profile and the config's flag");
@@ -598,6 +602,8 @@ fn a_bad_env_line_or_a_reserved_name_is_refused() {
             None,
             None,
             Some(&env.to_string()),
+            None,
+            None,
             None,
             None,
             None,
@@ -690,6 +696,8 @@ fn build_from(
         None,
         None,
         dev.as_ref(),
+        None,
+        None,
         None,
         None,
         None,

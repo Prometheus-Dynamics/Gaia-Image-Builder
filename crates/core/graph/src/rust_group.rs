@@ -49,6 +49,10 @@ pub struct RustBuild {
     pub icf: String,
     /// Strip mode override, empty for the default.
     pub strip: String,
+    /// Standard-library crates built from source (`-Z build-std=...`), sorted.
+    pub build_std: Vec<String>,
+    /// Whether `--ignore-rust-version` is passed to cargo.
+    pub ignore_rust_version: bool,
 }
 
 impl RustBuild {
@@ -68,6 +72,8 @@ impl RustBuild {
             linker: &self.linker,
             icf: &self.icf,
             strip: &self.strip,
+            build_std: &self.build_std,
+            ignore_rust_version: self.ignore_rust_version,
         }
     }
 }
@@ -87,6 +93,8 @@ struct SharedKey<'a> {
     linker: &'a str,
     icf: &'a str,
     strip: &'a str,
+    build_std: &'a [String],
+    ignore_rust_version: bool,
 }
 
 /// Builds that run one cargo invocation together.
@@ -151,6 +159,8 @@ mod tests {
             linker: "".into(),
             icf: "".into(),
             strip: "".into(),
+            build_std: Vec::new(),
+            ignore_rust_version: false,
         }
     }
 
@@ -308,6 +318,14 @@ mod tests {
             },
             RustBuild {
                 strip: "none".into(),
+                ..build("b", "b")
+            },
+            RustBuild {
+                build_std: vec!["alloc".into(), "core".into()],
+                ..build("b", "b")
+            },
+            RustBuild {
+                ignore_rust_version: true,
                 ..build("b", "b")
             },
         ] {

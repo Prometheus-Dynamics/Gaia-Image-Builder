@@ -52,9 +52,37 @@ pub(crate) fn names(package: &str) -> Result<Vec<&str>, String> {
     Ok(names)
 }
 
+/// Parses and validates a `build_std` crate list (space- or comma-separated,
+/// such as `"core,alloc"`). Sorted and deduplicated so order does not change
+/// the step key.
+pub(crate) fn build_std_crates(text: &str) -> Result<Vec<String>, String> {
+    let mut crates: Vec<String> = text
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    for name in &crates {
+        let valid = !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if !valid {
+            return Err(format!(
+                "build_std `{name}` is not a standard-library crate name (use e.g. `core,alloc`)"
+            ));
+        }
+    }
+    crates.sort();
+    crates.dedup();
+    Ok(crates)
+}
+
 /// The arguments of one cargo build: `--package` for each of `packages`,
-/// `--features` (joined) when there are any. For one package this is the
-/// argument list the single-package build has always had, in the same order.
+/// `--features` (joined) when there are any, `-Z build-std=...` when
+/// `build_std` is non-empty, and `--ignore-rust-version` when set. For one
+/// package with defaults this is the exact argument list the single-package
+/// build has always had, in the same order.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_args(
     profile: &str,
     triple: &str,
@@ -62,6 +90,8 @@ pub(crate) fn build_args(
     features: &[&str],
     manifest: &str,
     target_dir: &str,
+    build_std: &[String],
+    ignore_rust_version: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "build".to_string(),
@@ -79,6 +109,12 @@ pub(crate) fn build_args(
     args.extend(["--target-dir".into(), target_dir.into()]);
     if !features.is_empty() {
         args.extend(["--features".into(), features.join(",")]);
+    }
+    if !build_std.is_empty() {
+        args.extend(["-Z".into(), format!("build-std={}", build_std.join(","))]);
+    }
+    if ignore_rust_version {
+        args.push("--ignore-rust-version".into());
     }
     args
 }
@@ -275,6 +311,8 @@ mod tests {
             &[],
             "/src/Cargo.toml",
             "/build/target",
+            &[],
+            false,
         );
         assert_eq!(
             args,
@@ -298,13 +336,36 @@ mod tests {
 
     #[test]
     fn features_come_last_and_as_one_flag() {
-        let args = build_args("release", "t", &["a"], &["x", "y"], "/m", "/d");
+        let args = build_args("release", "t", &["a"], &["x", "y"], "/m", "/d", &[], false);
         assert_eq!(&args[args.len() - 2..], ["--features", "x,y"]);
     }
 
     #[test]
+    fn build_std_and_ignore_rust_version_append_cargo_flags() {
+        let std_crates = build_std_crates("core, alloc, core").expect("build_std");
+        assert_eq!(std_crates, ["alloc", "core"]);
+        let args = build_args("release", "t", &["a"], &[], "/m", "/d", &std_crates, true);
+        assert_eq!(
+            &args[args.len() - 3..],
+            ["-Z", "build-std=alloc,core", "--ignore-rust-version"]
+        );
+        assert!(build_std_crates("-bad").is_err());
+        assert!(build_std_crates("core/std").is_err());
+        assert!(build_std_crates("CORE").is_err());
+    }
+
+    #[test]
     fn several_packages_are_one_package_flag_each() {
-        let args = build_args("service", "t", &["lemnos-ctl", "lemnosd"], &[], "/m", "/d");
+        let args = build_args(
+            "service",
+            "t",
+            &["lemnos-ctl", "lemnosd"],
+            &[],
+            "/m",
+            "/d",
+            &[],
+            false,
+        );
         let packages: Vec<&str> = args
             .windows(2)
             .filter(|w| w[0] == "--package")

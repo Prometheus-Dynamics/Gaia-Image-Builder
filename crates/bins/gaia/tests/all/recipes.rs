@@ -384,7 +384,7 @@ fn nostd_riscv_board_triple_and_link_knobs_plan_into_esp_flash() {
     std::fs::write(
         root.join("components/fw/component.toml"),
         format!(
-            "version = 1\nname = \"fw\"\n\n[sources.src]\npath = \"src\"\n\n[sources.root]\nimage = \"{IMAGE}\"\nplatform = \"host\"\n\n[sources.toolchain]\nrust = \"1.99.0\"\ntargets = [\"{triple}\"]\n\n[build]\nbuilder = \"rust\"\nsource = \"src\"\n[build.settings]\npackage = \"fw\"\nlinker = \"rust-lld\"\nicf = \"none\"\nstrip = \"none\"\n"
+            "version = 1\nname = \"fw\"\n\n[sources.src]\npath = \"src\"\n\n[sources.root]\nimage = \"{IMAGE}\"\nplatform = \"host\"\n\n[sources.toolchain]\nrust = \"1.99.0\"\ntargets = [\"{triple}\"]\n\n[build]\nbuilder = \"rust\"\nsource = \"src\"\n[build.settings]\npackage = \"fw\"\nlinker = \"rust-lld\"\nicf = \"none\"\nstrip = \"none\"\nbuild_std = \"core,alloc\"\nignore_rust_version = true\n"
         ),
     )
     .expect("component");
@@ -448,6 +448,8 @@ fn nostd_riscv_board_triple_and_link_knobs_plan_into_esp_flash() {
     assert_eq!(rust["consts"]["linker"]["value"], "rust-lld");
     assert_eq!(rust["consts"]["icf"]["value"], "none");
     assert_eq!(rust["consts"]["strip"]["value"], "none");
+    assert_eq!(rust["consts"]["build_std"]["value"], "core,alloc");
+    assert_eq!(rust["consts"]["ignore_rust_version"]["value"], true);
     assert!(
         nodes.iter().any(|n| n["id"] == "gaia.firmware.espflash"),
         "missing gaia.firmware.espflash node"

@@ -608,6 +608,18 @@ fn rust_shape(
         .collect();
     features.sort();
     features.dedup();
+    let mut build_std: Vec<String> = text("build_std")
+        .split([' ', ','])
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    build_std.sort();
+    build_std.dedup();
+    let ignore_rust_version = build
+        .settings
+        .get("ignore_rust_version")
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
     Some(crate::rust_group::RustBuild {
         component: component.name.clone(),
         package,
@@ -624,6 +636,8 @@ fn rust_shape(
         linker: text("linker"),
         icf: text("icf"),
         strip: text("strip"),
+        build_std,
+        ignore_rust_version,
     })
 }
 

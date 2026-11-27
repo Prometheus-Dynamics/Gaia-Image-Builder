@@ -157,13 +157,37 @@ impl LinkOptions {
 /// defaults (`rust-lld` + `--icf=all` on musl/bare-metal targets, and
 /// `strip = "symbols"`): see [`LinkOptions::resolve`].
 ///
+/// `build_std` (space- or comma-separated crate names such as `"core,alloc"`,
+/// text until Daedalus decodes list constants under outside block X7) passes
+/// `-Z build-std=...` for targets that compile standard-library crates from
+/// source. `ignore_rust_version` passes `--ignore-rust-version` when `true`.
+/// Both default to empty/`false` so legacy builds and step keys are unchanged.
+///
 /// `features` goes back to a list (`Vec<String>`) when Daedalus decodes list
 /// constants (outside block X7, `docs/design.md`).
 #[node(
     id = "gaia.build.rust",
     inputs(
-        store, bwrap, root, toolchain, source, vendor, package, features, profile, triple, cpu, cc,
-        env, tools, dev, linker, icf, strip
+        store,
+        bwrap,
+        root,
+        toolchain,
+        source,
+        vendor,
+        package,
+        features,
+        profile,
+        triple,
+        cpu,
+        cc,
+        env,
+        tools,
+        dev,
+        linker,
+        icf,
+        strip,
+        build_std,
+        ignore_rust_version
     ),
     outputs(tree, artifacts)
 )]
@@ -187,6 +211,8 @@ pub fn build_rust(
     linker: Option<&String>,
     icf: Option<&String>,
     strip: Option<&String>,
+    build_std: Option<&String>,
+    ignore_rust_version: Option<&bool>,
     cx: &Ctx,
 ) -> Result<(Tree, Vec<Artifact>), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -207,6 +233,9 @@ pub fn build_rust(
         strip.map(String::as_str),
     )
     .map_err(fail)?;
+    let build_std =
+        group::build_std_crates(build_std.map(String::as_str).unwrap_or_default()).map_err(fail)?;
+    let ignore_rust_version = ignore_rust_version.copied().unwrap_or(false);
     // The component's own variables, one `NAME=value` a line. Checked first:
     // a bad line is the description's error, not a build's.
     let mut component_env: Vec<(String, String)> = Vec::new();
@@ -401,6 +430,12 @@ pub fn build_rust(
         if let Some((digest, _)) = &tools {
             key = key.input("tools", *digest);
         }
+        if !build_std.is_empty() {
+            key = key.config("build_std", build_std.join(","));
+        }
+        if ignore_rust_version {
+            key = key.config("ignore_rust_version", "1");
+        }
         sandbox.key(key)
     };
     let key = match dev {
@@ -438,7 +473,16 @@ pub fn build_rust(
             .map_err(|e| fail(format!("cargo config: {e}")))?;
         let profile_dir = target.join(triple).join(profile);
         let build_with = |packages: &[&str]| {
-            group::build_args(profile, triple, packages, &features, &manifest, &target_dir)
+            group::build_args(
+                profile,
+                triple,
+                packages,
+                &features,
+                &manifest,
+                &target_dir,
+                &build_std,
+                ignore_rust_version,
+            )
         };
         if let [only] = names[..] {
             sandboxed(work, sandbox, &build, &cargo, &build_with(&[only]))?;
@@ -839,14 +883,14 @@ mod tests {
         // Custom non-lld linker automatically omits lld's --icf=all unless requested.
         assert_eq!(
             LinkOptions::resolve(
-                "xtensa-esp32s3-none-elf",
-                Some("xtensa-esp-elf-gcc"),
+                "custom-mcu-none-elf",
+                Some("custom-elf-gcc"),
                 None,
                 Some("debuginfo")
             )
             .expect("custom linker"),
             LinkOptions {
-                linker: Some("xtensa-esp-elf-gcc".into()),
+                linker: Some("custom-elf-gcc".into()),
                 icf: None,
                 strip: "debuginfo",
             }
