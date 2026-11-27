@@ -56,6 +56,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-manifest-verify",
     "gaia.release-verify",
     "gaia.soak-summary",
+    "gaia.web-bundle-verify",
 ];
 
 /// Outcome of one evaluated gate inside [`FleetPolicyReport`].
@@ -635,6 +636,21 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.web-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let assets = val.get("asset_count").and_then(Value::as_u64).unwrap_or(0);
+                let bytes = val.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{assets} asset(s), {bytes} B, index_rs verified"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.esp-merged-verify" => match val.get("verified").and_then(Value::as_bool) {

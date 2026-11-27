@@ -39,6 +39,7 @@ mod render;
 mod sbom;
 mod sbom_diff;
 mod soak_summary;
+mod web_bundle;
 
 pub use bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, FleetImageEntry, FleetTotals, bundle_manifests,
@@ -131,6 +132,12 @@ pub use soak_summary::{
     SoakSummaryReport, firmware_soak_summary, render_soak_summary_markdown,
     verify_soak_capture_dir,
 };
+pub use web_bundle::{
+    WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
+    WebAssetRecord, WebBundleManifest, WebBundleVerifyReport, build_web_bundle_from_dir,
+    canonical_mime_type, check_web_bundle, firmware_web_bundle, render_web_bundle_index_rs,
+    strong_etag_from_sha256, verify_web_bundle_dir,
+};
 
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -164,7 +171,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 22] = [
+pub const NODES: [&NodeRecord; 24] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
@@ -187,6 +194,8 @@ pub const NODES: [&NodeRecord; 22] = [
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
     &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,
+    &web_bundle::FIRMWARE_WEB_BUNDLE_NODE,
+    &web_bundle::CHECK_WEB_BUNDLE_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
