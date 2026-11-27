@@ -39,6 +39,7 @@ pub const FLEET_POLICY_VERSION: u32 = 1;
 pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.bench-compare",
     "gaia.bench-trend",
+    "gaia.bloat-diff",
     "gaia.calibration-bundle-verify",
     "gaia.cargo-sbom-diff",
     "gaia.clip-bundle-verify",
@@ -611,6 +612,41 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.bloat-diff" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let fd = val.get("flash_delta").and_then(Value::as_i64).unwrap_or(0);
+                let rd = val.get("ram_delta").and_then(Value::as_i64).unwrap_or(0);
+                let added = val.get("added_count").and_then(Value::as_u64).unwrap_or(0);
+                let grown = val.get("grown_count").and_then(Value::as_u64).unwrap_or(0);
+                let shrunk = val.get("shrunk_count").and_then(Value::as_u64).unwrap_or(0);
+                let removed = val
+                    .get("removed_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "flash {} B, RAM {} B (+{added} ^{grown} v{shrunk} -{removed} syms)",
+                        fmt_signed(fd),
+                        fmt_signed(rd)
+                    ),
+                )
+            }
+            Some(false) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false ({viols} violation(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
             ),
         },
         "gaia.calibration-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {

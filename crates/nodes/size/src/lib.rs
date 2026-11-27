@@ -23,6 +23,7 @@
 pub mod bench_compare;
 pub mod bench_trend;
 pub mod bloat;
+pub mod bloat_diff;
 mod budget;
 pub mod diff;
 pub mod elf;
@@ -43,6 +44,11 @@ pub use bench_trend::{
     render_bench_trend_markdown, report_bench_trend,
 };
 pub use bloat::{C_ASM_CRATE, CrateSummary, aggregate_crates, extract_crate_name};
+pub use bloat_diff::{
+    BLOAT_DIFF_FORMAT, BLOAT_DIFF_VERSION, BloatCrateDelta, BloatDiffCaps, BloatDiffReport,
+    BloatSymbolDelta, BloatSymbolStatus, diff_elf_bloat_bytes, firmware_bloat_diff,
+    render_bloat_diff_markdown, render_bloat_diff_svg,
+};
 pub use budget::{Budget, size_budget};
 pub use diff::{
     CrateDelta, DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, MetricDelta, SectionDelta, SymbolDelta,
@@ -75,7 +81,7 @@ pub use section_map::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 8] = [
+pub const NODES: [&NodeRecord; 9] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
@@ -84,4 +90,5 @@ pub const NODES: [&NodeRecord; 8] = [
     &bench_compare::REPORT_BENCH_COMPARE_NODE,
     &bench_trend::REPORT_BENCH_TREND_NODE,
     &section_map::FIRMWARE_SECTION_MAP_NODE,
+    &bloat_diff::FIRMWARE_BLOAT_DIFF_NODE,
 ];

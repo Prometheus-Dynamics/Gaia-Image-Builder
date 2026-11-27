@@ -56,12 +56,12 @@ use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
 use gaia_size::{
     BENCH_COMPARE_FORMAT, BENCH_COMPARE_VERSION, BENCH_TREND_FORMAT, BENCH_TREND_VERSION,
-    BenchCompareReport, BenchTrendReport, DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA,
-    ElfDiffReport, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT,
-    FLEET_BUDGET_VERSION, FleetBenchGateReport, FleetBudgetCaps, FleetBudgetReport,
-    SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SectionMapReport, check_fleet_bench,
-    evaluate_bench_trend, evaluate_fleet_budget, firmware_section_map, report_bench_compare,
-    size_diff,
+    BLOAT_DIFF_FORMAT, BLOAT_DIFF_VERSION, BenchCompareReport, BenchTrendReport, BloatDiffReport,
+    DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT,
+    FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport,
+    FleetBudgetCaps, FleetBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SectionMapReport,
+    check_fleet_bench, evaluate_bench_trend, evaluate_fleet_budget, firmware_bloat_diff,
+    firmware_section_map, report_bench_compare, size_diff,
 };
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -7691,4 +7691,64 @@ flash_hints = '{{"device":{{"flash_offset_hex":"0x0","image_format":"esp-merged"
     assert!(!html.contains("https://"));
     assert!(!html.contains("MIN (us)"));
     assert!(!html.contains(&root.display().to_string()));
+
+    // 3) Pure-Rust symbol-level `gaia.firmware.bloat-diff` -> `gaia.check.fleet-policy`
+    //    comparing two RV32 ELFs across two fresh stores!
+    let base_elf_p = root.join("bloat-base.elf");
+    let cand_elf_p = root.join("bloat-cand.elf");
+    std::fs::write(&base_elf_p, &rv_elf).expect("w bloat base");
+    let cand_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1280, 128, 320);
+    std::fs::write(&cand_elf_p, &cand_elf).expect("w bloat cand");
+
+    let run_bloat = |sp: &Path| {
+        let store = Store::open(sp).expect("open store");
+        let s = sp.display().to_string();
+        let b = Artifact {
+            kind: ArtifactKind::parse("elf"),
+            object: store.put_file(&base_elf_p).expect("put b").into(),
+        };
+        let c = Artifact {
+            kind: ArtifactKind::parse("elf"),
+            object: store.put_file(&cand_elf_p).expect("put c").into(),
+        };
+        let (rep, md, svg) =
+            firmware_bloat_diff(&s, b, c, 512, 128, true, 20, &Ctx::new()).expect("bloat diff");
+        let (pol, pol_md) = evaluate_fleet_policy(
+            &s,
+            "composed-edge-device",
+            std::slice::from_ref(&rep),
+            "gaia.bloat-diff",
+            true,
+            &Ctx::new(),
+        )
+        .expect("bloat policy");
+        (rep, md, svg, pol, pol_md)
+    };
+    let (br_a, bmd_a, bsvg_a, bpol_a, bpol_md_a) = run_bloat(&root.join("bloat-a/store"));
+    let (br_b, bmd_b, bsvg_b, bpol_b, _) = run_bloat(&root.join("bloat-b/store"));
+    assert_eq!(br_a.object, br_b.object);
+    assert_eq!(bmd_a.object, bmd_b.object);
+    assert_eq!(bsvg_a.object, bsvg_b.object);
+    assert_eq!(bpol_a.object, bpol_b.object);
+
+    let bloat_store = Store::open(root.join("bloat-a/store")).expect("bloat store");
+    let brep: BloatDiffReport = serde_json::from_slice(
+        &std::fs::read(br_a.object.path_in(&bloat_store).expect("br")).expect("read br"),
+    )
+    .expect("parse br");
+    assert_eq!(brep.format, BLOAT_DIFF_FORMAT);
+    assert_eq!(brep.version, BLOAT_DIFF_VERSION);
+    assert!(brep.passed);
+    assert_eq!(brep.flash_delta, 256);
+    assert_eq!(brep.ram_delta, 64);
+
+    let bsvg = std::fs::read_to_string(bsvg_a.object.path_in(&bloat_store).expect("bsvg"))
+        .expect("read bsvg");
+    assert!(bsvg.contains("Gaia ELF Flash Bloat Waterfall"));
+    assert!(bsvg.contains("#0d1117"));
+
+    let bpol_md = std::fs::read_to_string(bpol_md_a.object.path_in(&bloat_store).expect("bpmd"))
+        .expect("read bpmd");
+    assert!(bpol_md.contains("gaia.bloat-diff"), "{bpol_md}");
+    assert!(bpol_md.contains("flash +256 B, RAM +64 B"), "{bpol_md}");
 }
