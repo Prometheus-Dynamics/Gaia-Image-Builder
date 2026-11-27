@@ -11,9 +11,12 @@ use gaia_firmware_elf::{
     IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, check_firmware_image,
 };
 use gaia_report::{
-    BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BundleVerifyReport,
-    FirmwareBundle, build_firmware_release, bundle_manifests, verify_firmware_bundle,
+    BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
+    BundleVerifyReport, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FirmwareBundle, FleetSizeDiff,
+    build_firmware_release, bundle_manifests, size_fleet_diff, verify_firmware_bundle,
 };
+use gaia_sign::minisign::SecretKey;
+use gaia_sign::{sign, verify};
 use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -1090,8 +1093,8 @@ uf2_family_id = 0
     assert_eq!(vrep.image_count, 2);
     assert_eq!(vrep.total_image_bytes, (0x50 + 16) * 2);
 
-    // Assemble a deterministic firmware release tree with canonical SHA256SUMS across two fresh stores.
-    let rel_a = build_firmware_release(
+    // Assemble a deterministic firmware release tree + standalone SHA256SUMS across two fresh stores.
+    let (rel_a, sums_a) = build_firmware_release(
         &store_a_path.display().to_string(),
         &bun,
         &sum,
@@ -1126,7 +1129,7 @@ uf2_family_id = 0
         &Ctx::new(),
     )
     .expect("verify b");
-    let rel_b = build_firmware_release(
+    let (rel_b, sums_b) = build_firmware_release(
         &sb,
         &bun_b,
         &sum_b,
@@ -1137,6 +1140,7 @@ uf2_family_id = 0
     )
     .expect("gaia.report.firmware-release store b");
     assert_eq!(rel_a.object, rel_b.object);
+    assert_eq!(sums_a.object, sums_b.object);
 
     let rel_root = rel_a.object.path_in(&store_a).expect("release in store");
     let sha_sums = std::fs::read_to_string(rel_root.join("SHA256SUMS")).expect("SHA256SUMS");
@@ -1200,5 +1204,587 @@ uf2_family_id = 0
             && err.contains("__adddf3")
             && err.contains("core::fmt::write"),
         "{err}"
+    );
+}
+
+fn build_sized_mcu_elf32(
+    e_machine: u16,
+    flash_base: u32,
+    ram_base: u32,
+    text_len: usize,
+    data_len: usize,
+    bss_size: u32,
+) -> Vec<u8> {
+    let text_bytes = vec![0xaa; text_len];
+    let data_bytes = vec![0x55; data_len];
+
+    let mut strtab = vec![0u8];
+    let sym_reset = push_strtab(&mut strtab, "Reset_Handler");
+    let sym_data = push_strtab(&mut strtab, "STATE");
+    let sym_bss = push_strtab(&mut strtab, "HEAP");
+
+    let mut symtab = Vec::new();
+    let mut add_sym = |name: u32, info: u8, shndx: u16, val: u32, size: u32| {
+        symtab.extend_from_slice(&name.to_le_bytes());
+        symtab.extend_from_slice(&val.to_le_bytes());
+        symtab.extend_from_slice(&size.to_le_bytes());
+        symtab.push(info);
+        symtab.push(0);
+        symtab.extend_from_slice(&shndx.to_le_bytes());
+    };
+    add_sym(0, 0, 0, 0, 0);
+    add_sym(sym_reset, 2, 1, flash_base, text_len as u32);
+    add_sym(sym_data, 1, 2, ram_base, data_len as u32);
+    add_sym(sym_bss, 1, 3, ram_base + data_len as u32, bss_size);
+
+    let mut shstrtab = vec![0u8];
+    let s_text = push_strtab(&mut shstrtab, ".text");
+    let s_data = push_strtab(&mut shstrtab, ".data");
+    let s_bss = push_strtab(&mut shstrtab, ".bss");
+    let s_symtab = push_strtab(&mut shstrtab, ".symtab");
+    let s_strtab = push_strtab(&mut shstrtab, ".strtab");
+    let s_shstrtab = push_strtab(&mut shstrtab, ".shstrtab");
+
+    let phoff: u32 = 52;
+    let phnum: u16 = 2;
+    let mut out = vec![0u8; 52 + 2 * 32];
+
+    let off_text = out.len() as u32;
+    out.extend_from_slice(&text_bytes);
+    let off_data = out.len() as u32;
+    out.extend_from_slice(&data_bytes);
+    let off_symtab = out.len() as u32;
+    out.extend_from_slice(&symtab);
+    let off_strtab = out.len() as u32;
+    out.extend_from_slice(&strtab);
+    let off_shstrtab = out.len() as u32;
+    out.extend_from_slice(&shstrtab);
+
+    let shoff = out.len() as u32;
+    let shdrs: [[u32; 8]; 7] = [
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [s_text, 1, 0x6, flash_base, off_text, text_len as u32, 0, 0],
+        [s_data, 1, 0x3, ram_base, off_data, data_len as u32, 0, 0],
+        [s_bss, 8, 0x3, ram_base + data_len as u32, 0, bss_size, 0, 0],
+        [s_symtab, 2, 0, 0, off_symtab, symtab.len() as u32, 5, 16],
+        [s_strtab, 3, 0, 0, off_strtab, strtab.len() as u32, 0, 0],
+        [
+            s_shstrtab,
+            3,
+            0,
+            0,
+            off_shstrtab,
+            shstrtab.len() as u32,
+            0,
+            0,
+        ],
+    ];
+    for [name, kind, flags, addr, off, size, link, entsize] in shdrs {
+        out.extend_from_slice(&name.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&addr.to_le_bytes());
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&link.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&entsize.to_le_bytes());
+    }
+
+    let mut hdr = Vec::with_capacity(52);
+    hdr.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    hdr.extend_from_slice(&2u16.to_le_bytes());
+    hdr.extend_from_slice(&e_machine.to_le_bytes());
+    hdr.extend_from_slice(&1u32.to_le_bytes());
+    hdr.extend_from_slice(&(flash_base | 1).to_le_bytes());
+    hdr.extend_from_slice(&phoff.to_le_bytes());
+    hdr.extend_from_slice(&shoff.to_le_bytes());
+    hdr.extend_from_slice(&0u32.to_le_bytes());
+    hdr.extend_from_slice(&52u16.to_le_bytes());
+    hdr.extend_from_slice(&32u16.to_le_bytes());
+    hdr.extend_from_slice(&phnum.to_le_bytes());
+    hdr.extend_from_slice(&40u16.to_le_bytes());
+    hdr.extend_from_slice(&(shdrs.len() as u16).to_le_bytes());
+    hdr.extend_from_slice(&6u16.to_le_bytes());
+    out[..52].copy_from_slice(&hdr);
+
+    let phdrs: [(u32, u32, u32, u32, u32, u32); 2] = [
+        (
+            off_text,
+            flash_base,
+            flash_base,
+            text_len as u32,
+            text_len as u32,
+            5,
+        ),
+        (
+            off_data,
+            ram_base,
+            flash_base + text_len as u32,
+            data_len as u32,
+            data_len as u32 + bss_size,
+            6,
+        ),
+    ];
+    for (idx, (off, vaddr, paddr, filesz, memsz, flags)) in phdrs.into_iter().enumerate() {
+        let mut ph = Vec::with_capacity(32);
+        ph.extend_from_slice(&1u32.to_le_bytes());
+        ph.extend_from_slice(&off.to_le_bytes());
+        ph.extend_from_slice(&vaddr.to_le_bytes());
+        ph.extend_from_slice(&paddr.to_le_bytes());
+        ph.extend_from_slice(&filesz.to_le_bytes());
+        ph.extend_from_slice(&memsz.to_le_bytes());
+        ph.extend_from_slice(&flags.to_le_bytes());
+        ph.extend_from_slice(&4u32.to_le_bytes());
+        let at = 52 + idx * 32;
+        out[at..at + 32].copy_from_slice(&ph);
+    }
+    out
+}
+
+fn in_signing_child(test: &str, key_text: &str) -> bool {
+    if std::env::var("GAIA_FLEET_SIGN_CHILD").is_ok() {
+        return false;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = dir.path().join("fleet.key");
+    std::fs::write(&key_path, key_text).expect("write key");
+    let status = Command::new(std::env::current_exe().expect("exe"))
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env("GAIA_FLEET_SIGN_CHILD", "1")
+        .env("GAIA_TEST_FLEET_SIGNING_KEY", &key_path)
+        .status()
+        .expect("spawn child");
+    assert!(status.success(), "{test} failed in child");
+    true
+}
+
+fn public_key_text(secret: &SecretKey) -> String {
+    format!(
+        "untrusted comment: minisign public key {}\n{}\n",
+        secret.public().id_hex(),
+        secret.public().to_line()
+    )
+}
+
+#[test]
+fn firmware_release_signs_and_verifies_sha256sums_and_fleet_diff_gates() {
+    let secret = SecretKey::from_seed(&[11; 32], [1, 2, 3, 4, 5, 6, 7, 8]);
+    let other_secret = SecretKey::from_seed(&[22; 32], [8, 7, 6, 5, 4, 3, 2, 1]);
+    if in_signing_child(
+        "firmware_fleet::firmware_release_signs_and_verifies_sha256sums_and_fleet_diff_gates",
+        &secret.to_file(),
+    ) {
+        return;
+    }
+
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    // v1: cortex_node (text=128, data=32, bss=256 => flash=160, ram=288)
+    //     riscv_node  (text=192, data=16, bss=128 => flash=208, ram=144)
+    //     v1 totals: flash=368, ram=432
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 128, 32, 256),
+    )
+    .expect("arm v1");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 192, 16, 128),
+    )
+    .expect("rv v1");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::create_dir_all(root.join("components/fw-extra/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-extra/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 512, 64, 512),
+    )
+    .expect("extra v2");
+    std::fs::write(
+        root.join("components/fw-extra/component.toml"),
+        "version = 1\nname = \"fw-extra\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp extra");
+
+    std::fs::write(
+        root.join("product-v1.toml"),
+        r#"version = 1
+name = "signed-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-generic"
+target_triple = "riscv32imac-unknown-none-elf"
+"#,
+    )
+    .expect("product v1");
+
+    std::fs::write(
+        root.join("product-v2.toml"),
+        r#"version = 1
+name = "signed-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_extra = "components/fw-extra/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "extra_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_extra"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-plus"
+target_triple = "riscv32imac-unknown-none-elf"
+"#,
+    )
+    .expect("product v2");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build_product = |product_file: &str, store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                product_file,
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build {product_file} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let v1_a = build_product("product-v1.toml", &store_a_path);
+    let v1_b = build_product("product-v1.toml", &store_b_path);
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    let assemble_v1 = |store: &Store, sp: &str, out: &BTreeMap<String, PathBuf>| {
+        let m_arm = artifact_from_store_file(store, "manifest", &out["cortex_node.manifest"]);
+        let m_rv = artifact_from_store_file(store, "manifest", &out["riscv_node.manifest"]);
+        let img_arm = artifact_from_store_file(store, "bin", &out["cortex_node.image"]);
+        let img_rv = artifact_from_store_file(store, "bin", &out["riscv_node.image"]);
+        let (bun, sum) = bundle_manifests(
+            sp,
+            "signed-fleet",
+            "cortex_node,riscv_node",
+            &[m_arm, m_rv],
+            &Ctx::new(),
+        )
+        .expect("bundle v1");
+        let ver = verify_firmware_bundle(
+            sp,
+            &bun,
+            "cortex_node,riscv_node",
+            &[img_arm.clone(), img_rv.clone()],
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .expect("verify v1");
+        let (rel, sums) = build_firmware_release(
+            sp,
+            &bun,
+            &sum,
+            &ver,
+            "cortex_node,riscv_node",
+            &[img_arm, img_rv],
+            &Ctx::new(),
+        )
+        .expect("release v1");
+        (bun, rel, sums)
+    };
+
+    let (bun_v1_a, rel_a, sums_a) = assemble_v1(&store_a, &sa, &v1_a);
+    let (bun_v1_b, rel_b, sums_b) = assemble_v1(&store_b, &sb, &v1_b);
+    assert_eq!(rel_a.object, rel_b.object);
+    assert_eq!(sums_a.object, sums_b.object);
+
+    // Sign SHA256SUMS directly via gaia.sign across two fresh stores -> deterministic .minisig!
+    let pub_text = public_key_text(&secret);
+    let other_pub = public_key_text(&other_secret);
+    let sig_sums_a = sign(
+        &sa,
+        sums_a.clone(),
+        &pub_text,
+        "GAIA_TEST_FLEET_SIGNING_KEY",
+        &Ctx::new(),
+    )
+    .expect("sign sha256sums store a");
+    let sig_sums_b = sign(
+        &sb,
+        sums_b,
+        &pub_text,
+        "GAIA_TEST_FLEET_SIGNING_KEY",
+        &Ctx::new(),
+    )
+    .expect("sign sha256sums store b");
+    assert_eq!(
+        sig_sums_a.object, sig_sums_b.object,
+        "SHA256SUMS signature must be byte-identical across fresh stores"
+    );
+
+    let sig_text =
+        std::fs::read_to_string(sig_sums_a.object.path_in(&store_a).expect("sig in store"))
+            .expect("read sig");
+    assert!(
+        sig_text.contains("trusted comment: checksums sha256:"),
+        "{sig_text}"
+    );
+
+    // gaia.verify succeeds with the trusted key, fails with an untrusted key, and fails on 1-byte tamper.
+    let verified_sums = verify(
+        &sa,
+        sums_a.clone(),
+        sig_sums_a.clone(),
+        vec![other_pub.clone(), pub_text.clone()],
+        &Ctx::new(),
+    )
+    .expect("verify SHA256SUMS with trusted key");
+    assert_eq!(verified_sums.object, sums_a.object);
+
+    assert!(
+        verify(
+            &sa,
+            sums_a.clone(),
+            sig_sums_a.clone(),
+            vec![other_pub],
+            &Ctx::new(),
+        )
+        .is_err(),
+        "untrusted key must fail gaia.verify"
+    );
+
+    let mut tampered =
+        std::fs::read(sums_a.object.path_in(&store_a).expect("sums in store")).expect("read");
+    tampered[0] ^= 1;
+    let tampered_path = root.join("tampered.sums");
+    std::fs::write(&tampered_path, &tampered).expect("write tampered");
+    let tampered_art = artifact_from_store_file(&store_a, "checksums", &tampered_path);
+    assert!(
+        verify(
+            &sa,
+            tampered_art,
+            sig_sums_a,
+            vec![pub_text.clone()],
+            &Ctx::new(),
+        )
+        .is_err(),
+        "1-byte tampered SHA256SUMS must fail gaia.verify"
+    );
+
+    // fleet-manifest.json also signs & verifies cleanly with gaia.sign / gaia.verify.
+    let sig_manifest = sign(
+        &sa,
+        bun_v1_a.clone(),
+        &pub_text,
+        "GAIA_TEST_FLEET_SIGNING_KEY",
+        &Ctx::new(),
+    )
+    .expect("sign fleet-manifest.json");
+    verify(
+        &sa,
+        bun_v1_a.clone(),
+        sig_manifest,
+        vec![pub_text],
+        &Ctx::new(),
+    )
+    .expect("verify fleet-manifest.json");
+
+    // Now build v2: cortex_node grows (+256 B text => +256 B flash, +128 B bss => +128 B RAM),
+    // riscv_node is removed (-208 B flash, -144 B RAM),
+    // extra_node is added (+576 B flash, +576 B RAM).
+    // Net totals: flash 368 -> 416 + 576 = 992 (+624 B), ram 432 -> 416 + 576 = 992 (+560 B).
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 384, 32, 384),
+    )
+    .expect("arm v2");
+    let v2_a = build_product("product-v2.toml", &store_a_path);
+    let v2_b = build_product("product-v2.toml", &store_b_path);
+
+    let bundle_v2 = |store: &Store, sp: &str, out: &BTreeMap<String, PathBuf>| {
+        let m_arm = artifact_from_store_file(store, "manifest", &out["cortex_node.manifest"]);
+        let m_extra = artifact_from_store_file(store, "manifest", &out["extra_node.manifest"]);
+        bundle_manifests(
+            sp,
+            "signed-fleet",
+            "cortex_node,extra_node",
+            &[m_arm, m_extra],
+            &Ctx::new(),
+        )
+        .expect("bundle v2")
+        .0
+    };
+    let bun_v2_a = bundle_v2(&store_a, &sa, &v2_a);
+    let bun_v2_b = bundle_v2(&store_b, &sb, &v2_b);
+
+    // Pass path: exact inclusive caps (+624 total flash, +560 total RAM, +256 per-image flash)
+    // and cross-store reproducibility.
+    let (diff_a, md_a) = size_fleet_diff(
+        &sa,
+        bun_v1_a.clone(),
+        bun_v2_a.clone(),
+        624,
+        560,
+        256,
+        &Ctx::new(),
+    )
+    .expect("exact inclusive fleet-diff caps must pass");
+    let (diff_b, md_b) = size_fleet_diff(&sb, bun_v1_b, bun_v2_b, 624, 560, 256, &Ctx::new())
+        .expect("store b fleet-diff");
+    assert_eq!(diff_a.object, diff_b.object);
+    assert_eq!(md_a.object, md_b.object);
+
+    let diff: FleetSizeDiff = serde_json::from_slice(
+        &std::fs::read(diff_a.object.path_in(&store_a).expect("diff in store")).expect("read"),
+    )
+    .expect("fleet diff json");
+    assert_eq!(diff.format, FLEET_DIFF_FORMAT);
+    assert_eq!(diff.version, FLEET_DIFF_VERSION);
+    assert_eq!(diff.added, vec!["extra_node"]);
+    assert_eq!(diff.removed, vec!["riscv_node"]);
+    assert_eq!(diff.changed, vec!["cortex_node"]);
+    assert!(diff.unchanged.is_empty());
+    assert_eq!(diff.total_flash.baseline, 368);
+    assert_eq!(diff.total_flash.current, 992);
+    assert_eq!(diff.total_flash.delta, 624);
+    assert_eq!(diff.total_ram.baseline, 432);
+    assert_eq!(diff.total_ram.current, 992);
+    assert_eq!(diff.total_ram.delta, 560);
+    assert_eq!(diff.images[0].name, "cortex_node");
+    assert_eq!(diff.images[0].status, BoardChangeKind::Changed);
+    assert_eq!(diff.images[0].flash.delta, 256);
+    assert_eq!(diff.images[0].ram.delta, 128);
+
+    let md = std::fs::read_to_string(md_a.object.path_in(&store_a).expect("md in store"))
+        .expect("read md");
+    assert!(
+        md.contains("# Firmware Fleet Size Diff: signed-fleet"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| cortex_node | changed | 416 | +256 | 416 | +128 |"),
+        "{md}"
+    );
+    assert!(md.contains("| extra_node | added | 576 | +576 |"), "{md}");
+    assert!(md.contains("| riscv_node | removed | 0 | -208 |"), "{md}");
+    assert!(
+        md.contains("| **Total** | - | **992** | **+624** | **992** | **+560** |"),
+        "{md}"
+    );
+    assert!(
+        !md.contains(&root.display().to_string()),
+        "fleet diff markdown must not leak host paths"
+    );
+
+    // Over-budget fail paths: total flash, total RAM, and per-image flash caps all fire cleanly.
+    let err = size_fleet_diff(
+        &sa,
+        bun_v1_a.clone(),
+        bun_v2_a.clone(),
+        512,
+        500,
+        128,
+        &Ctx::new(),
+    )
+    .expect_err("over all fleet-diff caps must fail");
+    let msg = err.to_string();
+    assert!(msg.contains("fleet total flash grew by +624 B"), "{msg}");
+    assert!(msg.contains("fleet total ram grew by +560 B"), "{msg}");
+    assert!(
+        msg.contains("image `cortex_node` flash grew by +256 B"),
+        "{msg}"
+    );
+
+    // Strict zero-growth on per-image flash catches cortex_node even with fleet total caps disabled.
+    let zero_err = size_fleet_diff(&sa, bun_v1_a, bun_v2_a, -1, -1, 0, &Ctx::new())
+        .expect_err("strict zero per-image flash growth must fail");
+    assert!(
+        zero_err
+            .to_string()
+            .contains("image `cortex_node` flash grew by +256 B"),
+        "{zero_err}"
     );
 }

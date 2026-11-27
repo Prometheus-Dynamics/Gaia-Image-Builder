@@ -1,5 +1,7 @@
 //! `gaia.report.firmware-release`: assembles a deterministic, content-addressed
-//! firmware release `Tree` ready for OTA servers or release tarballs.
+//! firmware release `Tree` ready for OTA servers or release tarballs, plus its
+//! standalone `SHA256SUMS` `Artifact` (`checksums`) ready to wire directly into
+//! `gaia.sign` and `gaia.verify`.
 //!
 //! Layout of the emitted `Tree`:
 //! - `SHA256SUMS` (canonical sorted `<sha256>  <relpath>\n`, GNU `sha256sum -c` compatible)
@@ -18,15 +20,16 @@ use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_store::file_digest;
-use gaia_types::{Artifact, Tree};
+use gaia_types::{Artifact, ArtifactKind, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const RELEASE_DIR: &str = "release";
+const SUMS_FILE: &str = "SHA256SUMS";
 
 fn parse_names(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -66,11 +69,12 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
 
 /// Assembles `fleet-manifest.json`, `fleet-summary.md`, `bundle-verify.json`,
 /// verified packed `images/<name>.<kind>`, and a canonical sorted `SHA256SUMS`
-/// into one content-addressed release `Tree`.
+/// into one content-addressed release `Tree`, plus the standalone `sha256sums`
+/// `Artifact` for direct signing with `gaia.sign`.
 #[node(
     id = "gaia.report.firmware-release",
     inputs(store, bundle, summary, verify, names, images),
-    outputs(release)
+    outputs(release, sha256sums)
 )]
 pub fn report_firmware_release(
     store: &str,
@@ -80,7 +84,7 @@ pub fn report_firmware_release(
     names: &str,
     images: FanIn<'_, Artifact>,
     cx: &Ctx,
-) -> Result<Tree, StepError> {
+) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
     build_firmware_release(store, &bundle, &summary, &verify, names, &list, cx)
 }
@@ -94,7 +98,7 @@ pub fn build_firmware_release(
     names: &str,
     images: &[Artifact],
     cx: &Ctx,
-) -> Result<Tree, StepError> {
+) -> Result<(Tree, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
 
@@ -199,7 +203,10 @@ pub fn build_firmware_release(
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
-        &[("release", Path::new(RELEASE_DIR))],
+        &[
+            ("release", Path::new(RELEASE_DIR)),
+            ("sha256sums", Path::new(SUMS_FILE)),
+        ],
         |work| {
             let mut seen = BTreeSet::new();
             for entry in &parsed_bundle.images {
@@ -275,14 +282,21 @@ pub fn build_firmware_release(
             for (rel, sha) in &checksums {
                 let _ = writeln!(sums, "{sha}  {rel}");
             }
-            write_file_0644(&root.join("SHA256SUMS"), sums.as_bytes()).map_err(fail)
+            write_file_0644(&root.join(SUMS_FILE), sums.as_bytes()).map_err(fail)?;
+            write_file_0644(&work.dir().join(SUMS_FILE), sums.as_bytes()).map_err(fail)
         },
     )?;
 
-    Ok(Tree {
-        object: made.outputs["release"].into(),
-        entries: Vec::new(),
-    })
+    Ok((
+        Tree {
+            object: made.outputs["release"].into(),
+            entries: Vec::new(),
+        },
+        Artifact {
+            kind: ArtifactKind::parse("checksums"),
+            object: made.outputs["sha256sums"].into(),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -294,7 +308,6 @@ mod tests {
         ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, ImageManifestEntry,
     };
     use gaia_step::{logs_dir, step_records};
-    use gaia_types::ArtifactKind;
 
     fn make_image_and_manifest(
         store: &Store,
@@ -405,8 +418,8 @@ mod tests {
         )
         .expect("verify b");
 
-        // Order-independent release tree + store cache hit.
-        let rel_a1 = build_firmware_release(
+        // Order-independent release tree + standalone SHA256SUMS artifact + store cache hit.
+        let (rel_a1, sums_a1) = build_firmware_release(
             &sa,
             &bun_a,
             &sum_a,
@@ -416,7 +429,7 @@ mod tests {
             &Ctx::new(),
         )
         .expect("release a1");
-        let rel_a2 = build_firmware_release(
+        let (rel_a2, sums_a2) = build_firmware_release(
             &sa,
             &bun_a,
             &sum_a,
@@ -427,9 +440,10 @@ mod tests {
         )
         .expect("release a2 reversed");
         assert_eq!(rel_a1.object, rel_a2.object);
+        assert_eq!(sums_a1.object, sums_a2.object);
 
-        // Fresh store produces the exact same tree digest.
-        let rel_b = build_firmware_release(
+        // Fresh store produces the exact same tree and SHA256SUMS digests.
+        let (rel_b, sums_b) = build_firmware_release(
             &sb,
             &bun_b,
             &sum_b,
@@ -440,10 +454,15 @@ mod tests {
         )
         .expect("release b");
         assert_eq!(rel_a1.object, rel_b.object);
+        assert_eq!(sums_a1.object, sums_b.object);
 
-        // Verify tree files and every entry in SHA256SUMS.
+        // Verify tree files, standalone sha256sums artifact parity, and every entry in SHA256SUMS.
         let root = rel_a1.object.path_in(&store_a).expect("in store");
         let sums = std::fs::read_to_string(root.join("SHA256SUMS")).expect("read SHA256SUMS");
+        let standalone_sums =
+            std::fs::read_to_string(sums_a1.object.path_in(&store_a).expect("sums in store"))
+                .expect("read standalone sha256sums");
+        assert_eq!(sums, standalone_sums);
         assert!(
             !sums.contains(&work.path().display().to_string()),
             "no host path in SHA256SUMS"
