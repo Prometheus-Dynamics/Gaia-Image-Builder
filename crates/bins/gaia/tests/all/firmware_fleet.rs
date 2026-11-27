@@ -13,15 +13,18 @@ use gaia_firmware_elf::{
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
     BundleVerifyReport, CargoSbom, CargoSbomDiff, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
-    FirmwareBundle, FleetSizeDiff, PackageSourceKind, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION,
-    SBOM_FORMAT, SBOM_VERSION, build_firmware_release, bundle_manifests, report_cargo_sbom,
-    report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
+    FirmwareBundle, FleetSizeDiff, PackageSourceKind, RELEASE_VERIFY_FORMAT,
+    RELEASE_VERIFY_VERSION, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
+    SBOM_VERSION, build_firmware_release, bundle_manifests, check_release_verify,
+    report_cargo_sbom, report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
+    verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
 use gaia_size::{
-    DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BUDGET_FORMAT,
-    FLEET_BUDGET_VERSION, FleetBudgetCaps, FleetBudgetReport, evaluate_fleet_budget, size_diff,
+    DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT,
+    FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport,
+    FleetBudgetCaps, FleetBudgetReport, check_fleet_bench, evaluate_fleet_budget, size_diff,
 };
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -2751,6 +2754,92 @@ trusted = "{pub_line}"
     let pk = PublicKey::parse(&pub_line).expect("pk");
     minisign_verify(sums_a.as_bytes(), &sig_a, std::slice::from_ref(&pk))
         .expect("signed SHA256SUMS covering sbom.json must verify");
+
+    // 2b) Offline fail-closed gaia.check.release-verify directly on the produced release/ tree!
+    let offline = verify_release_dir(&out_a["fleet.release"], Some(&sig_a), Some(&pub_line))
+        .expect("offline release verification must pass");
+    assert_eq!(offline.format, RELEASE_VERIFY_FORMAT);
+    assert_eq!(offline.version, RELEASE_VERIFY_VERSION);
+    assert!(offline.verified);
+    assert!(offline.signature_verified);
+    assert!(offline.sbom_verified);
+    assert!(offline.sbom_package_count.unwrap_or(0) > 50);
+    assert_eq!(offline.file_count, 6);
+
+    let store_a_check = Store::open(&store_a_path).expect("store a check");
+    let rel_tree_art = Tree {
+        object: store_a_check
+            .put_tree(&out_a["fleet.release"])
+            .expect("put tree")
+            .into(),
+        entries: Vec::new(),
+    };
+    let sig_art_a = artifact_from_store_file(
+        &store_a_check,
+        "signature",
+        &out_a["fleet.sha256sums_signature"],
+    );
+    let rv_art = check_release_verify(
+        &store_a_path.display().to_string(),
+        rel_tree_art,
+        Some(&sig_art_a),
+        Some(&pub_line),
+        &Ctx::new(),
+    )
+    .expect("gaia.check.release-verify node must pass");
+    let rv_json: ReleaseVerifyReport = serde_json::from_slice(
+        &std::fs::read(rv_art.object.path_in(&store_a_check).expect("in store")).expect("read"),
+    )
+    .expect("release-verify json");
+    assert_eq!(rv_json, offline);
+
+    // 2c) End-to-end gaia.check.fleet-bench Stretch-Ladder gate (pass + fail).
+    let bench_json_path = root.join("stretch-ladder.json");
+    std::fs::write(
+        &bench_json_path,
+        r#"{"rows":[
+          {"device_id":"cortex_node","width":640,"height":480,"fourcc":"RAW8","samples":100,"fps_x10":605,"avg_us":16200,"p50_us":16000,"p90_us":16800,"p99_us":17400,"max_us":18200},
+          {"device_id":"riscv_node","width":1280,"height":720,"fourcc":"RAW8","samples":100,"fps_x10":310,"avg_us":31900,"p50_us":31600,"p90_us":32500,"p99_us":33200,"max_us":34100}
+        ]}"#,
+    )
+    .expect("write bench");
+    let bench_art = artifact_from_store_file(&store_a_check, "report", &bench_json_path);
+    let (bg_rep, bg_md) = check_fleet_bench(
+        &store_a_path.display().to_string(),
+        bench_art.clone(),
+        r#"{"default":{"min_fps":30.0,"max_p99_us":35000},"rules":[{"board":"cortex_node","width":640,"height":480,"min_fps":60.0,"max_p99_us":18000}]}"#,
+        &Ctx::new(),
+    )
+    .expect("fleet bench gate must pass");
+    let bg_parsed: FleetBenchGateReport = serde_json::from_slice(
+        &std::fs::read(bg_rep.object.path_in(&store_a_check).expect("in store")).expect("read"),
+    )
+    .expect("bench gate json");
+    assert_eq!(bg_parsed.format, FLEET_BENCH_FORMAT);
+    assert_eq!(bg_parsed.version, FLEET_BENCH_VERSION);
+    assert!(bg_parsed.passed);
+    assert_eq!(bg_parsed.row_count, 2);
+    let bg_md_text =
+        std::fs::read_to_string(bg_md.object.path_in(&store_a_check).expect("md in store"))
+            .expect("read md");
+    assert!(
+        bg_md_text.contains("| cortex_node | 640x480 |"),
+        "{bg_md_text}"
+    );
+    assert!(
+        bg_md_text.contains("| riscv_node | 1280x720 |"),
+        "{bg_md_text}"
+    );
+    assert!(
+        check_fleet_bench(
+            &store_a_path.display().to_string(),
+            bench_art,
+            r#"[{"board":"riscv_node","width":1280,"height":720,"min_fps":60.0}]"#,
+            &Ctx::new(),
+        )
+        .is_err(),
+        "over-tight min_fps threshold must fail gaia.check.fleet-bench"
+    );
 
     // 3) End-to-end gaia.check.fleet-budget baseline -> v2 growth gating over real built ELFs.
     let store_a = Store::open(&store_a_path).expect("store a");

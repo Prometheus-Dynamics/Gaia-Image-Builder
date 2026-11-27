@@ -25,6 +25,7 @@ mod budget;
 pub mod diff;
 pub mod elf;
 mod elf_node;
+pub mod fleet_bench;
 pub mod fleet_budget;
 
 pub use bloat::{C_ASM_CRATE, CrateSummary, aggregate_crates, extract_crate_name};
@@ -41,6 +42,11 @@ pub use elf::{
     section_matches_pattern, symbol_matches_pattern,
 };
 pub use elf_node::size_elf;
+pub use fleet_bench::{
+    BenchGateRow, BenchThresholdRule, BenchThresholds, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION,
+    FleetBenchGateReport, check_fleet_bench, evaluate_fleet_bench_json, parse_bench_thresholds,
+    render_fleet_bench_markdown,
+};
 pub use fleet_budget::{
     FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBudgetBoard, FleetBudgetCaps,
     FleetBudgetReport, FleetBudgetTotals, build_fleet_budget, check_budget_caps,
@@ -50,9 +56,10 @@ pub use fleet_budget::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 4] = [
+pub const NODES: [&NodeRecord; 5] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
     &fleet_budget::CHECK_FLEET_BUDGET_NODE,
+    &fleet_bench::CHECK_FLEET_BENCH_NODE,
 ];
