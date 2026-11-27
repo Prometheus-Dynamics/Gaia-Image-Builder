@@ -17,6 +17,10 @@
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
 use crate::bundle_check::{BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport};
+use crate::flash_manifest::{
+    FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashManifest,
+    verify_flash_manifest_in_tree,
+};
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -29,7 +33,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 3;
+const RECIPE_VERSION: u32 = 4;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 
@@ -76,7 +80,7 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
 /// `Artifact` for direct signing with `gaia.sign`.
 #[node(
     id = "gaia.report.firmware-release",
-    inputs(store, bundle, summary, verify, names, images, sbom),
+    inputs(store, bundle, summary, verify, names, images, sbom, flash_manifest),
     outputs(release, sha256sums)
 )]
 #[allow(clippy::too_many_arguments)]
@@ -88,10 +92,21 @@ pub fn report_firmware_release(
     names: &str,
     images: FanIn<'_, Artifact>,
     sbom: Option<&Artifact>,
+    flash_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
-    build_firmware_release(store, &bundle, &summary, &verify, names, &list, sbom, cx)
+    build_firmware_release_with_flash(
+        store,
+        &bundle,
+        &summary,
+        &verify,
+        names,
+        &list,
+        sbom,
+        flash_manifest,
+        cx,
+    )
 }
 
 /// [`report_firmware_release`] on a slice of packed image artifacts and an
@@ -105,6 +120,26 @@ pub fn build_firmware_release(
     names: &str,
     images: &[Artifact],
     sbom: Option<&Artifact>,
+    cx: &Ctx,
+) -> Result<(Tree, Artifact), StepError> {
+    build_firmware_release_with_flash(
+        store, bundle, summary, verify, names, images, sbom, None, cx,
+    )
+}
+
+/// [`report_firmware_release`] on a slice of packed image artifacts, an
+/// optional Cargo SBOM artifact, and an optional `gaia.flash-manifest` v1
+/// artifact (`flash-manifest.json`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_firmware_release_with_flash(
+    store: &str,
+    bundle: &Artifact,
+    summary: &Artifact,
+    verify: &Artifact,
+    names: &str,
+    images: &[Artifact],
+    sbom: Option<&Artifact>,
+    flash_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -220,12 +255,43 @@ pub fn build_firmware_release(
         None
     };
 
+    let flash_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(fm_art) =
+        flash_manifest
+    {
+        let obj = fm_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`flash_manifest` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading flash_manifest: {e}")))?;
+        let parsed: FlashManifest = serde_json::from_slice(&raw)
+            .map_err(|e| fail(format!("parsing flash_manifest: {e}")))?;
+        if parsed.format != FLASH_MANIFEST_FORMAT || parsed.version != FLASH_MANIFEST_VERSION {
+            return Err(fail(format!(
+                "flash_manifest has format `{}` version {}, expected `{FLASH_MANIFEST_FORMAT}` version {FLASH_MANIFEST_VERSION}",
+                parsed.format, parsed.version
+            )));
+        }
+        if parsed.product != parsed_bundle.product {
+            return Err(fail(format!(
+                "flash_manifest product `{}` does not match bundle product `{}`",
+                parsed.product, parsed_bundle.product
+            )));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
         .input("verify", verify_obj.digest);
     if let Some((sbom_obj, _)) = &sbom_checked {
         key = key.input("sbom", sbom_obj.digest);
+    }
+    if let Some((fm_obj, _)) = &flash_checked {
+        key = key.input("flash_manifest", fm_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -312,6 +378,13 @@ pub fn build_firmware_release(
                 let rel = format!("images/{filename}");
                 write_file_0644(&images_dir.join(&filename), &img_bytes).map_err(fail)?;
                 checksums.insert(rel, actual_sha);
+            }
+
+            if let Some((fm_obj, fm_raw)) = &flash_checked {
+                let fm_sha = fm_obj.digest.hex();
+                verify_flash_manifest_in_tree(&root, fm_raw, &fm_sha).map_err(fail)?;
+                write_file_0644(&root.join(FLASH_MANIFEST_FILE), fm_raw).map_err(fail)?;
+                checksums.insert(FLASH_MANIFEST_FILE.into(), fm_sha);
             }
 
             let mut sums = String::new();

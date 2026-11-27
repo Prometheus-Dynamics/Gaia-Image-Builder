@@ -22,6 +22,7 @@ mod bundle_check;
 mod collect;
 mod delta;
 mod firmware;
+mod flash_manifest;
 mod fleet_diff;
 mod fleet_policy;
 mod masking;
@@ -45,6 +46,14 @@ pub use firmware::{
     ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
     ImageManifestEntry, report_firmware,
 };
+pub use flash_manifest::{
+    ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
+    FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FlashImageEntry, FlashImageHint, FlashManifest,
+    FlashManifestVerifyReport, UsbMatch, VerifiedFlashImage, build_flash_manifest_artifact,
+    check_flash_manifest, crc32c as flash_crc32c, detect_flash_image_format,
+    firmware_flash_manifest, normalize_hex_offset, normalize_image_format,
+    verify_flash_manifest_in_tree,
+};
 pub use fleet_diff::{
     BoardChangeKind, BoardSizeDelta, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FleetMetricDelta,
     FleetSizeDiff, check_fleet_regression, diff_bundles, render_fleet_diff_markdown,
@@ -60,7 +69,9 @@ pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
 };
-pub use release::{build_firmware_release, report_firmware_release};
+pub use release::{
+    build_firmware_release, build_firmware_release_with_flash, report_firmware_release,
+};
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,
     SbomPresenceChange, diff_release_dirs, render_release_diff_markdown, report_release_diff,
@@ -111,9 +122,11 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 11] = [
+pub const NODES: [&NodeRecord; 13] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
+    &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
+    &flash_manifest::CHECK_FLASH_MANIFEST_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
