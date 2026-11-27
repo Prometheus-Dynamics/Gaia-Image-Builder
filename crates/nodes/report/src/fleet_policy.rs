@@ -48,6 +48,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.fleet-bench-gate",
     "gaia.fleet-budget",
     "gaia.fleet-size-diff",
+    "gaia.hardware-proof",
     "gaia.ota-bundle-verify",
     "gaia.ota-manifest-verify",
     "gaia.release-verify",
@@ -471,6 +472,43 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.hardware-proof" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let imgs = val
+                    .get("flashed_images")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let rows = val
+                    .get("bench_rows")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let sha = val
+                    .get("dossier_sha256")
+                    .and_then(Value::as_str)
+                    .map(|s| s.get(..12).unwrap_or(s))
+                    .unwrap_or("-");
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{imgs} flashed image(s), {rows} bench row(s), zero anomalies, dossier={sha}"
+                    ),
+                )
+            }
+            Some(false) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false ({viols} violation(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
             ),
         },
         "gaia.esp-merged-verify" => match val.get("verified").and_then(Value::as_bool) {
