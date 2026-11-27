@@ -7,8 +7,8 @@
 //! `elf-size.txt` (`summary`).
 
 use crate::elf::{
-    analyze, check_budget, check_forbidden_symbols, check_target, parse_forbid_patterns,
-    render_text,
+    analyze, check_budget, check_forbidden_symbols, check_section_caps, check_target,
+    parse_forbid_patterns, parse_section_caps, render_text,
 };
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -82,7 +82,8 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
 }
 
 /// Checks an ELF file's target architecture (when `target_triple` is
-/// non-empty), forbidden symbols (when `forbid_symbols` is non-empty), and
+/// non-empty), forbidden symbols (when `forbid_symbols` is non-empty),
+/// per-section memory-bank caps (when `section_caps` is non-empty), and
 /// flash/static-RAM budgets, and emits JSON + text size reports.
 #[node(
     id = "gaia.size.elf",
@@ -92,6 +93,7 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
         elf,
         target_triple,
         forbid_symbols,
+        section_caps,
         max_flash_bytes,
         max_ram_bytes,
         top_symbols
@@ -105,6 +107,7 @@ pub fn size_elf(
     elf: &str,
     target_triple: &str,
     forbid_symbols: &str,
+    section_caps: &str,
     max_flash_bytes: u64,
     max_ram_bytes: u64,
     top_symbols: u64,
@@ -121,6 +124,7 @@ pub fn size_elf(
     let top_n = usize::try_from(top_symbols).unwrap_or(usize::MAX);
     let triple = target_triple.trim();
     let forbidden = parse_forbid_patterns(forbid_symbols);
+    let caps = parse_section_caps(section_caps).map_err(fail)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .config("elf", &elf_rel)
@@ -134,6 +138,13 @@ pub fn size_elf(
     if !forbidden.is_empty() {
         key = key.config("forbid_symbols", forbidden.join(","));
     }
+    if !caps.is_empty() {
+        let canonical: Vec<String> = caps
+            .iter()
+            .map(|c| format!("{}={}", c.pattern, c.max_bytes))
+            .collect();
+        key = key.config("section_caps", canonical.join(","));
+    }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
         &[
@@ -146,6 +157,7 @@ pub fn size_elf(
             let report = analyze(&elf_rel, &digest.hex(), &bytes, top_n).map_err(fail)?;
             check_target(&report, triple).map_err(fail)?;
             check_forbidden_symbols(&elf_rel, &bytes, &forbidden).map_err(fail)?;
+            check_section_caps(&elf_rel, &report, &bytes, &caps).map_err(fail)?;
             check_budget(&report, max_flash_bytes, max_ram_bytes).map_err(fail)?;
             let json = serde_json::to_vec_pretty(&report)
                 .map_err(|e| fail(format!("serializing report: {e}")))?;

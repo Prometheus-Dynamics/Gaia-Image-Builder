@@ -134,3 +134,9 @@ type = "string"
 default = ""
 description = "Optional comma/space-separated exact or prefix (* / ::) symbol patterns forbidden in the ELF SHT_SYMTAB (for example, __adddf3,__muldf3,core::fmt::*)."
 sets = ["size.forbid_symbols"]
+
+[parameters.section_caps]
+type = "string"
+default = ""
+description = "Optional comma/space-separated per-section memory-bank caps as section=max_bytes (exact or trailing * prefix wildcard, optional K/M/G suffix; for example, .iram0.text=65536,.dram*=131072)."
+sets = ["size.section_caps"]

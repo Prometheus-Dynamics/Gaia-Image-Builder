@@ -5,9 +5,10 @@
 
 use gaia_size::{
     C_ASM_CRATE, CrateSummary, EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA,
-    ElfReport, ExpectedElfTarget, SectionCategory, SymbolSummary, aggregate_crates,
-    check_forbidden_symbols, check_target, expected_elf_target, extract_crate_name,
-    parse_forbid_patterns, size_elf, symbol_matches_pattern,
+    ElfReport, ExpectedElfTarget, SectionCap, SectionCategory, SymbolSummary, aggregate_crates,
+    check_forbidden_symbols, check_section_caps, check_target, expected_elf_target,
+    extract_crate_name, parse_forbid_patterns, parse_section_caps, size_elf,
+    symbol_matches_pattern,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
@@ -400,32 +401,38 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     let tree_a = put_tree(&store_a, &[("bin/app", &bytes)]);
     let tree_b = put_tree(&store_b, &[("bin/app", &bytes)]);
 
-    let run =
-        |store_dir: &Path, tree: Tree, triple: &str, forbid: &str, max_flash: u64, max_ram: u64| {
-            size_elf(
-                &store_dir.display().to_string(),
-                tree,
-                "",
-                triple,
-                forbid,
-                max_flash,
-                max_ram,
-                10,
-                &Ctx::new(),
-            )
-        };
+    let run = |store_dir: &Path,
+               tree: Tree,
+               triple: &str,
+               forbid: &str,
+               sec_caps: &str,
+               max_flash: u64,
+               max_ram: u64| {
+        size_elf(
+            &store_dir.display().to_string(),
+            tree,
+            "",
+            triple,
+            forbid,
+            sec_caps,
+            max_flash,
+            max_ram,
+            10,
+            &Ctx::new(),
+        )
+    };
 
     let (rep_a1, sum_a1) =
-        run(&store_a_path, tree_a.clone(), "", "", 8192, 16384).expect("within budget");
+        run(&store_a_path, tree_a.clone(), "", "", "", 8192, 16384).expect("within budget");
     assert_eq!(rep_a1.kind, ArtifactKind::Other("report".into()));
     assert_eq!(sum_a1.kind, ArtifactKind::Other("text".into()));
 
     let (rep_a2, sum_a2) =
-        run(&store_a_path, tree_a.clone(), "", "", 8192, 16384).expect("cache hit");
+        run(&store_a_path, tree_a.clone(), "", "", "", 8192, 16384).expect("cache hit");
     assert_eq!(rep_a1.object, rep_a2.object);
     assert_eq!(sum_a1.object, sum_a2.object);
 
-    let (rep_b, sum_b) = run(&store_b_path, tree_b, "", "", 8192, 16384).expect("fresh store");
+    let (rep_b, sum_b) = run(&store_b_path, tree_b, "", "", "", 8192, 16384).expect("fresh store");
     assert_eq!(rep_a1.object, rep_b.object);
     assert_eq!(sum_a1.object, sum_b.object);
 
@@ -440,16 +447,38 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     let made: Vec<bool> = records.iter().map(|r| r.made).collect();
     assert_eq!(made, [true, false]);
 
-    // Matching target_triple passes.
+    // Matching target_triple, clean forbid_symbols, and within section_caps pass.
     run(
         &store_a_path,
         tree_a.clone(),
         "riscv32imac-unknown-none-elf",
         "__adddf3,__muldf3,core::fmt::*",
+        ".text=4400,.bss=8K",
         8192,
         16384,
     )
-    .expect("matching riscv32 target and clean symbols");
+    .expect("matching riscv32 target, clean symbols, and within section_caps");
+
+    // Exceeding section_caps fails naming each bank, overage, and top symbols in that bank.
+    let sec_err = run(
+        &store_a_path,
+        tree_a.clone(),
+        "",
+        "",
+        ".text=4000,.bss=4096",
+        0,
+        0,
+    )
+    .expect_err("over section_caps must fail");
+    let sec_msg = sec_err.to_string();
+    assert!(
+        sec_msg.contains("2 section_caps over budget")
+            && sec_msg.contains("section `.text` is 4400 bytes, over cap 4000 bytes by 400 bytes")
+            && sec_msg.contains("render_frame (3200 B in .text)")
+            && sec_msg.contains("section `.bss` is 8192 bytes, over cap 4096 bytes by 4096 bytes")
+            && sec_msg.contains("FRAMEBUFFER (8192 B in .bss)"),
+        "{sec_msg}"
+    );
 
     // Forbidden symbol exact and prefix patterns fail deterministically.
     let forbid_err = run(
@@ -457,6 +486,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
         tree_a.clone(),
         "riscv32imac-unknown-none-elf",
         "render_*,COLOR_LUT",
+        "",
         8192,
         16384,
     )
@@ -475,6 +505,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
         tree_a.clone(),
         "xtensa-unknown-none-elf",
         "",
+        "",
         8192,
         16384,
     )
@@ -488,7 +519,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     );
 
     // Over flash budget fails naming the budget and top symbols.
-    let err = run(&store_a_path, tree_a.clone(), "", "", 4096, 0).expect_err("over flash");
+    let err = run(&store_a_path, tree_a.clone(), "", "", "", 4096, 0).expect_err("over flash");
     let msg = err.to_string();
     assert!(
         msg.contains("max_flash_bytes") && msg.contains("FRAMEBUFFER"),
@@ -496,7 +527,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     );
 
     // Over RAM budget fails naming the budget.
-    let err = run(&store_a_path, tree_a, "", "", 0, 4096).expect_err("over ram");
+    let err = run(&store_a_path, tree_a, "", "", "", 0, 4096).expect_err("over ram");
     let msg = err.to_string();
     assert!(msg.contains("max_ram_bytes"), "{msg}");
 }
@@ -538,6 +569,7 @@ fn forbid_symbols_checks_exact_prefix_and_stripped_elfs() {
         "",
         "",
         "FRAMEBUFFER",
+        "",
         0,
         0,
         0,
@@ -734,5 +766,45 @@ fn crate_attribution_handles_rust_legacy_v0_demangled_and_c_asm() {
     assert!(
         txt.contains("top crates:") && txt.contains("[c/asm]"),
         "{txt}"
+    );
+}
+
+#[test]
+fn section_caps_supports_wildcards_suffixes_and_refuses_bad_specs() {
+    assert_eq!(
+        parse_section_caps(".dram*=128K, .iram0.text=65536 .dtcm=0").expect("parse"),
+        vec![
+            SectionCap {
+                pattern: ".dram*".into(),
+                max_bytes: 131_072,
+            },
+            SectionCap {
+                pattern: ".dtcm".into(),
+                max_bytes: 0,
+            },
+            SectionCap {
+                pattern: ".iram0.text".into(),
+                max_bytes: 65_536,
+            },
+        ]
+    );
+    assert!(parse_section_caps(".text").is_err());
+    assert!(parse_section_caps("=1024").is_err());
+    assert!(parse_section_caps(".text=abc").is_err());
+    assert!(parse_section_caps(".text=1024,.text=2048").is_err());
+
+    // Wildcard prefix sums multiple matching sections (`.text` 4400 + `.rodata` 2048 + `.data` 512 + `.bss` 8192 + `.stack` 16384 = 31536).
+    let elf = build_synthetic_elf(false, false);
+    let rep = gaia_size::elf::analyze("bin/app", "a", &elf, 5).expect("analyze");
+    let wildcard_ok = parse_section_caps(".*=31536").expect("parse");
+    assert!(check_section_caps("bin/app", &rep, &elf, &wildcard_ok).is_ok());
+
+    let wildcard_over = parse_section_caps(".*=10000").expect("parse");
+    let err = check_section_caps("bin/app", &rep, &elf, &wildcard_over).expect_err("over");
+    assert!(
+        err.contains("section `.*` is 31536 bytes, over cap 10000 bytes by 21536 bytes")
+            && err.contains(".text (4400 B)")
+            && err.contains("FRAMEBUFFER (8192 B in .bss)"),
+        "{err}"
     );
 }

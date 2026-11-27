@@ -248,6 +248,183 @@ pub fn check_forbidden_symbols(
     ))
 }
 
+/// One per-section (or prefix wildcard `*`) hardware memory-bank size cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionCap {
+    pub pattern: String,
+    pub max_bytes: u64,
+}
+
+fn parse_byte_limit(raw: &str) -> Result<u64, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("empty byte limit".into());
+    }
+    let split = s
+        .find(|c: char| !c.is_ascii_digit() && c != '_')
+        .unwrap_or(s.len());
+    let num_str: String = s[..split].chars().filter(|&c| c != '_').collect();
+    if num_str.is_empty() {
+        return Err(format!("invalid byte limit `{raw}`"));
+    }
+    let base: u64 = num_str
+        .parse()
+        .map_err(|_| format!("invalid byte limit `{raw}`"))?;
+    let unit = s[split..].trim().to_ascii_lowercase();
+    let mult: u64 = match unit.as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024 * 1024,
+        "g" | "gb" | "gib" => 1024 * 1024 * 1024,
+        _ => return Err(format!("unknown size unit `{unit}` in `{raw}`")),
+    };
+    base.checked_mul(mult)
+        .ok_or_else(|| format!("byte limit `{raw}` overflows u64"))
+}
+
+/// Parses comma- or whitespace-separated `section=max_bytes` specs (exact name
+/// or trailing `*` prefix wildcard, optional `K`/`M`/`G` binary suffixes) into
+/// a deterministically sorted list. Refuses malformed or duplicate patterns.
+pub fn parse_section_caps(spec: &str) -> Result<Vec<SectionCap>, String> {
+    let mut seen = BTreeSet::new();
+    let mut caps = Vec::new();
+    for token in spec
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+    {
+        let Some((pat, val)) = token.split_once('=') else {
+            return Err(format!(
+                "invalid section_caps entry `{token}`: expected `section=max_bytes`"
+            ));
+        };
+        let pattern = pat.trim();
+        if pattern.is_empty() {
+            return Err(format!(
+                "invalid section_caps entry `{token}`: empty section pattern"
+            ));
+        }
+        if !seen.insert(pattern.to_string()) {
+            return Err(format!(
+                "duplicate section pattern `{pattern}` in `section_caps`"
+            ));
+        }
+        let max_bytes =
+            parse_byte_limit(val).map_err(|e| format!("section_caps `{token}`: {e}"))?;
+        caps.push(SectionCap {
+            pattern: pattern.to_string(),
+            max_bytes,
+        });
+    }
+    caps.sort_by(|a, b| a.pattern.cmp(&b.pattern));
+    Ok(caps)
+}
+
+/// Returns `true` when `section_name` matches a section cap pattern (exact or
+/// trailing `*` prefix wildcard).
+pub fn section_matches_pattern(section_name: &str, pattern: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        section_name.starts_with(prefix)
+    } else {
+        section_name == pattern
+    }
+}
+
+/// Checks per-section (or prefix wildcard) hardware memory-bank size caps on
+/// `report`, naming every overflowing bank, its matched sections, and the top
+/// symbols inside that bank when `SHT_SYMTAB` is present in `bytes`.
+pub fn check_section_caps(
+    elf_rel: &str,
+    report: &ElfReport,
+    bytes: &[u8],
+    caps: &[SectionCap],
+) -> Result<(), String> {
+    if caps.is_empty() {
+        return Ok(());
+    }
+    let mut overflows: Vec<(&SectionCap, u64, Vec<&SectionSummary>)> = Vec::new();
+    for cap in caps {
+        let matched: Vec<&SectionSummary> = report
+            .sections
+            .iter()
+            .filter(|s| section_matches_pattern(&s.name, &cap.pattern))
+            .collect();
+        let total: u64 = matched
+            .iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.size));
+        if total > cap.max_bytes {
+            overflows.push((cap, total, matched));
+        }
+    }
+    if overflows.is_empty() {
+        return Ok(());
+    }
+
+    // Load full SHT_SYMTAB (best-effort) so each overflowing bank names its top symbols.
+    let all_syms: Vec<SymbolSummary> = parse_header(elf_rel, bytes)
+        .ok()
+        .and_then(|hdr| {
+            if hdr.shnum == 0 {
+                return None;
+            }
+            let r = Reader {
+                bytes,
+                big: hdr.big,
+            };
+            let (raw, names, categories, _) = parse_section_table(
+                &r,
+                hdr.is64,
+                hdr.shoff,
+                hdr.shentsize,
+                hdr.shnum,
+                hdr.shstrndx,
+            )
+            .ok()?;
+            parse_symtab(&r, hdr.is64, &raw, &names, &categories, false)
+                .ok()
+                .flatten()
+        })
+        .unwrap_or_default();
+
+    let mut msg = format!(
+        "{} section_caps over budget for `{elf_rel}`:",
+        overflows.len()
+    );
+    for (cap, total, matched) in overflows {
+        let over = total - cap.max_bytes;
+        let _ = write!(
+            msg,
+            "\n  - section `{}` is {} bytes, over cap {} bytes by {} bytes",
+            cap.pattern, total, cap.max_bytes, over
+        );
+        if matched.len() > 1 {
+            let parts: Vec<String> = matched
+                .iter()
+                .map(|s| format!("{} ({} B)", s.name, s.size))
+                .collect();
+            let _ = write!(msg, " [{}]", parts.join(", "));
+        }
+        let mut sec_syms: Vec<&SymbolSummary> = all_syms
+            .iter()
+            .filter(|sym| section_matches_pattern(&sym.section, &cap.pattern))
+            .collect();
+        sec_syms.sort_by(|a, b| {
+            b.size
+                .cmp(&a.size)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.section.cmp(&b.section))
+        });
+        if !sec_syms.is_empty() {
+            let top: Vec<String> = sec_syms
+                .into_iter()
+                .take(5)
+                .map(|s| format!("{} ({} B in {})", s.name, s.size, s.section))
+                .collect();
+            let _ = write!(msg, "; top symbols: {}", top.join(", "));
+        }
+    }
+    Err(msg)
+}
+
 const SHT_SYMTAB: u32 = 2;
 const SHT_NOBITS: u32 = 8;
 const PT_LOAD: u32 = 1;
