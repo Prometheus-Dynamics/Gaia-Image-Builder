@@ -3,7 +3,10 @@
 //! gap padding, Intel HEX I32HEX checksum/bank/64KiB-boundary round-trip,
 //! overlap & budget refusals, store caching, and cross-store reproducibility.
 
-use gaia_firmware_elf::{firmware_elf_image, parse_load_segments, to_flat_bin, to_intel_hex};
+use gaia_firmware_elf::{
+    UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END, UF2_MAGIC_START0, UF2_MAGIC_START1,
+    UF2_PAYLOAD_BYTES, firmware_elf_image, parse_load_segments, to_flat_bin, to_intel_hex, to_uf2,
+};
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
 use gaia_types::{ArtifactKind, Tree};
@@ -193,6 +196,59 @@ fn verify_and_decode_ihex(hex: &str) -> (BTreeMap<u32, u8>, Option<u32>) {
     (mem, start_addr)
 }
 
+/// Independent Microsoft UF2 verifier: checks 512-byte block alignment, start/end
+/// magics, flags, family ID, sequential `blockNo`/`numBlocks`, zero padding after
+/// `payloadSize`, and returns reconstructed `(address -> byte)` memory map.
+fn verify_and_decode_uf2(uf2: &[u8], expect_family_id: u32) -> (BTreeMap<u32, u8>, u32) {
+    assert!(!uf2.is_empty(), "uf2 must be non-empty");
+    assert_eq!(
+        uf2.len() % UF2_BLOCK_BYTES,
+        0,
+        "uf2 length must be a multiple of 512 bytes"
+    );
+    let total = (uf2.len() / UF2_BLOCK_BYTES) as u32;
+    let expect_flags = if expect_family_id != 0 {
+        UF2_FLAG_FAMILY_ID_PRESENT
+    } else {
+        0
+    };
+    let mut mem = BTreeMap::new();
+
+    for (idx, blk) in uf2.as_chunks::<UF2_BLOCK_BYTES>().0.iter().enumerate() {
+        let u32_at = |off: usize| -> u32 {
+            u32::from_le_bytes(blk[off..off + 4].try_into().expect("4 bytes"))
+        };
+        assert_eq!(u32_at(0), UF2_MAGIC_START0, "block {idx} magic0");
+        assert_eq!(u32_at(4), UF2_MAGIC_START1, "block {idx} magic1");
+        assert_eq!(u32_at(8), expect_flags, "block {idx} flags");
+        let target_addr = u32_at(12);
+        let payload_size = u32_at(16) as usize;
+        let block_no = u32_at(20);
+        let num_blocks = u32_at(24);
+        let family_id = u32_at(28);
+        assert_eq!(block_no, idx as u32, "block {idx} blockNo");
+        assert_eq!(num_blocks, total, "block {idx} numBlocks");
+        assert_eq!(family_id, expect_family_id, "block {idx} familyID");
+        assert!(
+            payload_size > 0 && payload_size <= UF2_PAYLOAD_BYTES,
+            "block {idx} payload_size {payload_size}"
+        );
+        assert!(
+            blk[32 + payload_size..508].iter().all(|&b| b == 0),
+            "block {idx} trailing payload bytes must be zero-padded"
+        );
+        assert_eq!(u32_at(508), UF2_MAGIC_END, "block {idx} magicEnd");
+        for (i, &b) in blk[32..32 + payload_size].iter().enumerate() {
+            let addr = target_addr + i as u32;
+            assert!(
+                mem.insert(addr, b).is_none(),
+                "duplicate uf2 addr {addr:#x}"
+            );
+        }
+    }
+    (mem, total)
+}
+
 fn put_tree(store: &Store, files: &[(&str, &[u8])]) -> Tree {
     let dir = tempfile::tempdir().expect("tempdir");
     for (rel, data) in files {
@@ -354,6 +410,58 @@ fn refuses_invalid_overlapping_over_budget_and_over_32bit_inputs() {
     let loaded64 = parse_load_segments("high64.elf", &high64).expect("parse64");
     let err_hex = to_intel_hex(&loaded64).expect_err("over 32-bit");
     assert!(err_hex.contains("32-bit Intel HEX"), "{err_hex}");
+    let err_uf2 = to_uf2(&loaded64, 0xE48B_FF56).expect_err("over 32-bit uf2");
+    assert!(err_uf2.contains("32-bit UF2"), "{err_uf2}");
+}
+
+#[test]
+fn uf2_chunks_256b_blocks_handles_family_id_and_round_trips() {
+    // 600-byte segment -> 3 blocks (256 + 256 + 88), plus a second 30-byte segment -> 1 block = 4 blocks total.
+    let seg1: Vec<u8> = (0..600).map(|i| (i % 251) as u8).collect();
+    let seg2: Vec<u8> = (0..30).map(|i| (0xA0u8).wrapping_add(i as u8)).collect();
+    let elf = build_elf_with_phdrs(
+        false,
+        false,
+        0x1000_0100,
+        &[
+            PhdrSpec {
+                p_type: 1,
+                paddr: 0x1000_0000,
+                vaddr: 0x1000_0000,
+                data: seg1.clone(),
+                memsz_extra: 0,
+                flags: 5,
+            },
+            PhdrSpec {
+                p_type: 1,
+                paddr: 0x1000_2000,
+                vaddr: 0x2000_0000,
+                data: seg2.clone(),
+                memsz_extra: 64,
+                flags: 6,
+            },
+        ],
+    );
+    let loaded = parse_load_segments("multi.elf", &elf).expect("parse");
+
+    // With family ID enabled (0xE48BFF56).
+    let uf2_fam = to_uf2(&loaded, 0xE48B_FF56).expect("uf2 with family");
+    let (mem_fam, blocks_fam) = verify_and_decode_uf2(&uf2_fam, 0xE48B_FF56);
+    assert_eq!(blocks_fam, 4);
+    assert_eq!(mem_fam.len(), seg1.len() + seg2.len());
+    for (i, &b) in seg1.iter().enumerate() {
+        assert_eq!(mem_fam[&(0x1000_0000 + i as u32)], b);
+    }
+    for (i, &b) in seg2.iter().enumerate() {
+        assert_eq!(mem_fam[&(0x1000_2000 + i as u32)], b);
+    }
+
+    // With family_id == 0 (flag cleared).
+    let uf2_nofam = to_uf2(&loaded, 0).expect("uf2 without family");
+    let (mem_nofam, blocks_nofam) = verify_and_decode_uf2(&uf2_nofam, 0);
+    assert_eq!(blocks_nofam, 4);
+    assert_eq!(mem_nofam, mem_fam);
+    assert_ne!(uf2_fam, uf2_nofam);
 }
 
 #[test]
@@ -393,20 +501,40 @@ fn node_caches_reproduces_across_stores_and_validates_pad_byte() {
     let sa = store_a_path.display().to_string();
     let sb = store_b_path.display().to_string();
 
-    let (bin_a1, hex_a1) =
-        firmware_elf_image(&sa, tree_a.clone(), "", 0xff, 1024, &Ctx::new()).expect("run 1");
+    let (bin_a1, hex_a1, uf2_a1) = firmware_elf_image(
+        &sa,
+        tree_a.clone(),
+        "",
+        0xff,
+        1024,
+        0x5775_5A57,
+        &Ctx::new(),
+    )
+    .expect("run 1");
     assert_eq!(bin_a1.kind, ArtifactKind::Other("bin".into()));
     assert_eq!(hex_a1.kind, ArtifactKind::Other("hex".into()));
+    assert_eq!(uf2_a1.kind, ArtifactKind::Other("uf2".into()));
 
-    let (bin_a2, hex_a2) =
-        firmware_elf_image(&sa, tree_a.clone(), "", 0xff, 1024, &Ctx::new()).expect("run 2");
+    let (bin_a2, hex_a2, uf2_a2) = firmware_elf_image(
+        &sa,
+        tree_a.clone(),
+        "",
+        0xff,
+        1024,
+        0x5775_5A57,
+        &Ctx::new(),
+    )
+    .expect("run 2");
     assert_eq!(bin_a1.object, bin_a2.object);
     assert_eq!(hex_a1.object, hex_a2.object);
+    assert_eq!(uf2_a1.object, uf2_a2.object);
 
-    let (bin_b, hex_b) =
-        firmware_elf_image(&sb, tree_b, "", 0xff, 1024, &Ctx::new()).expect("fresh store");
+    let (bin_b, hex_b, uf2_b) =
+        firmware_elf_image(&sb, tree_b, "", 0xff, 1024, 0x5775_5A57, &Ctx::new())
+            .expect("fresh store");
     assert_eq!(bin_a1.object, bin_b.object);
     assert_eq!(hex_a1.object, hex_b.object);
+    assert_eq!(uf2_a1.object, uf2_b.object);
 
     let bin_bytes =
         std::fs::read(bin_a1.object.path_in(&store_a).expect("in store")).expect("read bin");
@@ -425,10 +553,17 @@ fn node_caches_reproduces_across_stores_and_validates_pad_byte() {
         "no host path in hex"
     );
 
+    let uf2_bytes =
+        std::fs::read(uf2_a1.object.path_in(&store_a).expect("in store")).expect("read uf2");
+    let (uf2_mem, uf2_blocks) = verify_and_decode_uf2(&uf2_bytes, 0x5775_5A57);
+    assert_eq!(uf2_blocks, 2);
+    assert_eq!(uf2_mem, mem);
+
     let records = step_records(&logs_dir(&store_a));
     let made: Vec<bool> = records.iter().map(|r| r.made).collect();
     assert_eq!(made, [true, false]);
 
-    // Invalid pad_byte (> 255) refused.
-    assert!(firmware_elf_image(&sa, tree_a, "", 256, 0, &Ctx::new()).is_err());
+    // Invalid pad_byte (> 255) and out-of-range uf2_family_id (> u32::MAX) refused.
+    assert!(firmware_elf_image(&sa, tree_a.clone(), "", 256, 0, 0, &Ctx::new()).is_err());
+    assert!(firmware_elf_image(&sa, tree_a, "", 0xff, 0, 0x1_0000_0000, &Ctx::new()).is_err());
 }

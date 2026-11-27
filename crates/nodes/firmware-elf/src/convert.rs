@@ -16,6 +16,14 @@ const PT_LOAD: u32 = 1;
 const DEFAULT_MAX_FLAT_BIN_BYTES: u64 = 64 * 1024 * 1024;
 const IHEX_RECORD_BYTES: usize = 16;
 
+/// Standard Microsoft UF2 block constants.
+pub const UF2_BLOCK_BYTES: usize = 512;
+pub const UF2_PAYLOAD_BYTES: usize = 256;
+pub const UF2_MAGIC_START0: u32 = 0x0A32_4655;
+pub const UF2_MAGIC_START1: u32 = 0x9E5D_5157;
+pub const UF2_MAGIC_END: u32 = 0x0AB1_6F30;
+pub const UF2_FLAG_FAMILY_ID_PRESENT: u32 = 0x0000_2000;
+
 /// One loadable ELF `PT_LOAD` segment with non-empty file payload (`p_filesz > 0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadSegment {
@@ -309,5 +317,70 @@ pub fn to_intel_hex(image: &ElfLoadImage) -> Result<String, String> {
         push_ihex_record(&mut out, 0, 0x05, &entry32.to_be_bytes());
     }
     push_ihex_record(&mut out, 0, 0x01, &[]);
+    Ok(out)
+}
+
+/// Encodes `PT_LOAD` segments as deterministic Microsoft UF2 (512-byte blocks,
+/// 256 bytes of payload per block, zero-padded to 476 bytes).
+///
+/// When `family_id != 0`, sets `UF2_FLAG_FAMILY_ID_PRESENT` (`0x0000_2000`)
+/// and writes `family_id` into bytes `28..32` of every block. When
+/// `family_id == 0`, clears the flag and writes `0`.
+pub fn to_uf2(image: &ElfLoadImage, family_id: u32) -> Result<Vec<u8>, String> {
+    if image.segments.is_empty() {
+        return Err("no loadable segments".into());
+    }
+    let max_uf2_end = u64::from(u32::MAX) + 1;
+    let mut total_blocks: u64 = 0;
+    for seg in &image.segments {
+        let seg_end = seg
+            .paddr
+            .checked_add(seg.data.len() as u64)
+            .ok_or_else(|| "segment address overflow".to_string())?;
+        if seg_end > max_uf2_end {
+            return Err(format!(
+                "segment [{:#x}..{:#x}) exceeds 32-bit UF2 target address range",
+                seg.paddr, seg_end
+            ));
+        }
+        let blocks = (seg.data.len() as u64).div_ceil(UF2_PAYLOAD_BYTES as u64);
+        total_blocks = total_blocks
+            .checked_add(blocks)
+            .ok_or_else(|| "UF2 block count overflow".to_string())?;
+    }
+    let num_blocks =
+        u32::try_from(total_blocks).map_err(|_| "UF2 block count exceeds u32::MAX".to_string())?;
+    let total_bytes = (num_blocks as usize)
+        .checked_mul(UF2_BLOCK_BYTES)
+        .ok_or_else(|| "UF2 output size overflow".to_string())?;
+
+    let flags = if family_id != 0 {
+        UF2_FLAG_FAMILY_ID_PRESENT
+    } else {
+        0
+    };
+    let mut out = Vec::with_capacity(total_bytes);
+    let mut block_no: u32 = 0;
+
+    for seg in &image.segments {
+        let mut addr = seg.paddr as u32;
+        for chunk in seg.data.chunks(UF2_PAYLOAD_BYTES) {
+            let mut block = [0u8; UF2_BLOCK_BYTES];
+            block[0..4].copy_from_slice(&UF2_MAGIC_START0.to_le_bytes());
+            block[4..8].copy_from_slice(&UF2_MAGIC_START1.to_le_bytes());
+            block[8..12].copy_from_slice(&flags.to_le_bytes());
+            block[12..16].copy_from_slice(&addr.to_le_bytes());
+            block[16..20].copy_from_slice(&(chunk.len() as u32).to_le_bytes());
+            block[20..24].copy_from_slice(&block_no.to_le_bytes());
+            block[24..28].copy_from_slice(&num_blocks.to_le_bytes());
+            block[28..32].copy_from_slice(&family_id.to_le_bytes());
+            block[32..32 + chunk.len()].copy_from_slice(chunk);
+            block[508..512].copy_from_slice(&UF2_MAGIC_END.to_le_bytes());
+            out.extend_from_slice(&block);
+            addr = addr.wrapping_add(chunk.len() as u32);
+            block_no += 1;
+        }
+    }
+
     Ok(out)
 }

@@ -1,13 +1,17 @@
 //! `gaia.firmware.elf-image`: pure-Rust, zero-external-tool converter from any
-//! bare-metal ELF's `PT_LOAD` segments to a flat binary (`firmware.bin`) and
-//! Intel HEX (`firmware.hex`).
+//! bare-metal ELF's `PT_LOAD` segments to a flat binary (`firmware.bin`),
+//! Intel HEX (`firmware.hex`), and Microsoft UF2 (`firmware.uf2`).
 //!
 //! Works across bare-metal MCU architectures without requiring `objcopy` or
 //! vendor flashing tools.
 
 pub mod convert;
 
-pub use convert::{ElfLoadImage, LoadSegment, parse_load_segments, to_flat_bin, to_intel_hex};
+pub use convert::{
+    ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
+    UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
+    to_intel_hex, to_uf2,
+};
 
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -19,6 +23,7 @@ const NAME: &str = "gaia.firmware.elf-image";
 const RECIPE_VERSION: u32 = 1;
 const BIN_FILE: &str = "firmware.bin";
 const HEX_FILE: &str = "firmware.hex";
+const UF2_FILE: &str = "firmware.uf2";
 
 /// The nodes, for a registry.
 pub const NODES: [&NodeRecord; 1] = [&FIRMWARE_ELF_IMAGE_NODE];
@@ -84,15 +89,18 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
 }
 
 /// Converts a bare-metal ELF inside `tree` into a flat binary (`bin`,
-/// `firmware.bin`) and an Intel HEX file (`hex`, `firmware.hex`).
+/// `firmware.bin`), Intel HEX (`hex`, `firmware.hex`), and Microsoft UF2
+/// (`uf2`, `firmware.uf2`).
 ///
-/// `pad_byte` fills inter-segment gaps in the flat binary (`0..=255`, typically
-/// `255` / `0xff` for erased NOR flash). `max_bytes` caps the flat binary span
-/// when non-zero.
+/// - `pad_byte`: fills inter-segment gaps in the flat binary (`0..=255`,
+///   typically `255` / `0xff` for erased NOR flash).
+/// - `max_bytes`: caps the flat binary span when non-zero.
+/// - `uf2_family_id`: optional 32-bit UF2 family ID (`0` clears
+///   `FLAG_FAMILY_ID_PRESENT`; non-zero sets it).
 #[node(
     id = "gaia.firmware.elf-image",
-    inputs(store, tree, elf, pad_byte, max_bytes),
-    outputs(bin, hex)
+    inputs(store, tree, elf, pad_byte, max_bytes, uf2_family_id),
+    outputs(bin, hex, uf2)
 )]
 pub fn firmware_elf_image(
     store: &str,
@@ -100,12 +108,18 @@ pub fn firmware_elf_image(
     elf: &str,
     pad_byte: u64,
     max_bytes: u64,
+    uf2_family_id: u64,
     cx: &Ctx,
-) -> Result<(Artifact, Artifact), StepError> {
+) -> Result<(Artifact, Artifact, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
     let pad = u8::try_from(pad_byte)
         .map_err(|_| fail(format!("`pad_byte` must be in 0..=255, got {pad_byte}")))?;
+    let family_id = u32::try_from(uf2_family_id).map_err(|_| {
+        fail(format!(
+            "`uf2_family_id` must fit in u32 (0..=0xFFFFFFFF), got {uf2_family_id}"
+        ))
+    })?;
     let tree_dir = tree
         .object
         .path_in(&store)
@@ -117,21 +131,29 @@ pub fn firmware_elf_image(
         .config("elf", &elf_rel)
         .config("pad_byte", pad.to_string())
         .config("max_bytes", max_bytes.to_string())
+        .config("uf2_family_id", format!("{family_id:#010x}"))
         .input("elf", digest)
         .finish();
 
     let made = Step::new(&store, cx, NAME, key).look_up_or_make(
-        &[("bin", Path::new(BIN_FILE)), ("hex", Path::new(HEX_FILE))],
+        &[
+            ("bin", Path::new(BIN_FILE)),
+            ("hex", Path::new(HEX_FILE)),
+            ("uf2", Path::new(UF2_FILE)),
+        ],
         |work| {
             let bytes =
                 std::fs::read(&elf_path).map_err(|e| fail(format!("reading `{elf_rel}`: {e}")))?;
             let loaded = parse_load_segments(&elf_rel, &bytes).map_err(fail)?;
             let (_base, bin) = to_flat_bin(&loaded, pad, max_bytes).map_err(fail)?;
             let hex = to_intel_hex(&loaded).map_err(fail)?;
+            let uf2 = to_uf2(&loaded, family_id).map_err(fail)?;
             std::fs::write(work.dir().join(BIN_FILE), bin)
                 .map_err(|e| fail(format!("writing {BIN_FILE}: {e}")))?;
             std::fs::write(work.dir().join(HEX_FILE), hex)
-                .map_err(|e| fail(format!("writing {HEX_FILE}: {e}")))
+                .map_err(|e| fail(format!("writing {HEX_FILE}: {e}")))?;
+            std::fs::write(work.dir().join(UF2_FILE), uf2)
+                .map_err(|e| fail(format!("writing {UF2_FILE}: {e}")))
         },
     )?;
 
@@ -143,6 +165,10 @@ pub fn firmware_elf_image(
         Artifact {
             kind: ArtifactKind::parse("hex"),
             object: made.outputs["hex"].into(),
+        },
+        Artifact {
+            kind: ArtifactKind::parse("uf2"),
+            object: made.outputs["uf2"].into(),
         },
     ))
 }

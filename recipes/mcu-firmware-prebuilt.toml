@@ -26,6 +26,7 @@ source = ["size.tree", "pack.tree"]
 [outputs]
 image = "pack.bin"
 hex = "pack.hex"
+uf2 = "pack.uf2"
 size_report = "size.report"
 size_summary = "size.summary"
 manifest = "manifest.manifest"
@@ -59,6 +60,12 @@ type = "int"
 default = 0
 description = "Optional maximum flat .bin span in bytes; 0 enforces the default 64 MiB safety ceiling."
 sets = ["pack.max_bytes"]
+
+[parameters.uf2_family_id]
+type = "int"
+default = 0
+description = "Optional 32-bit Microsoft UF2 family ID (for example, 0xE48BFF56, 0x57755A57, 0xC47E5767); 0 disables the family ID flag."
+sets = ["pack.uf2_family_id"]
 
 [parameters.max_flash_bytes]
 type = "int"
