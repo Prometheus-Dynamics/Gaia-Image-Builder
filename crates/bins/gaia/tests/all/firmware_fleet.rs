@@ -15,14 +15,16 @@ use gaia_firmware_elf::{
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
-    BundleVerifyReport, CargoSbom, CargoSbomDiff, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
-    FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FleetPolicyReport, FleetSizeDiff,
-    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
-    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseVerifyReport,
-    SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION, SbomPresenceChange,
-    build_firmware_release, bundle_manifests, check_release_verify, evaluate_fleet_policy,
-    report_cargo_sbom, report_release_diff, report_sbom_diff, size_fleet_diff,
-    verify_firmware_bundle, verify_release_dir,
+    BundleVerifyReport, CargoSbom, CargoSbomDiff, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT,
+    FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT,
+    FLEET_DIFF_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest,
+    FlashManifestVerifyReport, FleetPolicyReport, FleetSizeDiff, PackageSourceKind,
+    PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT,
+    RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseVerifyReport, SBOM_DIFF_FORMAT,
+    SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION, SbomPresenceChange, UsbMatch,
+    build_firmware_release, bundle_manifests, check_flash_manifest, check_release_verify,
+    evaluate_fleet_policy, report_cargo_sbom, report_release_diff, report_sbom_diff,
+    size_fleet_diff, verify_firmware_bundle, verify_flash_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -4525,4 +4527,303 @@ trusted = "{pub_line}"
         "{pol_md_text}"
     );
     assert!(pol_md_text.contains("ofw1=rv-node@v311"), "{pol_md_text}");
+}
+
+#[test]
+fn flash_manifest_emits_in_signed_release_reproducibly_and_fails_closed_on_tamper() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[99; 32], [9, 7, 5, 3, 1, 8, 6, 4]);
+    let pub_line = secret.public().to_line();
+    let key_path = root.join("flash.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write key");
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 512, 64, 128),
+    )
+    .expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 640, 48, 128),
+    )
+    .expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+    let hints_json = r#"{"*":{"baud":921600},"cortex_node":{"flash_offset_hex":"0x08000000","usb_match":[{"vid":"0x0483","pid":"0x3748"}]},"riscv_node":{"flash_offset_hex":"0x10000","usb_match":[{"vid":"0x303a","pid":"0x1001"}]}}"#;
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "flash-ready-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+flash_size = "1mb"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-soc"
+target_triple = "riscv32imac-unknown-none-elf"
+flash_size = "16mb"
+flash_mode = "dio"
+flash_freq = "80mhz"
+
+[[images]]
+name = "fleet_ci"
+board = "boards/rv-mcu/board.toml"
+components = []
+recipe = "firmware-fleet-ci"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_FLASH_KEY"
+trusted = "{pub_line}"
+flash_hints = '{hints_json}'
+"#
+        ),
+    )
+    .expect("product");
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_FLASH_KEY", &key_path)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = run_build(&store_a_path);
+    let out_b = run_build(&store_b_path);
+
+    // Cross-store byte-reproducibility on flash-manifest.json, SHA256SUMS, signature, and release-verify.
+    for key in [
+        "fleet_ci.flash_manifest",
+        "fleet_ci.sha256sums",
+        "fleet_ci.sha256sums_signature",
+        "fleet_ci.release_verify",
+        "fleet_ci.policy_report",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "mismatch on {key}"
+        );
+    }
+
+    // Verify flash-manifest.json is inside release/ AND listed in canonical SHA256SUMS!
+    let rel_dir = &out_a["fleet_ci.release"];
+    let fm_in_rel = std::fs::read(rel_dir.join(FLASH_MANIFEST_FILE)).expect("read release fm");
+    assert_eq!(
+        fm_in_rel,
+        std::fs::read(&out_a["fleet_ci.flash_manifest"]).expect("read standalone fm")
+    );
+    let sums_text = std::fs::read_to_string(rel_dir.join("SHA256SUMS")).expect("sums");
+    assert!(sums_text.contains("  flash-manifest.json\n"), "{sums_text}");
+
+    let fm: FlashManifest = serde_json::from_slice(&fm_in_rel).expect("fm json");
+    assert_eq!(fm.format, FLASH_MANIFEST_FORMAT);
+    assert_eq!(fm.version, FLASH_MANIFEST_VERSION);
+    assert_eq!(fm.product, "flash-ready-fleet");
+    assert_eq!(fm.image_count, 2);
+    assert_eq!(fm.images[0].name, "cortex_node");
+    assert_eq!(fm.images[0].chip.as_deref(), Some("cortex-m4"));
+    assert_eq!(fm.images[0].flash_offset_hex, "0x8000000");
+    assert_eq!(fm.images[0].baud, Some(921_600));
+    assert_eq!(
+        fm.images[0].usb_match,
+        vec![UsbMatch {
+            vid: "0x0483".into(),
+            pid: "0x3748".into()
+        }]
+    );
+    assert_eq!(fm.images[1].name, "riscv_node");
+    assert_eq!(fm.images[1].chip.as_deref(), Some("rv32-soc"));
+    assert_eq!(fm.images[1].flash_offset_hex, "0x10000");
+    assert_eq!(fm.images[1].flash_mode.as_deref(), Some("dio"));
+    assert_eq!(
+        fm.images[1].usb_match,
+        vec![UsbMatch {
+            vid: "0x303a".into(),
+            pid: "0x1001".into()
+        }]
+    );
+
+    // release-verify.json verified BOTH the minisign signature AND flash-manifest.json!
+    let rel_ver: ReleaseVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["fleet_ci.release_verify"]).expect("read rel_ver"),
+    )
+    .expect("rel_ver json");
+    assert!(rel_ver.verified);
+    assert!(rel_ver.signature_verified);
+    assert!(rel_ver.flash_manifest_verified);
+    assert_eq!(rel_ver.flash_manifest_image_count, Some(2));
+
+    let pol_md =
+        std::fs::read_to_string(&out_a["fleet_ci.policy_summary"]).expect("read policy md");
+    assert!(pol_md.contains("flash_manifest=yes"), "{pol_md}");
+
+    // Independent gaia.check.flash-manifest node verifies the release tree and feeds gaia.check.fleet-policy.
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let sa = store_a_path.display().to_string();
+    let rel_tree = Tree {
+        object: store_a.put_tree(rel_dir).expect("put rel tree").into(),
+        entries: Vec::new(),
+    };
+    let fm_ver_art =
+        check_flash_manifest(&sa, rel_tree, None, &Ctx::new()).expect("check_flash_manifest");
+    let fm_ver: FlashManifestVerifyReport = serde_json::from_slice(
+        &std::fs::read(fm_ver_art.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("fm_ver json");
+    assert_eq!(fm_ver.format, FLASH_VERIFY_FORMAT);
+    assert_eq!(fm_ver.version, FLASH_VERIFY_VERSION);
+    assert!(fm_ver.verified);
+    assert_eq!(fm_ver.image_count, 2);
+
+    let (pol2, pol2_md) = evaluate_fleet_policy(
+        &sa,
+        "flash-ready-fleet",
+        &[fm_ver_art],
+        "gaia.flash-manifest-verify",
+        true,
+        &Ctx::new(),
+    )
+    .expect("fleet policy with flash-manifest-verify");
+    let pol2_parsed: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(pol2.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("pol2 json");
+    assert!(pol2_parsed.passed);
+    let pol2_md_text =
+        std::fs::read_to_string(pol2_md.object.path_in(&store_a).expect("in store")).expect("md");
+    assert!(
+        pol2_md_text.contains("`gaia.flash-manifest-verify` | PASS"),
+        "{pol2_md_text}"
+    );
+
+    // Fail-closed tamper proofs on a copied release directory:
+    let copy_release = |dst: &Path| {
+        std::fs::create_dir_all(dst.join("images")).expect("mkdir");
+        for name in [
+            "SHA256SUMS",
+            "bundle-verify.json",
+            "flash-manifest.json",
+            "fleet-manifest.json",
+            "fleet-summary.md",
+            "images/cortex_node.bin",
+            "images/riscv_node.bin",
+        ] {
+            gaia_store::copy_file(rel_dir.join(name), dst.join(name)).expect("copy");
+        }
+    };
+
+    // 1) Single-bit flip in an image fails BOTH verify_release_dir AND verify_flash_manifest_in_tree!
+    let tamper_img = root.join("tamper-img");
+    copy_release(&tamper_img);
+    let mut raw = std::fs::read(tamper_img.join("images/riscv_node.bin")).expect("read");
+    raw[0] ^= 0x01;
+    std::fs::write(tamper_img.join("images/riscv_node.bin"), &raw).expect("write");
+    let sig_text = std::fs::read_to_string(&out_a["fleet_ci.sha256sums_signature"]).expect("sig");
+    assert!(verify_release_dir(&tamper_img, Some(&sig_text), Some(&pub_line)).is_err());
+    let fm_err = verify_flash_manifest_in_tree(&tamper_img, &fm_in_rel, "00")
+        .expect_err("tampered image must fail flash manifest verification");
+    assert!(fm_err.contains("SHA-256 mismatch"), "{fm_err}");
+
+    // 2) Tampering flash-manifest.json (even if SHA256SUMS is recomputed unsigned!)
+    //    STILL fails verify_release_dir fail-closed!
+    let tamper_fm = root.join("tamper-fm");
+    copy_release(&tamper_fm);
+    let mut bad_fm = fm;
+    bad_fm.images[0].crc32c = "00000000".into();
+    let bad_fm_bytes = serde_json::to_vec_pretty(&bad_fm).expect("json");
+    std::fs::write(tamper_fm.join(FLASH_MANIFEST_FILE), &bad_fm_bytes).expect("write bad fm");
+    // Recompute SHA256SUMS with the tampered flash-manifest.json hash:
+    let bad_fm_sha = gaia_store::Digest::of_bytes(&bad_fm_bytes).hex();
+    let patched_sums: String = sums_text
+        .lines()
+        .map(|l| {
+            if l.ends_with("  flash-manifest.json") {
+                format!("{bad_fm_sha}  flash-manifest.json")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(tamper_fm.join("SHA256SUMS"), patched_sums).expect("write patched sums");
+    let err_rel = verify_release_dir(&tamper_fm, None, None)
+        .expect_err("tampered flash-manifest CRC must fail verify_release_dir");
+    assert!(err_rel.contains("CRC-32C mismatch"), "{err_rel}");
 }

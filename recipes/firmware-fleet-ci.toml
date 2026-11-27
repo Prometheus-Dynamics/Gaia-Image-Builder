@@ -20,6 +20,7 @@ description = "Builds a signed multi-board firmware release tree and runs fleet 
 bundle = "gaia.report.firmware-bundle"
 verify = "gaia.check.firmware-bundle"
 budget = "gaia.check.fleet-budget"
+flash_manifest = "gaia.firmware.flash-manifest"
 release = "gaia.report.firmware-release"
 sign_bundle = "gaia.sign"
 verify_bundle = "gaia.verify.key"
@@ -34,6 +35,10 @@ to = "verify.bundle"
 
 [[connects]]
 from = "bundle.bundle"
+to = "flash_manifest.bundle"
+
+[[connects]]
+from = "bundle.bundle"
 to = "release.bundle"
 
 [[connects]]
@@ -43,6 +48,10 @@ to = "release.summary"
 [[connects]]
 from = "verify.report"
 to = "release.verify"
+
+[[connects]]
+from = "flash_manifest.manifest"
+to = "release.flash_manifest"
 
 [[connects]]
 from = "bundle.bundle"
@@ -90,10 +99,10 @@ to = "policy.gates2"
 
 [inputs]
 "fleet.manifest" = ["bundle.manifests"]
-"fleet.image" = ["verify.images", "release.images"]
+"fleet.image" = ["verify.images", "flash_manifest.images", "release.images"]
 "fleet.size_report" = ["budget.reports"]
 "fleet.sbom" = ["release.sbom"]
-"fleet-names" = ["bundle.names", "verify.names", "budget.names", "release.names"]
+"fleet-names" = ["bundle.names", "verify.names", "budget.names", "flash_manifest.names", "release.names"]
 "fleet-product" = ["bundle.product", "budget.product", "policy.product"]
 
 [outputs]
@@ -103,6 +112,7 @@ summary = "bundle.summary"
 verify = "verify.report"
 budget_report = "budget.report"
 budget_summary = "budget.summary"
+flash_manifest = "flash_manifest.manifest"
 release = "release.release"
 release_verify = "release_verify.report"
 sha256sums = "verify_sums.artifact"
@@ -178,3 +188,9 @@ type = "bool"
 default = true
 description = "When true, any failed or missing required gate fails the build; when false, emits a passed=false scorecard."
 sets = ["policy.fail_on_policy_violation"]
+
+[parameters.flash_hints]
+type = "string"
+default = ""
+description = "Optional JSON map of per-image (or `*` default) flash-manifest.json hints (flash_offset_hex, baud, usb_match, image_format, flash_size, flash_mode, flash_freq)."
+sets = ["flash_manifest.hints"]
