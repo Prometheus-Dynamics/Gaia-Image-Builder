@@ -1,0 +1,148 @@
+//! `gaia.firmware.elf-image`: pure-Rust, zero-external-tool converter from any
+//! bare-metal ELF's `PT_LOAD` segments to a flat binary (`firmware.bin`) and
+//! Intel HEX (`firmware.hex`).
+//!
+//! Works across bare-metal MCU architectures without requiring `objcopy` or
+//! vendor flashing tools.
+
+pub mod convert;
+
+pub use convert::{ElfLoadImage, LoadSegment, parse_load_segments, to_flat_bin, to_intel_hex};
+
+use daedalus::prelude::*;
+use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
+use gaia_store::file_digest;
+use gaia_types::{Artifact, ArtifactKind, Tree};
+use std::path::{Component, Path, PathBuf};
+
+const NAME: &str = "gaia.firmware.elf-image";
+const RECIPE_VERSION: u32 = 1;
+const BIN_FILE: &str = "firmware.bin";
+const HEX_FILE: &str = "firmware.hex";
+
+/// The nodes, for a registry.
+pub const NODES: [&NodeRecord; 1] = [&FIRMWARE_ELF_IMAGE_NODE];
+
+fn plain_relative(rel: &str) -> Result<PathBuf, String> {
+    let path = Path::new(rel);
+    let plain = !rel.is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    if plain {
+        Ok(path.to_path_buf())
+    } else {
+        Err(format!(
+            "`elf` `{rel}` must be a plain relative path inside the input tree"
+        ))
+    }
+}
+
+/// Resolves the ELF file inside `root`: explicit relative path `elf`, or (when
+/// empty) the single regular file under `bin/` or `root`.
+pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> {
+    let elf = elf.trim();
+    if !elf.is_empty() {
+        let rel = plain_relative(elf)?;
+        let full = root.join(&rel);
+        if !full.is_file() {
+            return Err(format!(
+                "`elf` `{elf}` is not a file in the input tree ({})",
+                root.display()
+            ));
+        }
+        return Ok((rel.to_string_lossy().into_owned(), full));
+    }
+    let bin_dir = root.join("bin");
+    let (search_dir, prefix) = if bin_dir.is_dir() {
+        (bin_dir, "bin/")
+    } else {
+        (root.to_path_buf(), "")
+    };
+    let mut found = Vec::new();
+    let entries = std::fs::read_dir(&search_dir)
+        .map_err(|e| format!("reading {}: {e}", search_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("reading {}: {e}", search_dir.display()))?;
+        if entry.path().is_file() {
+            found.push(format!("{prefix}{}", entry.file_name().to_string_lossy()));
+        }
+    }
+    found.sort();
+    match found.as_slice() {
+        [only] => Ok((only.clone(), root.join(only))),
+        [] => Err(format!(
+            "no ELF file found in {} (set `elf` to its path inside the tree)",
+            search_dir.display()
+        )),
+        many => Err(format!(
+            "multiple files in {} ({}): set `elf` to choose one",
+            search_dir.display(),
+            many.join(", ")
+        )),
+    }
+}
+
+/// Converts a bare-metal ELF inside `tree` into a flat binary (`bin`,
+/// `firmware.bin`) and an Intel HEX file (`hex`, `firmware.hex`).
+///
+/// `pad_byte` fills inter-segment gaps in the flat binary (`0..=255`, typically
+/// `255` / `0xff` for erased NOR flash). `max_bytes` caps the flat binary span
+/// when non-zero.
+#[node(
+    id = "gaia.firmware.elf-image",
+    inputs(store, tree, elf, pad_byte, max_bytes),
+    outputs(bin, hex)
+)]
+pub fn firmware_elf_image(
+    store: &str,
+    tree: Tree,
+    elf: &str,
+    pad_byte: u64,
+    max_bytes: u64,
+    cx: &Ctx,
+) -> Result<(Artifact, Artifact), StepError> {
+    let store = Store::open(store).map_err(StepError::store(NAME))?;
+    let fail = |msg: String| StepError::body(NAME, msg);
+    let pad = u8::try_from(pad_byte)
+        .map_err(|_| fail(format!("`pad_byte` must be in 0..=255, got {pad_byte}")))?;
+    let tree_dir = tree
+        .object
+        .path_in(&store)
+        .ok_or_else(|| fail("input tree is not in the store".into()))?;
+    let (elf_rel, elf_path) = resolve_elf(&tree_dir, elf).map_err(fail)?;
+    let digest = file_digest(&elf_path).map_err(|e| fail(format!("elf `{elf_rel}`: {e}")))?;
+
+    let key = KeyBuilder::new(NAME, RECIPE_VERSION)
+        .config("elf", &elf_rel)
+        .config("pad_byte", pad.to_string())
+        .config("max_bytes", max_bytes.to_string())
+        .input("elf", digest)
+        .finish();
+
+    let made = Step::new(&store, cx, NAME, key).look_up_or_make(
+        &[("bin", Path::new(BIN_FILE)), ("hex", Path::new(HEX_FILE))],
+        |work| {
+            let bytes =
+                std::fs::read(&elf_path).map_err(|e| fail(format!("reading `{elf_rel}`: {e}")))?;
+            let loaded = parse_load_segments(&elf_rel, &bytes).map_err(fail)?;
+            let (_base, bin) = to_flat_bin(&loaded, pad, max_bytes).map_err(fail)?;
+            let hex = to_intel_hex(&loaded).map_err(fail)?;
+            std::fs::write(work.dir().join(BIN_FILE), bin)
+                .map_err(|e| fail(format!("writing {BIN_FILE}: {e}")))?;
+            std::fs::write(work.dir().join(HEX_FILE), hex)
+                .map_err(|e| fail(format!("writing {HEX_FILE}: {e}")))
+        },
+    )?;
+
+    Ok((
+        Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: made.outputs["bin"].into(),
+        },
+        Artifact {
+            kind: ArtifactKind::parse("hex"),
+            object: made.outputs["hex"].into(),
+        },
+    ))
+}
