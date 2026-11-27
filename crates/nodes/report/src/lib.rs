@@ -17,6 +17,7 @@
 //! What it does not do: read the run record that `gaia build` writes, or
 //! read the build's own steps. The layers and the image are its inputs.
 
+mod bundle;
 mod collect;
 mod delta;
 mod firmware;
@@ -24,6 +25,10 @@ mod masking;
 mod model;
 mod render;
 
+pub use bundle::{
+    BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, FleetImageEntry, FleetTotals, bundle_manifests,
+    render_bundle_markdown, report_firmware_bundle,
+};
 pub use firmware::{
     ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
     ImageManifestEntry, report_firmware,
@@ -67,7 +72,11 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 2] = [&REPORT_BUILD_NODE, &firmware::REPORT_FIRMWARE_NODE];
+pub const NODES: [&NodeRecord; 3] = [
+    &REPORT_BUILD_NODE,
+    &firmware::REPORT_FIRMWARE_NODE,
+    &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
+];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
 pub fn report_layers(
