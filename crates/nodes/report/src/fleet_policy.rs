@@ -37,6 +37,7 @@ pub const FLEET_POLICY_VERSION: u32 = 1;
 
 /// All recognized Gaia gate report schema identifiers.
 pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
+    "gaia.bench-compare",
     "gaia.bench-trend",
     "gaia.cargo-sbom-diff",
     "gaia.clip-bundle-verify",
@@ -321,6 +322,33 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 ),
             }
         }
+        "gaia.bench-compare" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let rows = val.get("row_count").and_then(Value::as_u64).unwrap_or(0);
+                let paired = val
+                    .get("compared_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{rows} row(s), {paired} paired"),
+                )
+            }
+            Some(false) => {
+                let regs = val
+                    .get("regressions")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false ({regs} regression(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
         "gaia.bench-trend" => match val.get("passed").and_then(Value::as_bool) {
             Some(passed) => {
                 let snaps = val

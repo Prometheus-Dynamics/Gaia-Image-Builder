@@ -23,7 +23,8 @@ use gaia_report::{
     FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FLEET_MATRIX_FORMAT,
     FLEET_MATRIX_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest,
     FlashManifestVerifyReport, FleetMatrixReport, FleetPolicyReport, FleetSizeDiff,
-    HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERSION, HardwareProofReport, OTA_CATALOG_FILE,
+    HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT, HARDWARE_PROOF_VERIFY_VERSION,
+    HARDWARE_PROOF_VERSION, HardwareProofReport, HardwareProofVerifyReport, OTA_CATALOG_FILE,
     OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
     OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
     RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
@@ -32,19 +33,21 @@ use gaia_report::{
     build_firmware_release_full, build_firmware_release_with_extras,
     build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_matrix,
     build_ota_manifest_artifact, bundle_manifests, check_clip_bundle, check_flash_manifest,
-    check_ota_manifest, check_release_verify, evaluate_fleet_policy, firmware_clip_bundle,
-    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
-    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
-    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
+    check_hardware_proof, check_ota_manifest, check_release_verify, evaluate_fleet_policy,
+    firmware_clip_bundle, report_cargo_sbom, report_hardware_proof, report_release_diff,
+    report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
+    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
+    verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
 use gaia_size::{
-    BENCH_TREND_FORMAT, BENCH_TREND_VERSION, BenchTrendReport, DIFF_FORMAT, DIFF_VERSION, EM_ARM,
-    EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION,
-    FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport, FleetBudgetCaps,
-    FleetBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SectionMapReport,
-    check_fleet_bench, evaluate_bench_trend, evaluate_fleet_budget, firmware_section_map,
+    BENCH_COMPARE_FORMAT, BENCH_COMPARE_VERSION, BENCH_TREND_FORMAT, BENCH_TREND_VERSION,
+    BenchCompareReport, BenchTrendReport, DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA,
+    ElfDiffReport, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT,
+    FLEET_BUDGET_VERSION, FleetBenchGateReport, FleetBudgetCaps, FleetBudgetReport,
+    SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SectionMapReport, check_fleet_bench,
+    evaluate_bench_trend, evaluate_fleet_budget, firmware_section_map, report_bench_compare,
     size_diff,
 };
 use gaia_step::Ctx;
@@ -6679,4 +6682,147 @@ trusted = "{pub_line}"
     assert!(!phtml.contains("MIN (us)"));
     assert!(!phtml.contains("min (us)"));
     assert!(!phtml.contains(&root.display().to_string()));
+
+    // 4) Sign the hardware-proof dossier and verify offline via `gaia.check.hardware-proof`
+    //    against the actual release tree + clip bundle tree, plus compare baseline vs candidate
+    //    multi-MCU benchmarks via `gaia.report.bench-compare` (JSON + MD + dark-mode SVG),
+    //    then aggregate both into `gaia.check.fleet-policy`!
+    let bench_base = root.join("hw-bench-base.json");
+    std::fs::write(
+        &bench_base,
+        r#"{"rows":[
+          {"board":"cortex_node","width":160,"height":120,"fourcc":"R8","fps":28.0,"avg_us":35700,"p50_us":35200,"p90_us":36800,"p99_us":38200,"max_us":39600},
+          {"board":"riscv_node","width":160,"height":120,"fourcc":"R8","fps":32.0,"avg_us":31250,"p50_us":31000,"p90_us":32500,"p99_us":34000,"max_us":35500}
+        ]}"#,
+    )
+    .expect("write base bench");
+
+    let proof_bytes =
+        std::fs::read(pr_a.object.path_in(&store_pa).expect("pr")).expect("read pr bytes");
+    let proof_sig_text = secret.sign(&proof_bytes, "hardware-proof-e2e");
+    let proof_sig_path = root.join("hardware-proof.minisig");
+    std::fs::write(&proof_sig_path, &proof_sig_text).expect("write proof sig");
+
+    let rel_tree_pa = Tree {
+        object: store_pa
+            .put_tree(&out_a["fleet.release"])
+            .expect("put rel tree")
+            .into(),
+        entries: Vec::new(),
+    };
+    let clip_tree_pa = Tree {
+        object: store_pa
+            .put_tree(&out_a["fleet.clip_bundle"])
+            .expect("put clip tree")
+            .into(),
+        entries: Vec::new(),
+    };
+    let sig_art_pa = Artifact {
+        kind: ArtifactKind::parse("signature"),
+        object: store_pa.put_file(&proof_sig_path).expect("put sig").into(),
+    };
+    let hw_ver = check_hardware_proof(
+        &ps_a.display().to_string(),
+        pr_a.clone(),
+        Some(&rel_tree_pa),
+        Some(&clip_tree_pa),
+        Some(&sig_art_pa),
+        Some(&pub_line),
+        &Ctx::new(),
+    )
+    .expect("offline hardware-proof verify");
+    let hw_ver_parsed: HardwareProofVerifyReport = serde_json::from_slice(
+        &std::fs::read(hw_ver.object.path_in(&store_pa).expect("hw ver")).expect("read hw ver"),
+    )
+    .expect("parse hw ver");
+    assert_eq!(hw_ver_parsed.format, HARDWARE_PROOF_VERIFY_FORMAT);
+    assert_eq!(hw_ver_parsed.version, HARDWARE_PROOF_VERIFY_VERSION);
+    assert!(hw_ver_parsed.verified);
+    assert!(hw_ver_parsed.flashed_files_verified);
+    assert!(hw_ver_parsed.clip_verified);
+    assert!(hw_ver_parsed.elf_repro_verified);
+    assert!(hw_ver_parsed.zero_anomalies);
+    assert!(hw_ver_parsed.signature_verified);
+
+    let b_base_a = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_pa.put_file(&bench_base).expect("put base a").into(),
+    };
+    let b_cand_a = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_pa.put_file(&bench_hw).expect("put cand a").into(),
+    };
+    let b_base_b = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_pb.put_file(&bench_base).expect("put base b").into(),
+    };
+    let b_cand_b = Artifact {
+        kind: ArtifactKind::parse("report"),
+        object: store_pb.put_file(&bench_hw).expect("put cand b").into(),
+    };
+    let specs = "cortex_node:mhz=168,heap_kb=64; riscv_node:mhz=240,heap_kb=96";
+    let (cmp_a, cmp_md_a, cmp_svg_a) = report_bench_compare(
+        &ps_a.display().to_string(),
+        "full-modern-fleet",
+        b_base_a,
+        b_cand_a,
+        "v1",
+        "v2",
+        specs,
+        5.0,
+        5.0,
+        &Ctx::new(),
+    )
+    .expect("bench compare a");
+    let (cmp_b, cmp_md_b, cmp_svg_b) = report_bench_compare(
+        &ps_b.display().to_string(),
+        "full-modern-fleet",
+        b_base_b,
+        b_cand_b,
+        "v1",
+        "v2",
+        specs,
+        5.0,
+        5.0,
+        &Ctx::new(),
+    )
+    .expect("bench compare b");
+    assert_eq!(cmp_a.object, cmp_b.object);
+    assert_eq!(cmp_md_a.object, cmp_md_b.object);
+    assert_eq!(cmp_svg_a.object, cmp_svg_b.object);
+
+    let cmp: BenchCompareReport = serde_json::from_slice(
+        &std::fs::read(cmp_a.object.path_in(&store_pa).expect("cmp")).expect("read cmp"),
+    )
+    .expect("parse cmp");
+    assert_eq!(cmp.format, BENCH_COMPARE_FORMAT);
+    assert_eq!(cmp.version, BENCH_COMPARE_VERSION);
+    assert!(cmp.passed);
+    assert_eq!(cmp.compared_count, 2);
+    assert_eq!(cmp.rows[0].fps_ratio.as_deref(), Some("1.25x"));
+    assert_eq!(cmp.rows[1].fps_ratio.as_deref(), Some("1.38x"));
+    assert_eq!(cmp.rankings[0].entries[0].board, "riscv_node");
+    let cmp_svg =
+        std::fs::read_to_string(cmp_svg_a.object.path_in(&store_pa).expect("svg")).expect("svg");
+    assert!(cmp_svg.starts_with("<svg "));
+    assert!(cmp_svg.contains("#0d1117"));
+    assert!(cmp_svg.contains("[1.38x]"));
+    assert!(!cmp_svg.contains("MIN"));
+    assert!(!cmp_svg.contains("min (us)"));
+
+    let (final_pol, _) = evaluate_fleet_policy(
+        &ps_a.display().to_string(),
+        "full-modern-fleet",
+        &[hw_ver, cmp_a],
+        "gaia.hardware-proof-verify,gaia.bench-compare",
+        true,
+        &Ctx::new(),
+    )
+    .expect("final policy pass");
+    let final_pol_parsed: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(final_pol.object.path_in(&store_pa).expect("fpol")).expect("read fpol"),
+    )
+    .expect("parse fpol");
+    assert!(final_pol_parsed.passed);
+    assert_eq!(final_pol_parsed.passed_gates, 2);
 }

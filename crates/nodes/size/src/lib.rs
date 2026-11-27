@@ -20,6 +20,7 @@
 //!   (`baseline` vs `current`), emits deterministic section and symbol deltas,
 //!   and enforces optional flash/RAM regression caps.
 
+pub mod bench_compare;
 pub mod bench_trend;
 pub mod bloat;
 mod budget;
@@ -30,6 +31,12 @@ pub mod fleet_bench;
 pub mod fleet_budget;
 pub mod section_map;
 
+pub use bench_compare::{
+    BENCH_COMPARE_FORMAT, BENCH_COMPARE_VERSION, BenchComparePoint, BenchCompareReport,
+    BenchCompareRow, BenchRankingEntry, BenchResolutionRanking, BoardHardwareSpec,
+    evaluate_bench_compare_bytes, parse_board_specs, render_bench_compare_markdown,
+    render_bench_compare_svg, report_bench_compare,
+};
 pub use bench_trend::{
     BENCH_TREND_FORMAT, BENCH_TREND_VERSION, BenchTrendReport, BenchTrendSample, BenchTrendSeries,
     BenchTrendSnapshotMeta, evaluate_bench_trend, evaluate_bench_trend_snapshots,
@@ -68,12 +75,13 @@ pub use section_map::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 7] = [
+pub const NODES: [&NodeRecord; 8] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
     &fleet_budget::CHECK_FLEET_BUDGET_NODE,
     &fleet_bench::CHECK_FLEET_BENCH_NODE,
+    &bench_compare::REPORT_BENCH_COMPARE_NODE,
     &bench_trend::REPORT_BENCH_TREND_NODE,
     &section_map::FIRMWARE_SECTION_MAP_NODE,
 ];
