@@ -7,7 +7,10 @@
 //! - diffs baseline vs current `gaia.size.elf` reports through `gaia.size.diff`
 //!   (both pass and over-budget CI regression failure paths).
 
-use gaia_report::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, bundle_manifests};
+use gaia_report::{
+    BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BundleVerifyReport,
+    FirmwareBundle, bundle_manifests, verify_firmware_bundle,
+};
 use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -953,6 +956,43 @@ uf2_family_id = 0
     .expect("json");
     assert_eq!(parsed.totals.image_count, 2);
     assert_eq!(parsed.totals.image_bytes, (0x50 + 16) * 2);
+
+    // Verify the fleet bundle against the actual built packed .bin images via gaia.check.firmware-bundle.
+    let img_arm = artifact_from_store_file(&store_a, "bin", &out_a["cortex_node.image"]);
+    let img_rv = artifact_from_store_file(&store_a, "bin", &out_a["riscv_node.image"]);
+    let verify_art = verify_firmware_bundle(
+        &store_a_path.display().to_string(),
+        &bun,
+        "cortex_node,riscv_node",
+        &[img_arm.clone(), img_rv.clone()],
+        1024,
+        1024,
+        &Ctx::new(),
+    )
+    .expect("gaia.check.firmware-bundle must pass");
+    let vrep: BundleVerifyReport = serde_json::from_slice(
+        &std::fs::read(verify_art.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("verify json");
+    assert_eq!(vrep.format, BUNDLE_VERIFY_FORMAT);
+    assert_eq!(vrep.version, BUNDLE_VERIFY_VERSION);
+    assert!(vrep.verified);
+    assert_eq!(vrep.image_count, 2);
+    assert_eq!(vrep.total_image_bytes, (0x50 + 16) * 2);
+
+    // Passing swapped images to gaia.check.firmware-bundle must fail deterministically.
+    assert!(
+        verify_firmware_bundle(
+            &store_a_path.display().to_string(),
+            &bun,
+            "cortex_node,riscv_node",
+            &[img_rv, img_arm],
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .is_err()
+    );
 
     // Inject forbidden soft-float + panic-formatting symbols into cortex_node -> must fail build!
     let bloated = build_full_mcu_elf32(

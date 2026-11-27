@@ -18,6 +18,7 @@
 //! read the build's own steps. The layers and the image are its inputs.
 
 mod bundle;
+mod bundle_check;
 mod collect;
 mod delta;
 mod firmware;
@@ -28,6 +29,10 @@ mod render;
 pub use bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, FleetImageEntry, FleetTotals, bundle_manifests,
     render_bundle_markdown, report_firmware_bundle,
+};
+pub use bundle_check::{
+    BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport, VerifiedFleetImage,
+    check_firmware_bundle, verify_firmware_bundle,
 };
 pub use firmware::{
     ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
@@ -72,10 +77,11 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 3] = [
+pub const NODES: [&NodeRecord; 4] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
+    &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
