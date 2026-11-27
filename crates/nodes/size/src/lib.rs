@@ -16,16 +16,28 @@
 //!   `.rodata`, `.data`, `.bss`) and top-N largest symbols, checks optional
 //!   flash and static-RAM budgets, and emits deterministic JSON and text
 //!   reports.
+//! - **`gaia.size.diff`**: compares two `gaia.elf-size` JSON reports
+//!   (`baseline` vs `current`), emits deterministic section and symbol deltas,
+//!   and enforces optional flash/RAM regression caps.
 
 mod budget;
+pub mod diff;
 pub mod elf;
 mod elf_node;
 
 pub use budget::{Budget, size_budget};
+pub use diff::{
+    DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, MetricDelta, SectionDelta, SymbolDelta,
+    check_regression, diff_reports, render_diff_text, size_diff,
+};
 pub use elf::{ElfReport, SectionCategory, SectionSummary, SymbolSummary, render_text};
 pub use elf_node::size_elf;
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 2] = [&budget::SIZE_BUDGET_NODE, &elf_node::SIZE_ELF_NODE];
+pub const NODES: [&NodeRecord; 3] = [
+    &budget::SIZE_BUDGET_NODE,
+    &elf_node::SIZE_ELF_NODE,
+    &diff::SIZE_DIFF_NODE,
+];
