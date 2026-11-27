@@ -20,6 +20,7 @@
 //!   (`baseline` vs `current`), emits deterministic section and symbol deltas,
 //!   and enforces optional flash/RAM regression caps.
 
+pub mod bench_trend;
 pub mod bloat;
 mod budget;
 pub mod diff;
@@ -28,6 +29,11 @@ mod elf_node;
 pub mod fleet_bench;
 pub mod fleet_budget;
 
+pub use bench_trend::{
+    BENCH_TREND_FORMAT, BENCH_TREND_VERSION, BenchTrendReport, BenchTrendSample, BenchTrendSeries,
+    BenchTrendSnapshotMeta, evaluate_bench_trend, evaluate_bench_trend_snapshots,
+    render_bench_trend_markdown, report_bench_trend,
+};
 pub use bloat::{C_ASM_CRATE, CrateSummary, aggregate_crates, extract_crate_name};
 pub use budget::{Budget, size_budget};
 pub use diff::{
@@ -56,10 +62,11 @@ pub use fleet_budget::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 5] = [
+pub const NODES: [&NodeRecord; 6] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
     &fleet_budget::CHECK_FLEET_BUDGET_NODE,
     &fleet_bench::CHECK_FLEET_BENCH_NODE,
+    &bench_trend::REPORT_BENCH_TREND_NODE,
 ];

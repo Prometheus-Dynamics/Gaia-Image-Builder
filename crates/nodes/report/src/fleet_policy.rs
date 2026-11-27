@@ -37,6 +37,7 @@ pub const FLEET_POLICY_VERSION: u32 = 1;
 
 /// All recognized Gaia gate report schema identifiers.
 pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
+    "gaia.bench-trend",
     "gaia.cargo-sbom-diff",
     "gaia.firmware-bundle-verify",
     "gaia.firmware-image-verify",
@@ -301,6 +302,30 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 ),
             }
         }
+        "gaia.bench-trend" => match val.get("passed").and_then(Value::as_bool) {
+            Some(passed) => {
+                let snaps = val
+                    .get("snapshot_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let series = val.get("series_count").and_then(Value::as_u64).unwrap_or(0);
+                if passed {
+                    (
+                        PolicyGateStatus::Pass,
+                        format!("{snaps} snapshots, {series} series"),
+                    )
+                } else {
+                    (
+                        PolicyGateStatus::Fail,
+                        format!("passed=false ({snaps} snapshots, {series} series)"),
+                    )
+                }
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
         "gaia.fleet-bench-gate" => match val.get("passed").and_then(Value::as_bool) {
             Some(passed) => {
                 let row_count = val.get("row_count").and_then(Value::as_u64).unwrap_or(0);
