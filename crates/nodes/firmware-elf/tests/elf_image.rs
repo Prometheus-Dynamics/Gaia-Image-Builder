@@ -5,7 +5,8 @@
 
 use gaia_firmware_elf::{
     UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END, UF2_MAGIC_START0, UF2_MAGIC_START1,
-    UF2_PAYLOAD_BYTES, firmware_elf_image, parse_load_segments, to_flat_bin, to_intel_hex, to_uf2,
+    UF2_PAYLOAD_BYTES, firmware_elf_image, parse_load_segments, to_flat_bin, to_intel_hex, to_srec,
+    to_uf2, verify_srec,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
@@ -412,6 +413,8 @@ fn refuses_invalid_overlapping_over_budget_and_over_32bit_inputs() {
     assert!(err_hex.contains("32-bit Intel HEX"), "{err_hex}");
     let err_uf2 = to_uf2(&loaded64, 0xE48B_FF56).expect_err("over 32-bit uf2");
     assert!(err_uf2.contains("32-bit UF2"), "{err_uf2}");
+    let err_srec = to_srec(&loaded64).expect_err("over 32-bit srec");
+    assert!(err_srec.contains("32-bit S-Record"), "{err_srec}");
 }
 
 #[test]
@@ -501,7 +504,7 @@ fn node_caches_reproduces_across_stores_and_validates_pad_byte() {
     let sa = store_a_path.display().to_string();
     let sb = store_b_path.display().to_string();
 
-    let (bin_a1, hex_a1, uf2_a1) = firmware_elf_image(
+    let (bin_a1, hex_a1, uf2_a1, srec_a1) = firmware_elf_image(
         &sa,
         tree_a.clone(),
         "",
@@ -514,8 +517,9 @@ fn node_caches_reproduces_across_stores_and_validates_pad_byte() {
     assert_eq!(bin_a1.kind, ArtifactKind::Other("bin".into()));
     assert_eq!(hex_a1.kind, ArtifactKind::Other("hex".into()));
     assert_eq!(uf2_a1.kind, ArtifactKind::Other("uf2".into()));
+    assert_eq!(srec_a1.kind, ArtifactKind::Other("srec".into()));
 
-    let (bin_a2, hex_a2, uf2_a2) = firmware_elf_image(
+    let (bin_a2, hex_a2, uf2_a2, srec_a2) = firmware_elf_image(
         &sa,
         tree_a.clone(),
         "",
@@ -528,13 +532,22 @@ fn node_caches_reproduces_across_stores_and_validates_pad_byte() {
     assert_eq!(bin_a1.object, bin_a2.object);
     assert_eq!(hex_a1.object, hex_a2.object);
     assert_eq!(uf2_a1.object, uf2_a2.object);
+    assert_eq!(srec_a1.object, srec_a2.object);
 
-    let (bin_b, hex_b, uf2_b) =
+    let (bin_b, hex_b, uf2_b, srec_b) =
         firmware_elf_image(&sb, tree_b, "", 0xff, 1024, 0x5775_5A57, &Ctx::new())
             .expect("fresh store");
     assert_eq!(bin_a1.object, bin_b.object);
     assert_eq!(hex_a1.object, hex_b.object);
     assert_eq!(uf2_a1.object, uf2_b.object);
+    assert_eq!(srec_a1.object, srec_b.object);
+
+    let srec_str = std::fs::read_to_string(srec_a1.object.path_in(&store_a).expect("in store"))
+        .expect("read srec");
+    let srec_rep = verify_srec(srec_str.as_bytes(), "00").expect("valid srec");
+    assert_eq!(srec_rep.payload_bytes, Some(6));
+    assert_eq!(srec_rep.entry_point.as_deref(), Some("0x08000000"));
+    assert!(srec_str.starts_with("S007000047414941"), "{srec_str}");
 
     let bin_bytes =
         std::fs::read(bin_a1.object.path_in(&store_a).expect("in store")).expect("read bin");

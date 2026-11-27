@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 const PT_LOAD: u32 = 1;
 const DEFAULT_MAX_FLAT_BIN_BYTES: u64 = 64 * 1024 * 1024;
 const IHEX_RECORD_BYTES: usize = 16;
+const SREC_RECORD_BYTES: usize = 16;
 
 /// Standard Microsoft UF2 block constants.
 pub const UF2_BLOCK_BYTES: usize = 512;
@@ -382,5 +383,74 @@ pub fn to_uf2(image: &ElfLoadImage, family_id: u32) -> Result<Vec<u8>, String> {
         }
     }
 
+    Ok(out)
+}
+
+fn push_srec_record(out: &mut String, rec_type: u8, addr_bytes: &[u8], payload: &[u8]) {
+    let count = (addr_bytes.len() + payload.len() + 1) as u8;
+    let mut sum = count;
+    let _ = write!(out, "S{rec_type}{count:02X}");
+    for &b in addr_bytes {
+        sum = sum.wrapping_add(b);
+        let _ = write!(out, "{b:02X}");
+    }
+    for &b in payload {
+        sum = sum.wrapping_add(b);
+        let _ = write!(out, "{b:02X}");
+    }
+    let checksum = !sum;
+    let _ = writeln!(out, "{checksum:02X}");
+}
+
+/// Encodes `PT_LOAD` segments as deterministic Motorola S-Record (`.srec`):
+/// `S0` header (`"GAIA"`), `S1` (16-bit), `S2` (24-bit), or `S3` (32-bit)
+/// 16-byte data records chosen automatically by maximum address, terminated
+/// with the matching `S9`/`S8`/`S7` start-address record.
+pub fn to_srec(image: &ElfLoadImage) -> Result<String, String> {
+    if image.segments.is_empty() {
+        return Err("no loadable segments".into());
+    }
+    let max_srec_end = u64::from(u32::MAX) + 1;
+    let mut max_addr: u64 = 0;
+    for seg in &image.segments {
+        let seg_end = seg
+            .paddr
+            .checked_add(seg.data.len() as u64)
+            .ok_or_else(|| "segment address overflow".to_string())?;
+        if seg_end > max_srec_end {
+            return Err(format!(
+                "segment [{:#x}..{:#x}) exceeds 32-bit S-Record address range",
+                seg.paddr, seg_end
+            ));
+        }
+        if let Some(last) = seg_end.checked_sub(1) {
+            max_addr = max_addr.max(last);
+        }
+    }
+    let entry32 = u32::try_from(image.entry_point).unwrap_or(0);
+    max_addr = max_addr.max(u64::from(entry32));
+
+    let (data_type, term_type, addr_len): (u8, u8, usize) = if max_addr <= 0xFFFF {
+        (1, 9, 2)
+    } else if max_addr <= 0xFF_FFFF {
+        (2, 8, 3)
+    } else {
+        (3, 7, 4)
+    };
+
+    let mut out = String::new();
+    push_srec_record(&mut out, 0, &[0, 0], b"GAIA");
+
+    for seg in &image.segments {
+        let mut addr = seg.paddr as u32;
+        for chunk in seg.data.chunks(SREC_RECORD_BYTES) {
+            let be = addr.to_be_bytes();
+            push_srec_record(&mut out, data_type, &be[4 - addr_len..], chunk);
+            addr = addr.wrapping_add(chunk.len() as u32);
+        }
+    }
+
+    let entry_be = entry32.to_be_bytes();
+    push_srec_record(&mut out, term_type, &entry_be[4 - addr_len..], &[]);
     Ok(out)
 }

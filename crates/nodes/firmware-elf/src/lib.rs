@@ -1,6 +1,7 @@
 //! `gaia.firmware.elf-image`: pure-Rust, zero-external-tool converter from any
 //! bare-metal ELF's `PT_LOAD` segments to a flat binary (`firmware.bin`),
-//! Intel HEX (`firmware.hex`), and Microsoft UF2 (`firmware.uf2`).
+//! Intel HEX (`firmware.hex`), Microsoft UF2 (`firmware.uf2`), and Motorola
+//! S-Record (`firmware.srec`).
 //!
 //! Works across bare-metal MCU architectures without requiring `objcopy` or
 //! vendor flashing tools.
@@ -11,11 +12,11 @@ pub mod verify;
 pub use convert::{
     ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
     UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
-    to_intel_hex, to_uf2,
+    to_intel_hex, to_srec, to_uf2,
 };
 pub use verify::{
     IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, check_firmware_image,
-    detect_format, verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_uf2,
+    detect_format, verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
 };
 
 use daedalus::prelude::*;
@@ -29,6 +30,7 @@ const RECIPE_VERSION: u32 = 1;
 const BIN_FILE: &str = "firmware.bin";
 const HEX_FILE: &str = "firmware.hex";
 const UF2_FILE: &str = "firmware.uf2";
+const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
 pub const NODES: [&NodeRecord; 2] = [&FIRMWARE_ELF_IMAGE_NODE, &verify::CHECK_FIRMWARE_IMAGE_NODE];
@@ -94,8 +96,8 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
 }
 
 /// Converts a bare-metal ELF inside `tree` into a flat binary (`bin`,
-/// `firmware.bin`), Intel HEX (`hex`, `firmware.hex`), and Microsoft UF2
-/// (`uf2`, `firmware.uf2`).
+/// `firmware.bin`), Intel HEX (`hex`, `firmware.hex`), Microsoft UF2 (`uf2`,
+/// `firmware.uf2`), and Motorola S-Record (`srec`, `firmware.srec`).
 ///
 /// - `pad_byte`: fills inter-segment gaps in the flat binary (`0..=255`,
 ///   typically `255` / `0xff` for erased NOR flash).
@@ -105,7 +107,7 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
 #[node(
     id = "gaia.firmware.elf-image",
     inputs(store, tree, elf, pad_byte, max_bytes, uf2_family_id),
-    outputs(bin, hex, uf2)
+    outputs(bin, hex, uf2, srec)
 )]
 pub fn firmware_elf_image(
     store: &str,
@@ -115,7 +117,7 @@ pub fn firmware_elf_image(
     max_bytes: u64,
     uf2_family_id: u64,
     cx: &Ctx,
-) -> Result<(Artifact, Artifact, Artifact), StepError> {
+) -> Result<(Artifact, Artifact, Artifact, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
     let pad = u8::try_from(pad_byte)
@@ -145,6 +147,7 @@ pub fn firmware_elf_image(
             ("bin", Path::new(BIN_FILE)),
             ("hex", Path::new(HEX_FILE)),
             ("uf2", Path::new(UF2_FILE)),
+            ("srec", Path::new(SREC_FILE)),
         ],
         |work| {
             let bytes =
@@ -153,12 +156,15 @@ pub fn firmware_elf_image(
             let (_base, bin) = to_flat_bin(&loaded, pad, max_bytes).map_err(fail)?;
             let hex = to_intel_hex(&loaded).map_err(fail)?;
             let uf2 = to_uf2(&loaded, family_id).map_err(fail)?;
+            let srec = to_srec(&loaded).map_err(fail)?;
             std::fs::write(work.dir().join(BIN_FILE), bin)
                 .map_err(|e| fail(format!("writing {BIN_FILE}: {e}")))?;
             std::fs::write(work.dir().join(HEX_FILE), hex)
                 .map_err(|e| fail(format!("writing {HEX_FILE}: {e}")))?;
             std::fs::write(work.dir().join(UF2_FILE), uf2)
-                .map_err(|e| fail(format!("writing {UF2_FILE}: {e}")))
+                .map_err(|e| fail(format!("writing {UF2_FILE}: {e}")))?;
+            std::fs::write(work.dir().join(SREC_FILE), srec)
+                .map_err(|e| fail(format!("writing {SREC_FILE}: {e}")))
         },
     )?;
 
@@ -174,6 +180,10 @@ pub fn firmware_elf_image(
         Artifact {
             kind: ArtifactKind::parse("uf2"),
             object: made.outputs["uf2"].into(),
+        },
+        Artifact {
+            kind: ArtifactKind::parse("srec"),
+            object: made.outputs["srec"].into(),
         },
     ))
 }

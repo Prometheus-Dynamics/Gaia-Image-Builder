@@ -5,8 +5,8 @@
 
 use gaia_firmware_elf::{
     ElfLoadImage, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, LoadSegment,
-    check_firmware_image, to_intel_hex, to_uf2, verify_esp_bin, verify_image_bytes,
-    verify_intel_hex, verify_uf2,
+    check_firmware_image, to_intel_hex, to_srec, to_uf2, verify_esp_bin, verify_image_bytes,
+    verify_intel_hex, verify_srec, verify_uf2,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::{Digest, Store};
@@ -235,4 +235,60 @@ fn check_firmware_image_node_auto_detects_caches_and_reproduces_across_stores() 
 
     // Wrong format override fails cleanly.
     assert!(check_firmware_image(&sa, art_a, "hex", 0, &Ctx::new()).is_err());
+}
+
+#[test]
+fn verifies_srec_16_24_and_32_bit_and_catches_corruption() {
+    // 16-bit (S1/S9), 24-bit (S2/S8), and 32-bit (S3/S7) address ranges.
+    let cases = [
+        (0x1000u64, "S1", "S9", "0x00001000"),
+        (0x0012_3400u64, "S2", "S8", "0x00123400"),
+        (0x0800_0001u64, "S3", "S7", "0x08000001"),
+    ];
+    for (base, data_prefix, term_prefix, expect_entry) in cases {
+        let img = ElfLoadImage {
+            entry_point: base,
+            segments: vec![LoadSegment {
+                paddr: base & !1,
+                vaddr: base & !1,
+                data: vec![0xab; 40],
+            }],
+        };
+        let srec = to_srec(&img).expect("to_srec");
+        let lines: Vec<&str> = srec.lines().collect();
+        assert!(lines[0].starts_with("S0"), "{srec}");
+        assert!(lines[1].starts_with(data_prefix), "{srec}");
+        assert!(
+            lines.last().expect("last").starts_with(term_prefix),
+            "{srec}"
+        );
+
+        let sha = Digest::of_bytes(srec.as_bytes()).hex();
+        let rep = verify_image_bytes(srec.as_bytes(), &sha, "auto", 0).expect("auto verify srec");
+        assert_eq!(rep.image_format, "srec");
+        assert!(rep.verified);
+        assert_eq!(rep.payload_bytes, Some(40));
+        assert_eq!(rep.entry_point.as_deref(), Some(expect_entry));
+    }
+
+    // Flip one hex digit -> checksum mismatch.
+    let srec = to_srec(&sample_load_image()).expect("srec");
+    let sha = Digest::of_bytes(srec.as_bytes()).hex();
+    let mut bad_chk = srec.clone().into_bytes();
+    let pos = srec.find("S3").expect("S3") + 12;
+    bad_chk[pos] = if bad_chk[pos] == b'0' { b'1' } else { b'0' };
+    let err = verify_srec(&bad_chk, &sha).expect_err("bad checksum");
+    assert!(err.contains("checksum failed"), "{err}");
+
+    // Missing terminator fails.
+    let no_term: String = srec
+        .lines()
+        .filter(|l| !l.starts_with("S7"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(verify_srec(no_term.as_bytes(), &sha).is_err());
+
+    // Extra record after terminator fails.
+    let extra = format!("{srec}S70500000000FA\n");
+    assert!(verify_srec(extra.as_bytes(), &sha).is_err());
 }

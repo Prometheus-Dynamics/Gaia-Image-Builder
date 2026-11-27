@@ -69,13 +69,16 @@ pub fn detect_format(bytes: &[u8]) -> Result<&'static str, String> {
     if bytes.starts_with(b":") {
         return Ok("hex");
     }
+    if bytes.first() == Some(&b'S') && matches!(bytes.get(1), Some(b'0'..=b'9')) {
+        return Ok("srec");
+    }
     let has_part_table = bytes.len() >= ESP_PART_TABLE_OFFSET + 32
         && bytes[ESP_PART_TABLE_OFFSET..ESP_PART_TABLE_OFFSET + 2] == ESP_PART_MAGIC;
     if bytes.first() == Some(&ESP_IMAGE_MAGIC) || has_part_table {
         return Ok("esp-bin");
     }
     Err(
-        "unable to auto-detect firmware image format (expected Intel HEX, UF2, or Espressif .bin)"
+        "unable to auto-detect firmware image format (expected Intel HEX, S-Record, UF2, or Espressif .bin)"
             .into(),
     )
 }
@@ -185,6 +188,144 @@ pub fn verify_intel_hex(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport,
         format: IMAGE_VERIFY_FORMAT.into(),
         version: IMAGE_VERIFY_VERSION,
         image_format: "hex".into(),
+        size_bytes: bytes.len() as u64,
+        sha256: sha256.into(),
+        verified: true,
+        record_count: Some(record_count),
+        block_count: None,
+        uf2_family_id: None,
+        payload_bytes: Some(payload_bytes),
+        entry_point,
+        esp_images_verified: None,
+        esp_hash_verified: None,
+    })
+}
+
+/// Verifies a Motorola S-Record (`.srec`) image byte slice: record framing,
+/// byte count, one's-complement checksum (`sum == 0xFF`), optional `S5`/`S6`
+/// data-record count, and `S7`/`S8`/`S9` start-address terminator.
+pub fn verify_srec(bytes: &[u8], sha256: &str) -> Result<ImageVerifyReport, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "S-Record image is not valid UTF-8/ASCII".to_string())?;
+    let mut record_count = 0u64;
+    let mut data_records = 0u64;
+    let mut payload_bytes = 0u64;
+    let mut entry_point: Option<String> = None;
+    let mut saw_term = false;
+
+    for (line_idx, raw_line) in text.lines().enumerate() {
+        let line_no = line_idx + 1;
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if saw_term {
+            return Err(format!(
+                "S-Record line {line_no}: unexpected record after terminator (S7/S8/S9)"
+            ));
+        }
+        let Some(rest) = line.strip_prefix('S') else {
+            return Err(format!("S-Record line {line_no}: missing leading `S`"));
+        };
+        let Some(&type_ch) = rest.as_bytes().first() else {
+            return Err(format!("S-Record line {line_no}: missing record type"));
+        };
+        if !type_ch.is_ascii_digit() {
+            return Err(format!(
+                "S-Record line {line_no}: invalid record type `{}`",
+                char::from(type_ch)
+            ));
+        }
+        let rec_type = type_ch - b'0';
+        let hex_body = &rest[1..];
+        if hex_body.len() < 8 || !hex_body.len().is_multiple_of(2) {
+            return Err(format!(
+                "S-Record line {line_no}: invalid record length ({} hex chars)",
+                hex_body.len()
+            ));
+        }
+        let mut parsed = Vec::with_capacity(hex_body.len() / 2);
+        for chunk in hex_body.as_bytes().as_chunks::<2>().0 {
+            let s = std::str::from_utf8(chunk)
+                .map_err(|_| format!("S-Record line {line_no}: non-ASCII hex"))?;
+            let b = u8::from_str_radix(s, 16)
+                .map_err(|_| format!("S-Record line {line_no}: invalid hex byte `{s}`"))?;
+            parsed.push(b);
+        }
+        let byte_count = usize::from(parsed[0]);
+        if byte_count != parsed.len() - 1 {
+            return Err(format!(
+                "S-Record line {line_no}: count byte {byte_count} does not match remaining {} bytes",
+                parsed.len() - 1
+            ));
+        }
+        let sum = parsed.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        if sum != 0xFF {
+            return Err(format!(
+                "S-Record line {line_no}: checksum failed (sum={sum:#04x}, expected 0xff)"
+            ));
+        }
+        let addr_len: usize = match rec_type {
+            0 | 1 | 5 | 9 => 2,
+            2 | 6 | 8 => 3,
+            3 | 7 => 4,
+            other => {
+                return Err(format!(
+                    "S-Record line {line_no}: unsupported record type S{other}"
+                ));
+            }
+        };
+        if byte_count < addr_len + 1 {
+            return Err(format!(
+                "S-Record line {line_no}: S{rec_type} count {byte_count} too small for {addr_len}-byte address + checksum"
+            ));
+        }
+        let addr_slice = &parsed[1..1 + addr_len];
+        let payload = &parsed[1 + addr_len..parsed.len() - 1];
+        let mut addr: u32 = 0;
+        for &b in addr_slice {
+            addr = (addr << 8) | u32::from(b);
+        }
+        record_count += 1;
+        match rec_type {
+            0 => {}
+            1..=3 => {
+                data_records += 1;
+                payload_bytes = payload_bytes.saturating_add(payload.len() as u64);
+            }
+            5 | 6 => {
+                if !payload.is_empty() {
+                    return Err(format!(
+                        "S-Record line {line_no}: S{rec_type} count record must have 0 data bytes"
+                    ));
+                }
+                if u64::from(addr) != data_records {
+                    return Err(format!(
+                        "S-Record line {line_no}: S{rec_type} declares {addr} data records, saw {data_records}"
+                    ));
+                }
+            }
+            7..=9 => {
+                if !payload.is_empty() {
+                    return Err(format!(
+                        "S-Record line {line_no}: S{rec_type} terminator must have 0 data bytes"
+                    ));
+                }
+                entry_point = Some(format!("{addr:#010x}"));
+                saw_term = true;
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    if !saw_term {
+        return Err("S-Record image is missing start/terminator record (S7/S8/S9)".into());
+    }
+
+    Ok(ImageVerifyReport {
+        format: IMAGE_VERIFY_FORMAT.into(),
+        version: IMAGE_VERIFY_VERSION,
+        image_format: "srec".into(),
         size_bytes: bytes.len() as u64,
         sha256: sha256.into(),
         verified: true,
@@ -511,16 +652,18 @@ pub fn verify_image_bytes(
     let kind = match format.trim().to_ascii_lowercase().as_str() {
         "" | "auto" => detect_format(bytes)?,
         "hex" | "ihex" => "hex",
+        "srec" | "srecord" | "mot" => "srec",
         "uf2" => "uf2",
         "esp-bin" | "esp" | "espressif" => "esp-bin",
         other => {
             return Err(format!(
-                "unsupported firmware image format `{other}` (expected auto, hex, uf2, or esp-bin)"
+                "unsupported firmware image format `{other}` (expected auto, hex, srec, uf2, or esp-bin)"
             ));
         }
     };
     match kind {
         "hex" => verify_intel_hex(bytes, sha256),
+        "srec" => verify_srec(bytes, sha256),
         "uf2" => verify_uf2(bytes, sha256, expected_uf2_family_id),
         "esp-bin" => verify_esp_bin(bytes, sha256),
         _ => unreachable!(),
