@@ -22,6 +22,7 @@ mod bundle_check;
 mod collect;
 mod delta;
 mod firmware;
+mod fleet_diff;
 mod masking;
 mod model;
 mod release;
@@ -38,6 +39,11 @@ pub use bundle_check::{
 pub use firmware::{
     ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
     ImageManifestEntry, report_firmware,
+};
+pub use fleet_diff::{
+    BoardChangeKind, BoardSizeDelta, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FleetMetricDelta,
+    FleetSizeDiff, check_fleet_regression, diff_bundles, render_fleet_diff_markdown,
+    size_fleet_diff,
 };
 pub use masking::{MASK, is_secret_name, mask_url, mask_value};
 pub use model::{
@@ -79,12 +85,13 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 5] = [
+pub const NODES: [&NodeRecord; 6] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
+    &fleet_diff::SIZE_FLEET_DIFF_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
