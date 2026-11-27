@@ -19,10 +19,15 @@
 
 mod collect;
 mod delta;
+mod firmware;
 mod masking;
 mod model;
 mod render;
 
+pub use firmware::{
+    ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
+    ImageManifestEntry, report_firmware,
+};
 pub use masking::{MASK, is_secret_name, mask_url, mask_value};
 pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
@@ -62,7 +67,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 1] = [&REPORT_BUILD_NODE];
+pub const NODES: [&NodeRecord; 2] = [&REPORT_BUILD_NODE, &firmware::REPORT_FIRMWARE_NODE];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.
 pub fn report_layers(
