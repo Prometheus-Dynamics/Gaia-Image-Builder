@@ -1,0 +1,445 @@
+//! Tests for `gaia.size.elf` and `gaia_size::elf`: ELF32/ELF64 (LE & BE)
+//! section classification, PT_LOAD fallback, top-N symbol sorting, flash/RAM
+//! budget enforcement, store caching, and byte-reproducibility across fresh
+//! stores.
+
+use gaia_size::{ElfReport, SectionCategory, size_elf};
+use gaia_step::{Ctx, logs_dir, step_records};
+use gaia_store::Store;
+use gaia_types::{ArtifactKind, Tree};
+use std::path::Path;
+
+struct SecSpec<'a> {
+    name: &'a str,
+    kind: u32,
+    flags: u64,
+    addr: u64,
+    size: u64,
+    data: Vec<u8>,
+    link: u32,
+    entsize: u64,
+}
+
+fn push_strtab(buf: &mut Vec<u8>, s: &str) -> u32 {
+    let off = buf.len() as u32;
+    buf.extend_from_slice(s.as_bytes());
+    buf.push(0);
+    off
+}
+
+/// Builds a valid ELF32 (LE) or ELF64 (BE) binary with real `.text`, `.rodata`,
+/// `.data`, `.bss`, `.stack`, `.symtab`, `.strtab`, and `.shstrtab` sections.
+fn build_synthetic_elf(is64: bool, big: bool) -> Vec<u8> {
+    let u16_b = |v: u16| {
+        if big {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let u32_b = |v: u32| {
+        if big {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    let u64_b = |v: u64| {
+        if big {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+
+    let mut strtab = vec![0u8];
+    let sym_main = push_strtab(&mut strtab, "main");
+    let sym_draw = push_strtab(&mut strtab, "render_frame");
+    let sym_lut = push_strtab(&mut strtab, "COLOR_LUT");
+    let sym_fb = push_strtab(&mut strtab, "FRAMEBUFFER");
+    let sym_file = push_strtab(&mut strtab, "main.rs");
+
+    // Section indices:
+    // 0: NULL, 1: .text, 2: .rodata, 3: .data, 4: .bss, 5: .stack,
+    // 6: .symtab, 7: .strtab, 8: .shstrtab
+    let mut symtab = Vec::new();
+    let add_sym = |buf: &mut Vec<u8>, name: u32, info: u8, shndx: u16, val: u64, size: u64| {
+        if is64 {
+            buf.extend_from_slice(&u32_b(name));
+            buf.push(info);
+            buf.push(0);
+            buf.extend_from_slice(&u16_b(shndx));
+            buf.extend_from_slice(&u64_b(val));
+            buf.extend_from_slice(&u64_b(size));
+        } else {
+            buf.extend_from_slice(&u32_b(name));
+            buf.extend_from_slice(&u32_b(val as u32));
+            buf.extend_from_slice(&u32_b(size as u32));
+            buf.push(info);
+            buf.push(0);
+            buf.extend_from_slice(&u16_b(shndx));
+        }
+    };
+    add_sym(&mut symtab, 0, 0, 0, 0, 0); // STN_UNDEF
+    add_sym(&mut symtab, sym_file, 4, 1, 0, 9999); // STT_FILE (must be ignored)
+    add_sym(&mut symtab, sym_main, 2, 1, 0x1000, 1200); // STT_FUNC in .text
+    add_sym(&mut symtab, sym_draw, 2, 1, 0x1500, 3200); // STT_FUNC in .text
+    add_sym(&mut symtab, sym_lut, 1, 2, 0x4000, 2048); // STT_OBJECT in .rodata
+    add_sym(&mut symtab, sym_fb, 1, 4, 0x2000_0400, 8192); // STT_OBJECT in .bss
+
+    let mut shstrtab = vec![0u8];
+    let mut specs = vec![
+        SecSpec {
+            name: "",
+            kind: 0,
+            flags: 0,
+            addr: 0,
+            size: 0,
+            data: Vec::new(),
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".text",
+            kind: 1,    // SHT_PROGBITS
+            flags: 0x6, // SHF_ALLOC | SHF_EXECINSTR
+            addr: 0x1000,
+            size: 4400,
+            data: vec![0x13; 4400],
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".rodata",
+            kind: 1,
+            flags: 0x2, // SHF_ALLOC
+            addr: 0x4000,
+            size: 2048,
+            data: vec![0xaa; 2048],
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".data",
+            kind: 1,
+            flags: 0x3, // SHF_ALLOC | SHF_WRITE
+            addr: 0x2000_0000,
+            size: 512,
+            data: vec![0x55; 512],
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".bss",
+            kind: 8,    // SHT_NOBITS
+            flags: 0x3, // SHF_ALLOC | SHF_WRITE
+            addr: 0x2000_0200,
+            size: 8192,
+            data: Vec::new(),
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".stack",
+            kind: 8,    // SHT_NOBITS
+            flags: 0x2, // SHF_ALLOC (non-writable reservation -> Other)
+            addr: 0x2000_4000,
+            size: 16384,
+            data: Vec::new(),
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".symtab",
+            kind: 2, // SHT_SYMTAB
+            flags: 0,
+            addr: 0,
+            size: symtab.len() as u64,
+            data: symtab,
+            link: 7,
+            entsize: if is64 { 24 } else { 16 },
+        },
+        SecSpec {
+            name: ".strtab",
+            kind: 3, // SHT_STRTAB
+            flags: 0,
+            addr: 0,
+            size: strtab.len() as u64,
+            data: strtab,
+            link: 0,
+            entsize: 0,
+        },
+        SecSpec {
+            name: ".shstrtab",
+            kind: 3,
+            flags: 0,
+            addr: 0,
+            size: 0,
+            data: Vec::new(),
+            link: 0,
+            entsize: 0,
+        },
+    ];
+    let mut name_offs = Vec::new();
+    for s in &specs {
+        name_offs.push(if s.name.is_empty() {
+            0
+        } else {
+            push_strtab(&mut shstrtab, s.name)
+        });
+    }
+    let last = specs.len() - 1;
+    specs[last].size = shstrtab.len() as u64;
+    specs[last].data = shstrtab;
+
+    let ehdr_size: usize = if is64 { 64 } else { 52 };
+    let shentsize: u16 = if is64 { 64 } else { 40 };
+    let mut out = vec![0u8; ehdr_size];
+    let mut offsets = Vec::with_capacity(specs.len());
+    for s in &specs {
+        if s.data.is_empty() {
+            offsets.push(0u64);
+        } else {
+            offsets.push(out.len() as u64);
+            out.extend_from_slice(&s.data);
+        }
+    }
+    let shoff = out.len() as u64;
+    for (i, s) in specs.iter().enumerate() {
+        if is64 {
+            out.extend_from_slice(&u32_b(name_offs[i]));
+            out.extend_from_slice(&u32_b(s.kind));
+            out.extend_from_slice(&u64_b(s.flags));
+            out.extend_from_slice(&u64_b(s.addr));
+            out.extend_from_slice(&u64_b(offsets[i]));
+            out.extend_from_slice(&u64_b(s.size));
+            out.extend_from_slice(&u32_b(s.link));
+            out.extend_from_slice(&u32_b(0));
+            out.extend_from_slice(&u64_b(4));
+            out.extend_from_slice(&u64_b(s.entsize));
+        } else {
+            out.extend_from_slice(&u32_b(name_offs[i]));
+            out.extend_from_slice(&u32_b(s.kind));
+            out.extend_from_slice(&u32_b(s.flags as u32));
+            out.extend_from_slice(&u32_b(s.addr as u32));
+            out.extend_from_slice(&u32_b(offsets[i] as u32));
+            out.extend_from_slice(&u32_b(s.size as u32));
+            out.extend_from_slice(&u32_b(s.link));
+            out.extend_from_slice(&u32_b(0));
+            out.extend_from_slice(&u32_b(4));
+            out.extend_from_slice(&u32_b(s.entsize as u32));
+        }
+    }
+
+    // Write ELF header.
+    let mut hdr = Vec::with_capacity(ehdr_size);
+    hdr.extend_from_slice(&[
+        0x7f,
+        b'E',
+        b'L',
+        b'F',
+        if is64 { 2 } else { 1 },
+        if big { 2 } else { 1 },
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]);
+    hdr.extend_from_slice(&u16_b(2)); // ET_EXEC
+    hdr.extend_from_slice(&u16_b(243)); // EM_RISCV
+    hdr.extend_from_slice(&u32_b(1));
+    if is64 {
+        hdr.extend_from_slice(&u64_b(0x1000));
+        hdr.extend_from_slice(&u64_b(0));
+        hdr.extend_from_slice(&u64_b(shoff));
+        hdr.extend_from_slice(&u32_b(0));
+        hdr.extend_from_slice(&u16_b(ehdr_size as u16));
+        hdr.extend_from_slice(&u16_b(0));
+        hdr.extend_from_slice(&u16_b(0));
+        hdr.extend_from_slice(&u16_b(shentsize));
+        hdr.extend_from_slice(&u16_b(specs.len() as u16));
+        hdr.extend_from_slice(&u16_b(last as u16));
+    } else {
+        hdr.extend_from_slice(&u32_b(0x1000));
+        hdr.extend_from_slice(&u32_b(0));
+        hdr.extend_from_slice(&u32_b(shoff as u32));
+        hdr.extend_from_slice(&u32_b(0));
+        hdr.extend_from_slice(&u16_b(ehdr_size as u16));
+        hdr.extend_from_slice(&u16_b(0));
+        hdr.extend_from_slice(&u16_b(0));
+        hdr.extend_from_slice(&u16_b(shentsize));
+        hdr.extend_from_slice(&u16_b(specs.len() as u16));
+        hdr.extend_from_slice(&u16_b(last as u16));
+    }
+    out[..ehdr_size].copy_from_slice(&hdr);
+    out
+}
+
+fn put_tree(store: &Store, files: &[(&str, &[u8])]) -> Tree {
+    let dir = tempfile::tempdir().expect("tree dir");
+    for (rel, bytes) in files {
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, bytes).expect("write");
+    }
+    Tree {
+        object: store.put_tree(dir.path()).expect("put_tree").into(),
+        entries: Vec::new(),
+    }
+}
+
+#[test]
+fn parses_elf32_le_and_elf64_be_sections_and_top_symbols() {
+    for (is64, big, class, endian) in [(false, false, "elf32", "le"), (true, true, "elf64", "be")] {
+        let bytes = build_synthetic_elf(is64, big);
+        let report = gaia_size::elf::analyze("bin/fw", "deadbeef", &bytes, 3).expect("analyze");
+        assert_eq!(report.class, class);
+        assert_eq!(report.endian, endian);
+        assert_eq!(report.machine, 243);
+        assert_eq!(report.text_bytes, 4400);
+        assert_eq!(report.rodata_bytes, 2048);
+        assert_eq!(report.data_bytes, 512);
+        assert_eq!(report.bss_bytes, 8192);
+        assert_eq!(report.flash_bytes, 4400 + 2048 + 512);
+        assert_eq!(report.ram_bytes, 512 + 8192);
+        assert!(
+            report
+                .sections
+                .iter()
+                .any(|s| s.name == ".stack" && s.category == SectionCategory::Other),
+            "non-writable NOBITS .stack is listed as Other"
+        );
+        // Top 3 symbols sorted by size desc (STT_FILE excluded).
+        let names: Vec<(&str, u64)> = report
+            .top_symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.size))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("FRAMEBUFFER", 8192),
+                ("render_frame", 3200),
+                ("COLOR_LUT", 2048)
+            ]
+        );
+        let rendered = gaia_size::render_text(&report);
+        assert!(rendered.contains("flash:  6960 bytes"), "{rendered}");
+        assert!(rendered.contains("ram:    8704 bytes"), "{rendered}");
+        assert!(rendered.contains("FRAMEBUFFER"), "{rendered}");
+    }
+}
+
+#[test]
+fn falls_back_to_pt_load_when_section_headers_are_absent_and_refuses_junk() {
+    let mut elf = Vec::new();
+    elf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    elf.extend_from_slice(&2u16.to_le_bytes());
+    elf.extend_from_slice(&243u16.to_le_bytes());
+    elf.extend_from_slice(&1u32.to_le_bytes());
+    elf.extend_from_slice(&0x1000u32.to_le_bytes());
+    elf.extend_from_slice(&52u32.to_le_bytes()); // phoff
+    elf.extend_from_slice(&0u32.to_le_bytes()); // shoff
+    elf.extend_from_slice(&0u32.to_le_bytes());
+    elf.extend_from_slice(&52u16.to_le_bytes());
+    elf.extend_from_slice(&32u16.to_le_bytes());
+    elf.extend_from_slice(&2u16.to_le_bytes()); // 2 program headers
+    elf.extend_from_slice(&0u16.to_le_bytes());
+    elf.extend_from_slice(&0u16.to_le_bytes());
+    elf.extend_from_slice(&0u16.to_le_bytes());
+    // PT_LOAD 0: RX text 1024 B
+    elf.extend_from_slice(&1u32.to_le_bytes());
+    elf.extend_from_slice(&0u32.to_le_bytes());
+    elf.extend_from_slice(&0x1000u32.to_le_bytes());
+    elf.extend_from_slice(&0x1000u32.to_le_bytes());
+    elf.extend_from_slice(&1024u32.to_le_bytes());
+    elf.extend_from_slice(&1024u32.to_le_bytes());
+    elf.extend_from_slice(&5u32.to_le_bytes());
+    elf.extend_from_slice(&4u32.to_le_bytes());
+    // PT_LOAD 1: RW data 256 B + bss 768 B (memsz 1024 B)
+    elf.extend_from_slice(&1u32.to_le_bytes());
+    elf.extend_from_slice(&0u32.to_le_bytes());
+    elf.extend_from_slice(&0x2000_0000u32.to_le_bytes());
+    elf.extend_from_slice(&0x2000_0000u32.to_le_bytes());
+    elf.extend_from_slice(&256u32.to_le_bytes());
+    elf.extend_from_slice(&1024u32.to_le_bytes());
+    elf.extend_from_slice(&6u32.to_le_bytes());
+    elf.extend_from_slice(&4u32.to_le_bytes());
+
+    let report = gaia_size::elf::analyze("app", "00", &elf, 5).expect("PT_LOAD fallback");
+    assert_eq!(report.text_bytes, 1024);
+    assert_eq!(report.data_bytes, 256);
+    assert_eq!(report.bss_bytes, 768);
+    assert_eq!(report.flash_bytes, 1280);
+    assert_eq!(report.ram_bytes, 1024);
+    assert!(report.top_symbols.is_empty());
+
+    assert!(gaia_size::elf::analyze("bad", "00", b"not-an-elf", 5).is_err());
+    assert!(gaia_size::elf::analyze("short", "00", b"\x7fELF\x01\x01", 5).is_err());
+}
+
+#[test]
+fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
+    let bytes = build_synthetic_elf(false, false);
+    let work = tempfile::tempdir().expect("tempdir");
+    let store_a_path = work.path().join("a/store");
+    let store_b_path = work.path().join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let tree_a = put_tree(&store_a, &[("bin/app", &bytes)]);
+    let tree_b = put_tree(&store_b, &[("bin/app", &bytes)]);
+
+    let run = |store_dir: &Path, tree: Tree, max_flash: u64, max_ram: u64| {
+        size_elf(
+            &store_dir.display().to_string(),
+            tree,
+            "",
+            max_flash,
+            max_ram,
+            10,
+            &Ctx::new(),
+        )
+    };
+
+    let (rep_a1, sum_a1) = run(&store_a_path, tree_a.clone(), 8192, 16384).expect("within budget");
+    assert_eq!(rep_a1.kind, ArtifactKind::Other("report".into()));
+    assert_eq!(sum_a1.kind, ArtifactKind::Other("text".into()));
+
+    let (rep_a2, sum_a2) = run(&store_a_path, tree_a.clone(), 8192, 16384).expect("cache hit");
+    assert_eq!(rep_a1.object, rep_a2.object);
+    assert_eq!(sum_a1.object, sum_a2.object);
+
+    let (rep_b, sum_b) = run(&store_b_path, tree_b, 8192, 16384).expect("fresh store");
+    assert_eq!(rep_a1.object, rep_b.object);
+    assert_eq!(sum_a1.object, sum_b.object);
+
+    let parsed: ElfReport = serde_json::from_slice(
+        &std::fs::read(rep_a1.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert_eq!(parsed.flash_bytes, 6960);
+    assert_eq!(parsed.ram_bytes, 8704);
+
+    let records = step_records(&logs_dir(&store_a));
+    let made: Vec<bool> = records.iter().map(|r| r.made).collect();
+    assert_eq!(made, [true, false]);
+
+    // Over flash budget fails naming the budget and top symbols.
+    let err = run(&store_a_path, tree_a.clone(), 4096, 0).expect_err("over flash");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("max_flash_bytes") && msg.contains("FRAMEBUFFER"),
+        "{msg}"
+    );
+
+    // Over RAM budget fails naming the budget.
+    let err = run(&store_a_path, tree_a, 0, 4096).expect_err("over ram");
+    let msg = err.to_string();
+    assert!(msg.contains("max_ram_bytes"), "{msg}");
+}

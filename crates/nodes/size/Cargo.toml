@@ -15,6 +15,7 @@ daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git
 daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
 gaia-describe = { path = "../../core/describe" }
 gaia-step = { path = "../../core/step" }
+gaia-store = { path = "../../core/store" }
 gaia-types = { path = "../../core/types" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

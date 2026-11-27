@@ -1213,6 +1213,7 @@ dependencies = [
  "daedalus-types",
  "gaia-describe",
  "gaia-step",
+ "gaia-store",
  "gaia-types",
  "serde",
  "serde_json",

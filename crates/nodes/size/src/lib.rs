@@ -12,11 +12,20 @@
 //! text such as `"64M"`, as the descriptions write them. Budgets are inclusive:
 //! a size equal to its budget is within it.
 
+//! - **`gaia.size.elf`**: analyzes a bare-metal ELF's sections (`.text`,
+//!   `.rodata`, `.data`, `.bss`) and top-N largest symbols, checks optional
+//!   flash and static-RAM budgets, and emits deterministic JSON and text
+//!   reports.
+
 mod budget;
+pub mod elf;
+mod elf_node;
 
 pub use budget::{Budget, size_budget};
+pub use elf::{ElfReport, SectionCategory, SectionSummary, SymbolSummary, render_text};
+pub use elf_node::size_elf;
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 1] = [&budget::SIZE_BUDGET_NODE];
+pub const NODES: [&NodeRecord; 2] = [&budget::SIZE_BUDGET_NODE, &elf_node::SIZE_ELF_NODE];

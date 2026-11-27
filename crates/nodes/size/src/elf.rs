@@ -1,0 +1,614 @@
+//! Pure-Rust ELF32/ELF64 section and symbol analyzer for bare-metal firmware.
+//!
+//! Reads bytes only and runs no external tool. Supports ELF32 and ELF64,
+//! little- and big-endian. Every read is bounds-checked, so a truncated or
+//! malformed file is an error, never a panic.
+//!
+//! Allocated (`SHF_ALLOC`) sections are classified by standard ELF flags and
+//! types:
+//! - **`text`**: `SHF_EXECINSTR`, non-`SHT_NOBITS` (contributes to flash).
+//! - **`rodata`**: read-only, non-exec, non-`SHT_NOBITS` (contributes to flash).
+//! - **`data`**: `SHF_WRITE`, non-`SHT_NOBITS` (contributes to flash and static RAM).
+//! - **`bss`**: `SHF_WRITE`, `SHT_NOBITS` (contributes to static RAM).
+//! - **`other`**: remaining `SHF_ALLOC` sections (such as non-writable `NOBITS`
+//!   stack/gap reservations); listed in `sections` without inflating flash or RAM.
+//!
+//! When an ELF has no section header table (`e_shnum == 0`), falls back to
+//! `PT_LOAD` program headers.
+
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+
+/// Schema name for [`ElfReport`].
+pub const FORMAT: &str = "gaia.elf-size";
+/// Schema version for [`ElfReport`].
+pub const VERSION: u32 = 1;
+
+const SHT_SYMTAB: u32 = 2;
+const SHT_NOBITS: u32 = 8;
+const PT_LOAD: u32 = 1;
+
+const SHF_WRITE: u64 = 0x1;
+const SHF_ALLOC: u64 = 0x2;
+const SHF_EXECINSTR: u64 = 0x4;
+
+const PF_X: u32 = 0x1;
+const PF_W: u32 = 0x2;
+
+const STT_NOTYPE: u8 = 0;
+const STT_OBJECT: u8 = 1;
+const STT_FUNC: u8 = 2;
+const SHN_LORESERVE: u16 = 0xff00;
+
+/// How an allocated section contributes to flash and static RAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SectionCategory {
+    Text,
+    Rodata,
+    Data,
+    Bss,
+    Other,
+}
+
+impl SectionCategory {
+    /// Lowercase category name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Rodata => "rodata",
+            Self::Data => "data",
+            Self::Bss => "bss",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// One allocated section (or `PT_LOAD` segment when section headers are absent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionSummary {
+    pub name: String,
+    pub category: SectionCategory,
+    pub addr: u64,
+    pub size: u64,
+}
+
+/// One symbol from `SHT_SYMTAB` belonging to an allocated section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolSummary {
+    pub name: String,
+    pub section: String,
+    pub category: SectionCategory,
+    pub size: u64,
+}
+
+/// Deterministic ELF size & symbol report (`elf-size.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElfReport {
+    pub format: String,
+    pub version: u32,
+    pub elf: String,
+    pub elf_sha256: String,
+    pub elf_bytes: u64,
+    pub class: String,
+    pub endian: String,
+    pub machine: u16,
+    pub text_bytes: u64,
+    pub rodata_bytes: u64,
+    pub data_bytes: u64,
+    pub bss_bytes: u64,
+    pub flash_bytes: u64,
+    pub ram_bytes: u64,
+    pub sections: Vec<SectionSummary>,
+    pub top_symbols: Vec<SymbolSummary>,
+}
+
+/// Analyzes an ELF binary's sections and (when present) symbol table.
+pub fn analyze(
+    elf_rel: &str,
+    elf_sha256: &str,
+    bytes: &[u8],
+    top_symbols: usize,
+) -> Result<ElfReport, String> {
+    if bytes.len() < 52 || !bytes.starts_with(b"\x7fELF") {
+        return Err(format!("`{elf_rel}` is not an ELF file"));
+    }
+    let is64 = match bytes.get(4) {
+        Some(1) => false,
+        Some(2) => true,
+        _ => return Err("unknown ELF class".into()),
+    };
+    let big = match bytes.get(5) {
+        Some(1) => false,
+        Some(2) => true,
+        _ => return Err("unknown ELF byte order".into()),
+    };
+    let r = Reader { bytes, big };
+    let machine = r.u16(18)?;
+    let (phoff, shoff, phentsize, phnum, shentsize, shnum, shstrndx) = if is64 {
+        (
+            r.u64(32)?,
+            r.u64(40)?,
+            u64::from(r.u16(54)?),
+            usize::from(r.u16(56)?),
+            u64::from(r.u16(58)?),
+            usize::from(r.u16(60)?),
+            usize::from(r.u16(62)?),
+        )
+    } else {
+        (
+            u64::from(r.u32(28)?),
+            u64::from(r.u32(32)?),
+            u64::from(r.u16(42)?),
+            usize::from(r.u16(44)?),
+            u64::from(r.u16(46)?),
+            usize::from(r.u16(48)?),
+            usize::from(r.u16(50)?),
+        )
+    };
+
+    let (sections, symbols) = if shnum > 0 {
+        parse_sections(&r, is64, shoff, shentsize, shnum, shstrndx, top_symbols)?
+    } else {
+        (
+            parse_program_headers(&r, is64, phoff, phentsize, phnum)?,
+            Vec::new(),
+        )
+    };
+
+    let mut text_bytes = 0u64;
+    let mut rodata_bytes = 0u64;
+    let mut data_bytes = 0u64;
+    let mut bss_bytes = 0u64;
+    for s in &sections {
+        match s.category {
+            SectionCategory::Text => text_bytes = text_bytes.saturating_add(s.size),
+            SectionCategory::Rodata => rodata_bytes = rodata_bytes.saturating_add(s.size),
+            SectionCategory::Data => data_bytes = data_bytes.saturating_add(s.size),
+            SectionCategory::Bss => bss_bytes = bss_bytes.saturating_add(s.size),
+            SectionCategory::Other => {}
+        }
+    }
+    let flash_bytes = text_bytes
+        .saturating_add(rodata_bytes)
+        .saturating_add(data_bytes);
+    let ram_bytes = data_bytes.saturating_add(bss_bytes);
+
+    Ok(ElfReport {
+        format: FORMAT.into(),
+        version: VERSION,
+        elf: elf_rel.into(),
+        elf_sha256: elf_sha256.into(),
+        elf_bytes: bytes.len() as u64,
+        class: if is64 { "elf64" } else { "elf32" }.into(),
+        endian: if big { "be" } else { "le" }.into(),
+        machine,
+        text_bytes,
+        rodata_bytes,
+        data_bytes,
+        bss_bytes,
+        flash_bytes,
+        ram_bytes,
+        sections,
+        top_symbols: symbols,
+    })
+}
+
+/// Checks `report` against optional flash and static-RAM budgets (`0` = unset).
+pub fn check_budget(
+    report: &ElfReport,
+    max_flash_bytes: u64,
+    max_ram_bytes: u64,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    if max_flash_bytes > 0 && report.flash_bytes > max_flash_bytes {
+        problems.push(format!(
+            "flash usage is {} bytes (text {} + rodata {} + data {}), over max_flash_bytes ({max_flash_bytes}) by {} bytes",
+            report.flash_bytes,
+            report.text_bytes,
+            report.rodata_bytes,
+            report.data_bytes,
+            report.flash_bytes - max_flash_bytes
+        ));
+    }
+    if max_ram_bytes > 0 && report.ram_bytes > max_ram_bytes {
+        problems.push(format!(
+            "static RAM usage is {} bytes (data {} + bss {}), over max_ram_bytes ({max_ram_bytes}) by {} bytes",
+            report.ram_bytes,
+            report.data_bytes,
+            report.bss_bytes,
+            report.ram_bytes - max_ram_bytes
+        ));
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let mut msg = format!("{} over budget for `{}`:", problems.len(), report.elf);
+    for p in &problems {
+        let _ = write!(msg, "\n  - {p}");
+    }
+    if !report.top_symbols.is_empty() {
+        msg.push_str("\nlargest symbols:");
+        for sym in report.top_symbols.iter().take(5) {
+            let _ = write!(
+                msg,
+                "\n  - {} ({}, {}): {} bytes",
+                sym.name,
+                sym.section,
+                sym.category.as_str(),
+                sym.size
+            );
+        }
+    }
+    Err(msg)
+}
+
+/// Renders an [`ElfReport`] as a deterministic plain-text table.
+pub fn render_text(report: &ElfReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "elf:    {}", report.elf);
+    let _ = writeln!(out, "sha256: {}", report.elf_sha256);
+    let _ = writeln!(
+        out,
+        "format: {} {} machine={}",
+        report.class, report.endian, report.machine
+    );
+    let _ = writeln!(
+        out,
+        "flash:  {} bytes (text {} + rodata {} + data {})",
+        report.flash_bytes, report.text_bytes, report.rodata_bytes, report.data_bytes
+    );
+    let _ = writeln!(
+        out,
+        "ram:    {} bytes (data {} + bss {})",
+        report.ram_bytes, report.data_bytes, report.bss_bytes
+    );
+    if !report.sections.is_empty() {
+        out.push_str("\nsections:\n");
+        for s in &report.sections {
+            let _ = writeln!(
+                out,
+                "  {:<24} {:<6} {:#010x} {:>10} bytes",
+                s.name,
+                s.category.as_str(),
+                s.addr,
+                s.size
+            );
+        }
+    }
+    if !report.top_symbols.is_empty() {
+        out.push_str("\nlargest symbols:\n");
+        for sym in &report.top_symbols {
+            let _ = writeln!(
+                out,
+                "  {:>10} bytes  {:<6} {:<16} {}",
+                sym.size,
+                sym.category.as_str(),
+                sym.section,
+                sym.name
+            );
+        }
+    }
+    out
+}
+
+struct RawSection {
+    name_off: u32,
+    kind: u32,
+    flags: u64,
+    addr: u64,
+    offset: u64,
+    size: u64,
+    link: u32,
+    entsize: u64,
+}
+
+fn classify_section(kind: u32, flags: u64) -> Option<SectionCategory> {
+    if flags & SHF_ALLOC == 0 {
+        return None;
+    }
+    if kind == SHT_NOBITS {
+        if flags & SHF_WRITE != 0 {
+            Some(SectionCategory::Bss)
+        } else {
+            Some(SectionCategory::Other)
+        }
+    } else if flags & SHF_EXECINSTR != 0 {
+        Some(SectionCategory::Text)
+    } else if flags & SHF_WRITE != 0 {
+        Some(SectionCategory::Data)
+    } else {
+        Some(SectionCategory::Rodata)
+    }
+}
+
+fn parse_sections(
+    r: &Reader<'_>,
+    is64: bool,
+    shoff: u64,
+    shentsize: u64,
+    shnum: usize,
+    shstrndx: usize,
+    top_symbols: usize,
+) -> Result<(Vec<SectionSummary>, Vec<SymbolSummary>), String> {
+    let min_size = if is64 { 64 } else { 40 };
+    if shentsize < min_size {
+        return Err("section header entries are too small".into());
+    }
+    let mut raw = Vec::with_capacity(shnum);
+    for index in 0..shnum {
+        let at = shoff
+            .checked_add((index as u64).checked_mul(shentsize).ok_or("overflow")?)
+            .ok_or("overflow")?;
+        raw.push(if is64 {
+            RawSection {
+                name_off: r.u32(at)?,
+                kind: r.u32(at + 4)?,
+                flags: r.u64(at + 8)?,
+                addr: r.u64(at + 16)?,
+                offset: r.u64(at + 24)?,
+                size: r.u64(at + 32)?,
+                link: r.u32(at + 40)?,
+                entsize: r.u64(at + 56)?,
+            }
+        } else {
+            RawSection {
+                name_off: r.u32(at)?,
+                kind: r.u32(at + 4)?,
+                flags: u64::from(r.u32(at + 8)?),
+                addr: u64::from(r.u32(at + 12)?),
+                offset: u64::from(r.u32(at + 16)?),
+                size: u64::from(r.u32(at + 20)?),
+                link: r.u32(at + 24)?,
+                entsize: u64::from(r.u32(at + 36)?),
+            }
+        });
+    }
+
+    let shstrtab = raw.get(shstrndx);
+    let section_name = |sec: &RawSection| -> Result<String, String> {
+        let Some(table) = shstrtab else {
+            return Ok(String::new());
+        };
+        let off = u64::from(sec.name_off);
+        if off >= table.size {
+            return Ok(String::new());
+        }
+        let pos = table.offset.checked_add(off).ok_or("overflow")?;
+        r.cstring(pos, table.size - off)
+    };
+
+    let mut names = Vec::with_capacity(raw.len());
+    let mut categories: Vec<Option<SectionCategory>> = Vec::with_capacity(raw.len());
+    let mut summaries = Vec::new();
+    for sec in &raw {
+        let name = section_name(sec)?;
+        let cat = classify_section(sec.kind, sec.flags);
+        if let Some(category) = cat
+            && sec.size > 0
+        {
+            summaries.push(SectionSummary {
+                name: name.clone(),
+                category,
+                addr: sec.addr,
+                size: sec.size,
+            });
+        }
+        names.push(name);
+        categories.push(cat);
+    }
+    summaries.sort_by(|a, b| {
+        a.category
+            .cmp(&b.category)
+            .then_with(|| a.addr.cmp(&b.addr))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let mut symbols = Vec::new();
+    if top_symbols > 0
+        && let Some(symtab) = raw.iter().find(|s| s.kind == SHT_SYMTAB)
+        && let Some(strtab) = raw.get(symtab.link as usize)
+    {
+        let entry_size = if symtab.entsize > 0 {
+            symtab.entsize
+        } else if is64 {
+            24
+        } else {
+            16
+        };
+        let min_sym = if is64 { 24 } else { 16 };
+        if entry_size >= min_sym {
+            let count = symtab.size / entry_size;
+            for idx in 0..count {
+                let at = symtab
+                    .offset
+                    .checked_add(idx.checked_mul(entry_size).ok_or("overflow")?)
+                    .ok_or("overflow")?;
+                let (st_name, st_info, st_shndx, st_size) = if is64 {
+                    (r.u32(at)?, r.u8(at + 4)?, r.u16(at + 6)?, r.u64(at + 16)?)
+                } else {
+                    (
+                        r.u32(at)?,
+                        r.u8(at + 12)?,
+                        r.u16(at + 14)?,
+                        u64::from(r.u32(at + 8)?),
+                    )
+                };
+                if st_size == 0 || st_shndx == 0 || st_shndx >= SHN_LORESERVE {
+                    continue;
+                }
+                let sym_type = st_info & 0x0f;
+                if !matches!(sym_type, STT_NOTYPE | STT_OBJECT | STT_FUNC) {
+                    continue;
+                }
+                let Some(Some(category)) = categories.get(usize::from(st_shndx)).copied() else {
+                    continue;
+                };
+                let name_off = u64::from(st_name);
+                if name_off >= strtab.size {
+                    continue;
+                }
+                let name = r.cstring(
+                    strtab.offset.checked_add(name_off).ok_or("overflow")?,
+                    strtab.size - name_off,
+                )?;
+                if name.is_empty() {
+                    continue;
+                }
+                let section = names
+                    .get(usize::from(st_shndx))
+                    .cloned()
+                    .unwrap_or_default();
+                symbols.push(SymbolSummary {
+                    name,
+                    section,
+                    category,
+                    size: st_size,
+                });
+            }
+            symbols.sort_by(|a, b| {
+                b.size
+                    .cmp(&a.size)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.section.cmp(&b.section))
+            });
+            symbols.truncate(top_symbols);
+        }
+    }
+
+    Ok((summaries, symbols))
+}
+
+fn parse_program_headers(
+    r: &Reader<'_>,
+    is64: bool,
+    phoff: u64,
+    phentsize: u64,
+    phnum: usize,
+) -> Result<Vec<SectionSummary>, String> {
+    let min_size = if is64 { 56 } else { 32 };
+    if phnum > 0 && phentsize < min_size {
+        return Err("program header entries are too small".into());
+    }
+    let mut out = Vec::new();
+    for index in 0..phnum {
+        let at = phoff
+            .checked_add((index as u64).checked_mul(phentsize).ok_or("overflow")?)
+            .ok_or("overflow")?;
+        let (p_type, p_flags, p_vaddr, p_filesz, p_memsz) = if is64 {
+            (
+                r.u32(at)?,
+                r.u32(at + 4)?,
+                r.u64(at + 16)?,
+                r.u64(at + 32)?,
+                r.u64(at + 40)?,
+            )
+        } else {
+            (
+                r.u32(at)?,
+                r.u32(at + 24)?,
+                u64::from(r.u32(at + 8)?),
+                u64::from(r.u32(at + 16)?),
+                u64::from(r.u32(at + 20)?),
+            )
+        };
+        if p_type != PT_LOAD {
+            continue;
+        }
+        if p_filesz > 0 {
+            let category = if p_flags & PF_X != 0 {
+                SectionCategory::Text
+            } else if p_flags & PF_W != 0 {
+                SectionCategory::Data
+            } else {
+                SectionCategory::Rodata
+            };
+            out.push(SectionSummary {
+                name: format!("PT_LOAD[{index}]"),
+                category,
+                addr: p_vaddr,
+                size: p_filesz,
+            });
+        }
+        let bss = p_memsz.saturating_sub(p_filesz);
+        if bss > 0 && p_flags & PF_W != 0 {
+            out.push(SectionSummary {
+                name: format!("PT_LOAD[{index}].bss"),
+                category: SectionCategory::Bss,
+                addr: p_vaddr.saturating_add(p_filesz),
+                size: bss,
+            });
+        }
+    }
+    Ok(out)
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    big: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn slice(&self, offset: u64, len: usize) -> Result<&'a [u8], String> {
+        let start = usize::try_from(offset).map_err(|_| "ELF offset overflow".to_string())?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| "ELF offset overflow".to_string())?;
+        self.bytes
+            .get(start..end)
+            .ok_or_else(|| "truncated ELF file".to_string())
+    }
+
+    fn u8(&self, offset: u64) -> Result<u8, String> {
+        Ok(self.slice(offset, 1)?[0])
+    }
+
+    fn u16(&self, offset: u64) -> Result<u16, String> {
+        let b: [u8; 2] = self
+            .slice(offset, 2)?
+            .try_into()
+            .map_err(|_| "truncated ELF u16".to_string())?;
+        Ok(if self.big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
+    }
+
+    fn u32(&self, offset: u64) -> Result<u32, String> {
+        let b: [u8; 4] = self
+            .slice(offset, 4)?
+            .try_into()
+            .map_err(|_| "truncated ELF u32".to_string())?;
+        Ok(if self.big {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    }
+
+    fn u64(&self, offset: u64) -> Result<u64, String> {
+        let b: [u8; 8] = self
+            .slice(offset, 8)?
+            .try_into()
+            .map_err(|_| "truncated ELF u64".to_string())?;
+        Ok(if self.big {
+            u64::from_be_bytes(b)
+        } else {
+            u64::from_le_bytes(b)
+        })
+    }
+
+    fn cstring(&self, offset: u64, limit: u64) -> Result<String, String> {
+        let start =
+            usize::try_from(offset).map_err(|_| "ELF string offset overflow".to_string())?;
+        let max_len = usize::try_from(limit).unwrap_or(usize::MAX);
+        let tail = self
+            .bytes
+            .get(start..)
+            .ok_or_else(|| "truncated ELF string table".to_string())?;
+        let window = &tail[..tail.len().min(max_len)];
+        let end = window.iter().position(|&b| b == 0).unwrap_or(window.len());
+        Ok(String::from_utf8_lossy(&window[..end]).into_owned())
+    }
+}
