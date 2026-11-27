@@ -59,9 +59,11 @@ use gaia_size::{
     BLOAT_DIFF_FORMAT, BLOAT_DIFF_VERSION, BenchCompareReport, BenchTrendReport, BloatDiffReport,
     DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT,
     FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport,
-    FleetBudgetCaps, FleetBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SectionMapReport,
-    check_fleet_bench, evaluate_bench_trend, evaluate_fleet_budget, firmware_bloat_diff,
-    firmware_section_map, report_bench_compare, size_diff,
+    FleetBudgetCaps, FleetBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION,
+    SYMBOL_AUDIT_FORMAT, SYMBOL_AUDIT_VERSION, SectionMapReport, SymbolAuditReport,
+    check_fleet_bench, check_symbol_audit, evaluate_bench_trend, evaluate_fleet_budget,
+    firmware_bloat_diff, firmware_section_map, firmware_symbol_audit, report_bench_compare,
+    size_diff,
 };
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -5462,6 +5464,9 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6008,7 +6013,28 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             &Ctx::new(),
         )
         .expect("sz rv");
-        let _ = arm_elf_art;
+
+        let (bloat_rep, _, bloat_svg) = firmware_bloat_diff(
+            sp,
+            arm_elf_art.clone(),
+            rv_elf_art.clone(),
+            -1,
+            -1,
+            true,
+            20,
+            &Ctx::new(),
+        )
+        .expect("bloat diff");
+        let (sym_audit_rep, _) = check_symbol_audit(
+            sp,
+            rv_elf_art.clone(),
+            "no-soft-f64,no-u64-div,no-i128-mul,no-core-fmt",
+            "",
+            "",
+            "",
+            &Ctx::new(),
+        )
+        .expect("symbol audit pass");
 
         let (repro_rep, _) = check_elf_repro(
             sp,
@@ -6198,6 +6224,9 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
                 web_bundle_manifest: Some(&web_man),
                 image_inspect: None,
                 image_inspect_svg: None,
+                bloat_diff: Some(&bloat_rep),
+                bloat_diff_svg: Some(&bloat_svg),
+                symbol_audit: Some(&sym_audit_rep),
             },
             &Ctx::new(),
         )
@@ -6205,6 +6234,16 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
 
         let rel_ver =
             check_release_verify(sp, rel.clone(), None, None, &Ctx::new()).expect("release verify");
+
+        let (pol, _) = evaluate_fleet_policy(
+            sp,
+            "matrix-fleet",
+            &[rel_ver.clone(), bloat_rep.clone(), sym_audit_rep.clone()],
+            "gaia.release-verify,gaia.bloat-diff,gaia.symbol-audit",
+            true,
+            &Ctx::new(),
+        )
+        .expect("matrix policy with bloat-diff & symbol-audit");
 
         let no_caps = FleetBudgetCaps {
             max_flash_growth_bytes: -1,
@@ -6246,7 +6285,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         let html = report_release_html(
             sp,
             rel.clone(),
-            None,
+            Some(&pol),
             Some(&bud),
             None,
             Some(&trend),
@@ -6258,6 +6297,9 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/web-bundle.json
             None,
             None,
+            None, // auto-loaded from release/bloat-diff.json
+            None, // auto-loaded from release/bloat-diff.svg
+            None, // auto-loaded from release/symbol-audit.json
             &Ctx::new(),
         )
         .expect("release html");
@@ -6278,17 +6320,28 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         )
         .expect("fleet matrix");
 
-        (rel_ver, html, mat_json, mat_md)
+        (rel, rel_ver, html, mat_json, mat_md, sym_audit_rep)
     };
 
-    let (rv_a, html_a, mat_a, md_a) = run(&store_a, &sa, false);
-    let (rv_b, html_b, mat_b, md_b) = run(&store_b, &sb, true);
+    let (rel_a, rv_a, html_a, mat_a, md_a, sa_a) = run(&store_a, &sa, false);
+    let (rel_b, rv_b, html_b, mat_b, md_b, sa_b) = run(&store_b, &sb, true);
 
     // Byte-for-byte cross-store & FanIn-order-independent reproducibility!
+    assert_eq!(rel_a.object, rel_b.object);
     assert_eq!(rv_a.object, rv_b.object);
     assert_eq!(html_a.object, html_b.object);
     assert_eq!(mat_a.object, mat_b.object);
     assert_eq!(md_a.object, md_b.object);
+    assert_eq!(sa_a.object, sa_b.object);
+
+    let sa_parsed: SymbolAuditReport = serde_json::from_slice(
+        &std::fs::read(sa_a.object.path_in(&store_a).expect("sa")).expect("read sa"),
+    )
+    .expect("parse sa");
+    assert_eq!(sa_parsed.format, SYMBOL_AUDIT_FORMAT);
+    assert_eq!(sa_parsed.version, SYMBOL_AUDIT_VERSION);
+    assert!(sa_parsed.passed);
+    assert_eq!(sa_parsed.offending_count, 0);
 
     let rv: ReleaseVerifyReport = serde_json::from_slice(
         &std::fs::read(rv_a.object.path_in(&store_a).expect("rv")).expect("read rv"),
@@ -6305,9 +6358,38 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert!(rv.web_bundle_manifest_verified);
     assert_eq!(rv.web_bundle_asset_count, Some(2));
     assert_eq!(rv.web_bundle_total_bytes, Some(61));
+    assert!(rv.bloat_diff_verified);
+    assert!(rv.bloat_diff_svg_verified);
+    assert!(rv.symbol_audit_verified);
+    assert_eq!(rv.symbol_audit_offending_count, Some(0));
 
     let html_text =
         std::fs::read_to_string(html_a.object.path_in(&store_a).expect("html")).expect("read html");
+    assert!(html_text.contains("POLICY PASS (3/3)"), "{html_text}");
+    assert!(html_text.contains("BLOAT: PASS"), "{html_text}");
+    assert!(
+        html_text.contains("SYM-AUDIT: PASS (0 offending)"),
+        "{html_text}"
+    );
+    assert!(
+        html_text.contains("ELF Symbol Bloat Diff &amp; Waterfall"),
+        "{html_text}"
+    );
+    assert!(
+        html_text.contains("Gaia ELF Flash Bloat Waterfall"),
+        "{html_text}"
+    );
+    assert!(
+        html_text.contains("ELF Hot-Path Symbol Audit"),
+        "{html_text}"
+    );
+    assert!(
+        html_text.contains("Zero forbidden symbols detected."),
+        "{html_text}"
+    );
+    assert!(!html_text.contains("<script"));
+    assert!(!html_text.contains("http://"));
+    assert!(!html_text.contains("https://"));
     assert!(html_text.contains("REPRO: PASS"), "{html_text}");
     assert!(
         html_text.contains("CLIP: corridor-r8 (160x120 R8, 2f)"),
@@ -6373,6 +6455,66 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert!(!md.contains("MIN (us)"));
     assert!(!md.contains("min (us)"));
     assert!(!md.contains(&root.display().to_string()));
+
+    // Fail-closed tampering proofs on bloat-diff.svg & symbol-audit.json in release dir:
+    let copy_rel = |dest: &Path| {
+        let src = rel_a.object.path_in(&store_a).expect("rel path");
+        std::fs::create_dir_all(dest.join("images")).expect("mkdir images");
+        for ent in std::fs::read_dir(&src).expect("read rel") {
+            let ent = ent.expect("ent");
+            let p = ent.path();
+            if p.is_file() {
+                gaia_store::copy_file(&p, dest.join(ent.file_name())).expect("cp rel file");
+            }
+        }
+        for ent in std::fs::read_dir(src.join("images")).expect("read images") {
+            let ent = ent.expect("ent");
+            gaia_store::copy_file(ent.path(), dest.join("images").join(ent.file_name()))
+                .expect("cp img");
+        }
+    };
+    let tamper_svg = root.join("tamper-bloat-svg");
+    copy_rel(&tamper_svg);
+    std::fs::write(
+        tamper_svg.join("bloat-diff.svg"),
+        "<svg><script>alert(1)</script></svg>",
+    )
+    .expect("tamper svg");
+    assert!(
+        verify_release_dir(&tamper_svg, None, None).is_err(),
+        "tampered bloat-diff.svg must fail release verification"
+    );
+
+    let tamper_audit = root.join("tamper-sym-audit");
+    copy_rel(&tamper_audit);
+    std::fs::write(tamper_audit.join("symbol-audit.json"), "{\"corrupt\":true}")
+        .expect("tamper audit");
+    assert!(
+        verify_release_dir(&tamper_audit, None, None).is_err(),
+        "tampered symbol-audit.json must fail release verification"
+    );
+
+    // Non-failing firmware_symbol_audit reproduces identically to check_symbol_audit on clean ELF:
+    let rv_elf_re = Artifact {
+        kind: ArtifactKind::parse("elf"),
+        object: store_a.put_file(&rv_elf_path).expect("put rv elf").into(),
+    };
+    let (sa_nf, _) = firmware_symbol_audit(
+        &sa,
+        rv_elf_re,
+        "no-soft-f64,no-u64-div,no-i128-mul,no-core-fmt",
+        "",
+        "",
+        "",
+        false,
+        &Ctx::new(),
+    )
+    .expect("non-failing symbol audit");
+    let sa_nf_parsed: SymbolAuditReport = serde_json::from_slice(
+        &std::fs::read(sa_nf.object.path_in(&store_a).expect("sa nf")).expect("read sa nf"),
+    )
+    .expect("parse sa nf");
+    assert_eq!(sa_nf_parsed, sa_parsed);
 }
 
 #[test]
@@ -7033,6 +7175,9 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
+        None,
+        None,
         None,
         None,
         None,

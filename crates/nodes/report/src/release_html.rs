@@ -22,8 +22,9 @@ use crate::flash_manifest::{FLASH_MANIFEST_FILE, FlashManifest};
 use crate::fleet_policy::FleetPolicyReport;
 use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
 use crate::release::{
-    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
-    IMAGE_INSPECT_SVG_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
+    ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
+    SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
@@ -38,7 +39,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 6;
+const RECIPE_VERSION: u32 = 7;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -168,6 +169,9 @@ pub struct ReleaseHtmlInputs<'a> {
     pub web_bundle_manifest: Option<&'a WebBundleManifest>,
     pub image_inspect: Option<&'a Value>,
     pub image_inspect_svg: Option<&'a str>,
+    pub bloat_diff: Option<&'a Value>,
+    pub bloat_diff_svg: Option<&'a str>,
+    pub symbol_audit: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -326,6 +330,42 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&fmt_bytes(used)),
             escape_html(&fmt_bytes(flash))
         );
+    }
+    if let Some(bd) = inputs.bloat_diff {
+        let ok = bd.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let fd = bd.get("flash_delta").and_then(Value::as_i64).unwrap_or(0);
+        let rd = bd.get("ram_delta").and_then(Value::as_i64).unwrap_or(0);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">BLOAT: {txt} (flash {fd:+} B, RAM {rd:+} B)</span> "
+        );
+    }
+    if let Some(sa) = inputs.symbol_audit {
+        let ok = sa.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let off = sa
+            .get("offending_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let off_b = sa
+            .get("offending_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if ok {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">SYM-AUDIT: PASS ({off} offending)</span> "
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">SYM-AUDIT: FAIL ({off} offending, {off_b} B)</span> "
+            );
+        }
     }
     if let Some(sbom) = inputs.sbom {
         let _ = write!(
@@ -1092,6 +1132,186 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6g) ELF Symbol Bloat Diff & Waterfall (`gaia.bloat-diff` v1 + `bloat-diff.svg`)
+    if inputs.bloat_diff.is_some() || inputs.bloat_diff_svg.is_some() {
+        let badge = inputs.bloat_diff.map(|bd| {
+            if bd.get("passed").and_then(Value::as_bool).unwrap_or(false) {
+                " <span class=\"pill pass\">PASS</span>"
+            } else {
+                " <span class=\"pill fail\">FAIL</span>"
+            }
+        });
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ELF Symbol Bloat Diff &amp; Waterfall (<code>gaia.bloat-diff</code> v1){}</h2>",
+            badge.unwrap_or("")
+        );
+        if let Some(bd) = inputs.bloat_diff {
+            let arch = bd.get("arch").and_then(Value::as_str).unwrap_or("-");
+            let fd = bd.get("flash_delta").and_then(Value::as_i64).unwrap_or(0);
+            let rd = bd.get("ram_delta").and_then(Value::as_i64).unwrap_or(0);
+            let td = bd.get("text_delta").and_then(Value::as_i64).unwrap_or(0);
+            let rod = bd.get("rodata_delta").and_then(Value::as_i64).unwrap_or(0);
+            let dad = bd.get("data_delta").and_then(Value::as_i64).unwrap_or(0);
+            let bsd = bd.get("bss_delta").and_then(Value::as_i64).unwrap_or(0);
+            let added = bd.get("added_count").and_then(Value::as_u64).unwrap_or(0);
+            let grown = bd.get("grown_count").and_then(Value::as_u64).unwrap_or(0);
+            let shrunk = bd.get("shrunk_count").and_then(Value::as_u64).unwrap_or(0);
+            let removed = bd.get("removed_count").and_then(Value::as_u64).unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "<p class=\"note\">Arch: <code>{}</code> | Flash: <code>{fd:+} B</code> | RAM: <code>{rd:+} B</code> | .text: <code>{td:+} B</code> | .rodata: <code>{rod:+} B</code> | .data: <code>{dad:+} B</code> | .bss: <code>{bsd:+} B</code> | Symbols: +{added} added, {grown} grown, {shrunk} shrunk, -{removed} removed</p>",
+                escape_html(arch)
+            );
+            if let Some(crates) = bd.get("crates").and_then(Value::as_array)
+                && !crates.is_empty()
+            {
+                out.push_str("<table><thead><tr><th>Crate</th><th class=\"num\">.text</th><th class=\"num\">.rodata</th><th class=\"num\">.data</th><th class=\"num\">.bss</th><th class=\"num\">Flash Delta (B)</th><th class=\"num\">RAM Delta (B)</th></tr></thead><tbody>\n");
+                for c in crates {
+                    let cname = c.get("name").and_then(Value::as_str).unwrap_or("-");
+                    let ct = c.get("text_delta").and_then(Value::as_i64).unwrap_or(0);
+                    let cro = c.get("rodata_delta").and_then(Value::as_i64).unwrap_or(0);
+                    let cda = c.get("data_delta").and_then(Value::as_i64).unwrap_or(0);
+                    let cbs = c.get("bss_delta").and_then(Value::as_i64).unwrap_or(0);
+                    let cfl = c.get("flash_delta").and_then(Value::as_i64).unwrap_or(0);
+                    let crm = c.get("ram_delta").and_then(Value::as_i64).unwrap_or(0);
+                    let _ = writeln!(
+                        out,
+                        "<tr><td><code>{}</code></td><td class=\"num\">{ct:+}</td><td class=\"num\">{cro:+}</td><td class=\"num\">{cda:+}</td><td class=\"num\">{cbs:+}</td><td class=\"num\">{cfl:+}</td><td class=\"num\">{crm:+}</td></tr>",
+                        escape_html(cname)
+                    );
+                }
+                out.push_str("</tbody></table>\n");
+            }
+            if let Some(top) = bd.get("top_changes").and_then(Value::as_array)
+                && !top.is_empty()
+            {
+                out.push_str(
+                    "<h3 style=\"margin:14px 0 8px;font-size:.96rem\">Top Changed Symbols</h3>\n",
+                );
+                out.push_str("<table><thead><tr><th>Status</th><th>Symbol</th><th>Crate</th><th>Section</th><th class=\"num\">Base (B)</th><th class=\"num\">Cand (B)</th><th class=\"num\">Delta (B)</th></tr></thead><tbody>\n");
+                for s in top {
+                    let st = s.get("status").and_then(Value::as_str).unwrap_or("-");
+                    let (scls, stxt) = match st {
+                        "added" => ("fail", "ADDED"),
+                        "grown" => ("warn", "GROWN"),
+                        "shrunk" => ("pass", "SHRUNK"),
+                        "removed" => ("pass", "REMOVED"),
+                        other => ("info", other),
+                    };
+                    let sname = s.get("name").and_then(Value::as_str).unwrap_or("-");
+                    let scrate = s.get("crate_name").and_then(Value::as_str).unwrap_or("-");
+                    let ssec = s.get("section").and_then(Value::as_str).unwrap_or("-");
+                    let sb = s.get("baseline_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let sc = s
+                        .get("candidate_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let sd = s.get("delta_bytes").and_then(Value::as_i64).unwrap_or(0);
+                    let _ = writeln!(
+                        out,
+                        "<tr><td><span class=\"pill {scls}\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{sb}</td><td class=\"num\">{sc}</td><td class=\"num\">{sd:+}</td></tr>",
+                        escape_html(stxt),
+                        escape_html(sname),
+                        escape_html(scrate),
+                        escape_html(ssec)
+                    );
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        if let Some(svg_raw) = inputs.bloat_diff_svg
+            && let Ok(clean_svg) = sanitize_inline_svg(svg_raw)
+        {
+            out.push_str("<div class=\"svg-wrap\">\n");
+            out.push_str(&clean_svg);
+            out.push_str("\n</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
+    // 6h) ELF Hot-Path Symbol Audit (`gaia.symbol-audit` v1)
+    if let Some(sa) = inputs.symbol_audit {
+        let ok = sa.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let arch = sa.get("arch").and_then(Value::as_str).unwrap_or("-");
+        let scanned = sa
+            .get("total_symbols_scanned")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let symtab = sa
+            .get("symtab_symbols")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dynsym = sa
+            .get("dynsym_symbols")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let off = sa
+            .get("offending_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let off_b = sa
+            .get("offending_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let allow = sa
+            .get("allowlisted_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let profiles = sa
+            .get("profiles")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "custom".into());
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ELF Hot-Path Symbol Audit (<code>gaia.symbol-audit</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Arch: <code>{}</code> | Profiles: <code>{}</code> | Scanned: {scanned} ({symtab} .symtab, {dynsym} .dynsym) | Offending: {off} ({off_b} B) | Allowlisted: {allow}</p>",
+            escape_html(arch),
+            escape_html(&profiles)
+        );
+        if let Some(findings) = sa.get("offending").and_then(Value::as_array)
+            && !findings.is_empty()
+        {
+            out.push_str("<table><thead><tr><th>Rule</th><th>Symbol</th><th>Crate</th><th>Table</th><th>Section</th><th class=\"num\">Size (B)</th></tr></thead><tbody>\n");
+            for f in findings {
+                let rule = f.get("rule").and_then(Value::as_str).unwrap_or("-");
+                let name = f.get("name").and_then(Value::as_str).unwrap_or("-");
+                let cname = f.get("crate_name").and_then(Value::as_str).unwrap_or("-");
+                let tbl = f.get("table").and_then(Value::as_str).unwrap_or("-");
+                let sec = f.get("section").and_then(Value::as_str).unwrap_or("-");
+                let sz = f.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let _ = writeln!(
+                    out,
+                    "<tr><td><span class=\"pill fail\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{sz}</td></tr>",
+                    escape_html(rule),
+                    escape_html(name),
+                    escape_html(cname),
+                    escape_html(tbl),
+                    escape_html(sec)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        } else {
+            out.push_str("<p class=\"note\">Zero forbidden symbols detected.</p>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -1133,7 +1353,10 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         soak_summary,
         web_bundle_manifest,
         image_inspect,
-        image_inspect_svg
+        image_inspect_svg,
+        bloat_diff,
+        bloat_diff_svg,
+        symbol_audit
     ),
     outputs(html)
 )]
@@ -1153,6 +1376,9 @@ pub fn report_release_html(
     web_bundle_manifest: Option<&Artifact>,
     image_inspect: Option<&Artifact>,
     image_inspect_svg: Option<&Artifact>,
+    bloat_diff: Option<&Artifact>,
+    bloat_diff_svg: Option<&Artifact>,
+    symbol_audit: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -1182,6 +1408,9 @@ pub fn report_release_html(
     let web_obj = opt_obj("web_bundle_manifest", web_bundle_manifest)?;
     let insp_obj = opt_obj("image_inspect", image_inspect)?;
     let insp_svg_obj = opt_obj("image_inspect_svg", image_inspect_svg)?;
+    let bloat_obj = opt_obj("bloat_diff", bloat_diff)?;
+    let bloat_svg_obj = opt_obj("bloat_diff_svg", bloat_diff_svg)?;
+    let audit_obj = opt_obj("symbol_audit", symbol_audit)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -1219,6 +1448,15 @@ pub fn report_release_html(
     }
     if let Some(o) = insp_svg_obj {
         key = key.input("image_inspect_svg", o.digest);
+    }
+    if let Some(o) = bloat_obj {
+        key = key.input("bloat_diff", o.digest);
+    }
+    if let Some(o) = bloat_svg_obj {
+        key = key.input("bloat_diff_svg", o.digest);
+    }
+    if let Some(o) = audit_obj {
+        key = key.input("symbol_audit", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -1503,6 +1741,80 @@ pub fn report_release_html(
                 None
             };
 
+            let bloat_val: Option<Value> = if let Some(o) = bloat_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading bloat_diff: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing bloat_diff: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.bloat-diff")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(
+                        "bloat_diff has invalid format/version (expected `gaia.bloat-diff` v1)"
+                            .into(),
+                    ));
+                }
+                Some(parsed)
+            } else if root.join(BLOAT_DIFF_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(BLOAT_DIFF_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {BLOAT_DIFF_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {BLOAT_DIFF_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.bloat-diff")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{BLOAT_DIFF_RELEASE_FILE} has invalid format/version (expected `gaia.bloat-diff` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
+            let bloat_svg_text: Option<String> = if let Some(o) = bloat_svg_obj {
+                let raw = std::fs::read_to_string(store.path(&o))
+                    .map_err(|e| fail(format!("reading bloat_diff_svg: {e}")))?;
+                Some(sanitize_inline_svg(&raw).map_err(fail)?)
+            } else if root.join(BLOAT_DIFF_SVG_RELEASE_FILE).is_file() {
+                let raw = std::fs::read_to_string(root.join(BLOAT_DIFF_SVG_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {BLOAT_DIFF_SVG_RELEASE_FILE}: {e}")))?;
+                Some(sanitize_inline_svg(&raw).map_err(fail)?)
+            } else {
+                None
+            };
+
+            let audit_val: Option<Value> = if let Some(o) = audit_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading symbol_audit: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing symbol_audit: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.symbol-audit")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(
+                        "symbol_audit has invalid format/version (expected `gaia.symbol-audit` v1)"
+                            .into(),
+                    ));
+                }
+                Some(parsed)
+            } else if root.join(SYMBOL_AUDIT_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(SYMBOL_AUDIT_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {SYMBOL_AUDIT_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {SYMBOL_AUDIT_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.symbol-audit")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{SYMBOL_AUDIT_RELEASE_FILE} has invalid format/version (expected `gaia.symbol-audit` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -1521,6 +1833,9 @@ pub fn report_release_html(
                 web_bundle_manifest: web_manifest.as_ref(),
                 image_inspect: insp_val.as_ref(),
                 image_inspect_svg: insp_svg_text.as_deref(),
+                bloat_diff: bloat_val.as_ref(),
+                bloat_diff_svg: bloat_svg_text.as_deref(),
+                symbol_audit: audit_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -1703,6 +2018,44 @@ mod tests {
             }],
         };
 
+        let bloat = json!({
+            "format": "gaia.bloat-diff",
+            "version": 1,
+            "passed": true,
+            "arch": "RISC-V",
+            "flash_delta": 128,
+            "ram_delta": -32,
+            "text_delta": 128,
+            "rodata_delta": 0,
+            "data_delta": 0,
+            "bss_delta": -32,
+            "added_count": 1,
+            "grown_count": 0,
+            "shrunk_count": 1,
+            "removed_count": 0,
+            "crates": [
+                {"name": "dsp", "text_delta": 128, "rodata_delta": 0, "data_delta": 0, "bss_delta": -32, "flash_delta": 128, "ram_delta": -32}
+            ],
+            "top_changes": [
+                {"status": "added", "name": "dsp::filter_step", "crate_name": "dsp", "section": ".text", "baseline_bytes": 0, "candidate_bytes": 128, "delta_bytes": 128}
+            ]
+        });
+        let bloat_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"60\"><text>Gaia ELF Flash Bloat Waterfall</text></svg>";
+        let audit = json!({
+            "format": "gaia.symbol-audit",
+            "version": 1,
+            "passed": true,
+            "arch": "RISC-V",
+            "profiles": ["no-soft-f64", "no-core-fmt"],
+            "total_symbols_scanned": 42,
+            "symtab_symbols": 42,
+            "dynsym_symbols": 0,
+            "offending_count": 0,
+            "offending_bytes": 0,
+            "allowlisted_count": 0,
+            "offending": []
+        });
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -1721,6 +2074,9 @@ mod tests {
             web_bundle_manifest: Some(&web_man),
             image_inspect: None,
             image_inspect_svg: None,
+            bloat_diff: Some(&bloat),
+            bloat_diff_svg: Some(bloat_svg),
+            symbol_audit: Some(&audit),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -1731,6 +2087,13 @@ mod tests {
         assert!(html.contains("HW-PROOF: PASS (abababababab)"));
         assert!(html.contains("DOSSIER SIGNED"));
         assert!(html.contains("WEB-UI: 1 assets (512 / 4096 B)"));
+        assert!(html.contains("BLOAT: PASS (flash +128 B, RAM -32 B)"));
+        assert!(html.contains("SYM-AUDIT: PASS (0 offending)"));
+        assert!(html.contains("ELF Symbol Bloat Diff &amp; Waterfall"));
+        assert!(html.contains("dsp::filter_step"));
+        assert!(html.contains("Gaia ELF Flash Bloat Waterfall"));
+        assert!(html.contains("ELF Hot-Path Symbol Audit"));
+        assert!(html.contains("Zero forbidden symbols detected."));
         assert!(html.contains("Embedded Web UI Bundle"));
         assert!(html.contains("87.5% free"));
         assert!(html.contains(&"ef".repeat(32)));

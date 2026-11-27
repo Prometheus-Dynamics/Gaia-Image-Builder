@@ -22,8 +22,9 @@ use crate::clip_bundle::{
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
 use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
 use crate::release::{
-    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
-    IMAGE_INSPECT_SVG_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
+    ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
+    SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_html::sanitize_inline_svg;
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
@@ -38,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 7;
+const RECIPE_VERSION: u32 = 8;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -99,6 +100,14 @@ pub struct ReleaseVerifyReport {
     pub image_inspect_verified: bool,
     #[serde(default)]
     pub image_inspect_svg_verified: bool,
+    #[serde(default)]
+    pub bloat_diff_verified: bool,
+    #[serde(default)]
+    pub bloat_diff_svg_verified: bool,
+    #[serde(default)]
+    pub symbol_audit_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol_audit_offending_count: Option<usize>,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -531,6 +540,71 @@ pub fn verify_release_dir(
         false
     };
 
+    let bloat_diff_verified = if expected.contains_key(BLOAT_DIFF_RELEASE_FILE) {
+        let raw = std::fs::read(root.join(BLOAT_DIFF_RELEASE_FILE))
+            .map_err(|e| format!("reading `{BLOAT_DIFF_RELEASE_FILE}`: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{BLOAT_DIFF_RELEASE_FILE}`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.bloat-diff")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "`{BLOAT_DIFF_RELEASE_FILE}` has invalid format/version (expected `gaia.bloat-diff` v1)"
+            ));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(format!(
+                "`{BLOAT_DIFF_RELEASE_FILE}` is not marked `passed: true`"
+            ));
+        }
+        true
+    } else {
+        false
+    };
+
+    let bloat_diff_svg_verified = if expected.contains_key(BLOAT_DIFF_SVG_RELEASE_FILE) {
+        let raw = std::fs::read_to_string(root.join(BLOAT_DIFF_SVG_RELEASE_FILE))
+            .map_err(|e| format!("reading `{BLOAT_DIFF_SVG_RELEASE_FILE}`: {e}"))?;
+        sanitize_inline_svg(&raw)
+            .map_err(|e| format!("invalid `{BLOAT_DIFF_SVG_RELEASE_FILE}`: {e}"))?;
+        true
+    } else {
+        false
+    };
+
+    let (symbol_audit_verified, symbol_audit_offending_count) = if expected
+        .contains_key(SYMBOL_AUDIT_RELEASE_FILE)
+    {
+        let raw = std::fs::read(root.join(SYMBOL_AUDIT_RELEASE_FILE))
+            .map_err(|e| format!("reading `{SYMBOL_AUDIT_RELEASE_FILE}`: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{SYMBOL_AUDIT_RELEASE_FILE}`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.symbol-audit")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "`{SYMBOL_AUDIT_RELEASE_FILE}` has invalid format/version (expected `gaia.symbol-audit` v1)"
+            ));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(format!(
+                "`{SYMBOL_AUDIT_RELEASE_FILE}` is not marked `passed: true`"
+            ));
+        }
+        let off = val
+            .get("offending_count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize;
+        if off != 0 {
+            return Err(format!(
+                "`{SYMBOL_AUDIT_RELEASE_FILE}` passed=true but reports {off} offending symbol(s)"
+            ));
+        }
+        (true, Some(off))
+    } else {
+        (false, None)
+    };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -556,6 +630,10 @@ pub fn verify_release_dir(
         web_bundle_total_bytes,
         image_inspect_verified,
         image_inspect_svg_verified,
+        bloat_diff_verified,
+        bloat_diff_svg_verified,
+        symbol_audit_verified,
+        symbol_audit_offending_count,
         files: verified_files,
     })
 }
