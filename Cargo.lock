@@ -605,6 +605,7 @@ dependencies = [
  "gaia-compress",
  "gaia-describe",
  "gaia-disk",
+ "gaia-firmware-espflash",
  "gaia-flash-image",
  "gaia-fs-erofs",
  "gaia-fs-ext4",
@@ -815,6 +816,20 @@ dependencies = [
  "gaia-store",
  "gaia-types",
  "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "gaia-firmware-espflash"
+version = "2.0.6-dev"
+dependencies = [
+ "daedalus",
+ "daedalus-cpu-author",
+ "daedalus-registry",
+ "daedalus-types",
+ "gaia-step",
+ "gaia-store",
+ "gaia-types",
  "tempfile",
 ]
 

@@ -20,6 +20,7 @@ const PATH_TOOLS: &[(&str, &str)] = &[
     ("mformat", "mformat"),
     ("mcopy", "mcopy"),
     ("patch", "patch"),
+    ("espflash", "espflash"),
 ];
 
 pub struct Project {
@@ -268,6 +269,7 @@ pub fn registry() -> Registry {
         &gaia_strip::NODES,
         &gaia_verity::NODES,
         &gaia_disk::NODES,
+        &gaia_firmware_espflash::NODES,
         &gaia_k230_image::NODES,
         &gaia_package::NODES,
         &gaia_check::NODES,
