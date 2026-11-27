@@ -15,10 +15,11 @@ use gaia_firmware_elf::{
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
     BundleVerifyReport, CargoSbom, CargoSbomDiff, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
-    FirmwareBundle, FleetSizeDiff, PackageSourceKind, RELEASE_VERIFY_FORMAT,
-    RELEASE_VERIFY_VERSION, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
-    SBOM_VERSION, build_firmware_release, bundle_manifests, check_release_verify,
-    report_cargo_sbom, report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
+    FirmwareBundle, FleetSizeDiff, PackageSourceKind, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
+    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseVerifyReport,
+    SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION, SbomPresenceChange,
+    build_firmware_release, bundle_manifests, check_release_verify, report_cargo_sbom,
+    report_release_diff, report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
     verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
@@ -3256,4 +3257,330 @@ trusted = "{pub_line}"
             .expect_err("manifest chunk SHA-256 tamper must fail closed");
         assert!(err_m.contains("chunk[0] SHA-256 mismatch"), "{err_m}");
     }
+}
+
+#[test]
+fn ota_bundle_recipes_compose_with_signed_fleet_and_release_diff() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[99; 32], [1, 1, 2, 3, 5, 8, 13, 21]);
+    let key_path = root.join("ota-recipe.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write key");
+    let pub_line = secret.public().to_line();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 512, 64, 256),
+    )
+    .expect("arm v1");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 768, 64, 256),
+    )
+    .expect("rv v1");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::create_dir_all(root.join("components/fw-extra/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-extra/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 640, 32, 128),
+    )
+    .expect("extra v2");
+    std::fs::write(
+        root.join("components/fw-extra/component.toml"),
+        "version = 1\nname = \"fw-extra\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp extra");
+
+    std::fs::create_dir_all(root.join("components/lock-src/files")).expect("mkdir");
+    std::fs::write(
+        root.join("components/lock-src/files/Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"hal\"\nversion = \"1.9.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+    )
+    .expect("lock v1");
+    std::fs::write(
+        root.join("components/lock-src/component.toml"),
+        "version = 1\nname = \"lock-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp lock");
+
+    std::fs::write(
+        root.join("product-v1.toml"),
+        format!(
+            r#"version = 1
+name = "ota-composed-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+lock_src = "components/lock-src/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "ota-bundle"
+
+[images.settings]
+board = "cortex_node"
+target_triple = "thumbv7em-none-eabihf"
+firmware_version = "1.0.0"
+chunk_size = 256
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "ota-bundle-signed"
+
+[images.settings]
+board = "riscv_node"
+target_triple = "riscv32imac-unknown-none-elf"
+firmware_version = "1.0.0"
+chunk_size = 256
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_OTA_RECIPE_KEY"
+trusted = "{pub_line}"
+
+[[images]]
+name = "workspace_sbom"
+board = "boards/arm-mcu/board.toml"
+components = ["lock_src"]
+recipe = "cargo-sbom"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+recipe = "firmware-fleet-signed"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_OTA_RECIPE_KEY"
+trusted = "{pub_line}"
+"#
+        ),
+    )
+    .expect("product v1");
+
+    std::fs::write(
+        root.join("product-v2.toml"),
+        format!(
+            r#"version = 1
+name = "ota-composed-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_extra = "components/fw-extra/component.toml"
+lock_src = "components/lock-src/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "ota-bundle"
+
+[images.settings]
+board = "cortex_node"
+target_triple = "thumbv7em-none-eabihf"
+firmware_version = "1.1.0"
+chunk_size = 256
+
+[[images]]
+name = "extra_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_extra"]
+recipe = "ota-bundle"
+
+[images.settings]
+board = "extra_node"
+target_triple = "riscv32imac-unknown-none-elf"
+firmware_version = "1.1.0"
+chunk_size = 256
+
+[[images]]
+name = "workspace_sbom"
+board = "boards/arm-mcu/board.toml"
+components = ["lock_src"]
+recipe = "cargo-sbom"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+recipe = "firmware-fleet-signed"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_OTA_RECIPE_KEY"
+trusted = "{pub_line}"
+"#
+        ),
+    )
+    .expect("product v2");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let run_build = |product: &str, store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                product,
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_OTA_RECIPE_KEY", &key_path)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build {product} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let v1_a = run_build("product-v1.toml", &store_a_path);
+    let v1_b = run_build("product-v1.toml", &store_b_path);
+
+    // Signed ota-bundle recipe emits deterministic signed ota-manifest.json + verified OTA bundle.
+    let ota_man_a = std::fs::read(&v1_a["riscv_node.ota_manifest"]).expect("ota man a");
+    let ota_man_b = std::fs::read(&v1_b["riscv_node.ota_manifest"]).expect("ota man b");
+    assert_eq!(ota_man_a, ota_man_b);
+    let ota_sig_a =
+        std::fs::read_to_string(&v1_a["riscv_node.ota_manifest_signature"]).expect("ota sig a");
+    let ota_sig_b =
+        std::fs::read_to_string(&v1_b["riscv_node.ota_manifest_signature"]).expect("ota sig b");
+    assert_eq!(ota_sig_a, ota_sig_b);
+    let pk = PublicKey::parse(&pub_line).expect("pk");
+    minisign_verify(&ota_man_a, &ota_sig_a, std::slice::from_ref(&pk))
+        .expect("signed ota-manifest.json must verify");
+
+    let ota_ver: OtaVerifyReport = serde_json::from_slice(
+        &std::fs::read(&v1_a["cortex_node.ota_verify"]).expect("read ota_verify"),
+    )
+    .expect("json");
+    assert!(ota_ver.verified);
+    assert_eq!(ota_ver.board, "cortex_node");
+    assert_eq!(ota_ver.firmware_version, "1.0.0");
+
+    // Mutate cortex_node (+128 B text) & Cargo.lock (upgrade hal 1.9.0 -> 1.10.0, add sensor-drv) for v2.
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 640, 64, 256),
+    )
+    .expect("arm v2");
+    std::fs::write(
+        root.join("components/lock-src/files/Cargo.lock"),
+        "version = 4\n[[package]]\nname = \"hal\"\nversion = \"1.10.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n[[package]]\nname = \"sensor-drv\"\nversion = \"0.3.0\"\n",
+    )
+    .expect("lock v2");
+
+    let v2_a = run_build("product-v2.toml", &store_a_path);
+    let v2_b = run_build("product-v2.toml", &store_b_path);
+
+    // Run gaia.report.release-diff across both fresh stores and verify byte-reproducibility.
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    let tree_in = |store: &Store, path: &Path| Tree {
+        object: store.put_tree(path).expect("put tree").into(),
+        entries: Vec::new(),
+    };
+    let (rd_a, md_a) = report_release_diff(
+        &sa,
+        tree_in(&store_a, &v1_a["fleet.release"]),
+        tree_in(&store_a, &v2_a["fleet.release"]),
+        &Ctx::new(),
+    )
+    .expect("release diff a");
+    let (rd_b, md_b) = report_release_diff(
+        &sb,
+        tree_in(&store_b, &v1_b["fleet.release"]),
+        tree_in(&store_b, &v2_b["fleet.release"]),
+        &Ctx::new(),
+    )
+    .expect("release diff b");
+    assert_eq!(rd_a.object, rd_b.object);
+    assert_eq!(md_a.object, md_b.object);
+
+    let diff: ReleaseDiffReport = serde_json::from_slice(
+        &std::fs::read(rd_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("release diff json");
+    assert_eq!(diff.format, RELEASE_DIFF_FORMAT);
+    assert_eq!(diff.version, RELEASE_DIFF_VERSION);
+    assert_eq!(diff.fleet.added, vec!["extra_node"]);
+    assert_eq!(diff.fleet.removed, vec!["riscv_node"]);
+    assert_eq!(diff.fleet.changed, vec!["cortex_node"]);
+    assert_eq!(diff.files_added, vec!["images/extra_node.bin"]);
+    assert_eq!(diff.files_removed, vec!["images/riscv_node.bin"]);
+    assert_eq!(diff.sbom_status, SbomPresenceChange::Compared);
+    let sbom = diff.sbom.as_ref().expect("embedded sbom diff");
+    assert_eq!(sbom.upgraded.len(), 1);
+    assert_eq!(sbom.upgraded[0].name, "hal");
+    assert_eq!(sbom.upgraded[0].current_version, "1.10.0");
+    assert_eq!(sbom.added.len(), 1);
+    assert_eq!(sbom.added[0].name, "sensor-drv");
+
+    let md = std::fs::read_to_string(md_a.object.path_in(&store_a).expect("md in store"))
+        .expect("read md");
+    assert!(
+        md.contains("# Firmware Release Diff: ota-composed-fleet"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| cortex_node | changed | 704 | +128 |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| upgraded | hal | 1.9.0 | 1.10.0 | registry |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("| added | sensor-drv | - | 0.3.0 | workspace-path |"),
+        "{md}"
+    );
+    assert!(!md.contains(&root.display().to_string()));
 }

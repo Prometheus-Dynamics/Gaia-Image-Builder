@@ -102,7 +102,7 @@ fn is_hex_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn parse_sha256sums(text: &str) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn parse_sha256sums(text: &str) -> Result<BTreeMap<String, String>, String> {
     let mut entries = BTreeMap::new();
     for (idx, raw_line) in text.lines().enumerate() {
         let line_no = idx + 1;
