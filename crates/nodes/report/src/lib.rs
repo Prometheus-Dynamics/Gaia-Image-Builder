@@ -26,6 +26,7 @@ mod fleet_diff;
 mod masking;
 mod model;
 mod release;
+mod release_verify;
 mod render;
 mod sbom;
 mod sbom_diff;
@@ -53,6 +54,10 @@ pub use model::{
     SourceRecord, VERSION,
 };
 pub use release::{build_firmware_release, report_firmware_release};
+pub use release_verify::{
+    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseVerifyReport, VerifiedReleaseFile,
+    check_release_verify, verify_release_dir,
+};
 pub use render::render_text;
 pub use sbom::{
     CargoSbom, PackageSourceKind, SBOM_FORMAT, SBOM_VERSION, SbomCounts, SbomPackage,
@@ -95,12 +100,13 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 8] = [
+pub const NODES: [&NodeRecord; 9] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
+    &release_verify::CHECK_RELEASE_VERIFY_NODE,
     &fleet_diff::SIZE_FLEET_DIFF_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
