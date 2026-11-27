@@ -17,9 +17,11 @@
 //! reproduces byte-for-byte across fresh stores.
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
+use crate::clip_bundle::{CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest};
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, FlashManifest};
 use crate::fleet_policy::FleetPolicyReport;
 use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
+use crate::release::{CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE};
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
 use daedalus::prelude::*;
@@ -31,7 +33,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -122,6 +124,8 @@ pub struct ReleaseHtmlInputs<'a> {
     pub fleet_budget: Option<&'a Value>,
     pub section_map: Option<&'a Value>,
     pub bench: Option<&'a Value>,
+    pub clip_manifest: Option<&'a ClipManifest>,
+    pub elf_repro: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -167,11 +171,33 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             );
         }
     }
+    if let Some(repro) = inputs.elf_repro {
+        let ok = repro
+            .get("reproducible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if ok {
+            out.push_str("<span class=\"pill pass\">REPRO: PASS</span> ");
+        } else {
+            out.push_str("<span class=\"pill fail\">REPRO: FAIL</span> ");
+        }
+    }
     if inputs.flash_manifest.is_some() {
         out.push_str("<span class=\"pill info\">FLASH-MANIFEST</span> ");
     }
     if inputs.ota_catalog.is_some() {
         out.push_str("<span class=\"pill info\">OTA-MANIFEST</span> ");
+    }
+    if let Some(clip) = inputs.clip_manifest {
+        let _ = write!(
+            out,
+            "<span class=\"pill info\">CLIP: {} ({}x{} {}, {}f)</span> ",
+            escape_html(&clip.name),
+            clip.width,
+            clip.height,
+            escape_html(&clip.fourcc),
+            clip.frame_count
+        );
     }
     if let Some(sbom) = inputs.sbom {
         let _ = write!(
@@ -434,6 +460,150 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 5b) Deterministic ELF Reproducibility Report (`gaia.elf-repro` v1)
+    if let Some(repro) = inputs.elf_repro {
+        let ok = repro
+            .get("reproducible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (cls, badge) = if ok {
+            ("pass", "REPRODUCIBLE")
+        } else {
+            ("fail", "DRIFT DETECTED")
+        };
+        let mode = repro.get("mode").and_then(Value::as_str).unwrap_or("elf");
+        let whole = repro
+            .get("whole_file_identical")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let load_ok = repro
+            .get("load_segments_identical")
+            .and_then(Value::as_bool);
+        let first_sha = repro
+            .get("first_sha256")
+            .and_then(Value::as_str)
+            .map(short_sha)
+            .unwrap_or("-");
+        let second_sha = repro
+            .get("second_sha256")
+            .and_then(Value::as_str)
+            .map(short_sha)
+            .unwrap_or("-");
+        let total_sec = repro
+            .get("total_sections")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let id_sec = repro
+            .get("identical_sections")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let diff_sec = repro
+            .get("diff_sections")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ign_sec = repro
+            .get("ignored_diff_sections")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let load_txt = match load_ok {
+            Some(true) => "identical",
+            Some(false) => "DIFF",
+            None => "-",
+        };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Build Reproducibility (<code>gaia.elf-repro</code> v1) <span class=\"pill {cls}\">{badge}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Mode: <code>{}</code> | First: <code>{}</code> | Second: <code>{}</code> | Whole-file identical: <code>{}</code> | PT_LOAD: <code>{}</code> | Sections: {id_sec}/{total_sec} identical, {diff_sec} diff, {ign_sec} ignored</p>",
+            escape_html(mode),
+            escape_html(first_sha),
+            escape_html(second_sha),
+            if whole { "yes" } else { "no" },
+            load_txt
+        );
+        if let Some(secs) = repro.get("sections").and_then(Value::as_array)
+            && !secs.is_empty()
+        {
+            out.push_str("<table><thead><tr><th>Section</th><th>Status</th><th>Alloc</th><th>Kind</th><th class=\"num\">First (B)</th><th class=\"num\">Second (B)</th><th class=\"num\">First Diff Offset</th></tr></thead><tbody>\n");
+            for s in secs {
+                let sname = s.get("name").and_then(Value::as_str).unwrap_or("-");
+                let status = s.get("status").and_then(Value::as_str).unwrap_or("-");
+                let (scls, stxt) = match status {
+                    "identical" => ("pass", "IDENTICAL"),
+                    "ignored_diff" => ("warn", "IGNORED DIFF"),
+                    "diff" => ("fail", "DIFF"),
+                    "only_in_first" => ("fail", "ONLY IN 1ST"),
+                    "only_in_second" => ("fail", "ONLY IN 2ND"),
+                    other => ("info", other),
+                };
+                let alloc = s.get("alloc").and_then(Value::as_bool).unwrap_or(false);
+                let kind = s.get("kind").and_then(Value::as_str).unwrap_or("-");
+                let fs = s
+                    .get("first_size")
+                    .and_then(Value::as_u64)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let ss = s
+                    .get("second_size")
+                    .and_then(Value::as_u64)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let off = s
+                    .get("first_diff_offset")
+                    .and_then(Value::as_u64)
+                    .map(|v| format!("0x{v:x}"))
+                    .unwrap_or_else(|| "-".into());
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><span class=\"pill {scls}\">{}</span></td><td>{}</td><td><code>{}</code></td><td class=\"num\">{fs}</td><td class=\"num\">{ss}</td><td class=\"num\"><code>{off}</code></td></tr>",
+                    escape_html(sname),
+                    escape_html(stxt),
+                    if alloc { "yes" } else { "no" },
+                    escape_html(kind)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
+    // 5c) Verified Vision Clip Fixture (`gaia.clip-bundle` v1)
+    if let Some(clip) = inputs.clip_manifest {
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Verified Vision Clip Fixture (<code>gaia.clip-bundle</code> v1): <code>{}</code></h2>",
+            escape_html(&clip.name)
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Geometry: <code>{}x{}</code> <code>{}</code> | Frames: {} @ {} fps ({} B/frame, {} total) | Clip CRC-32C: <code>{}</code> | Clip SHA-256: <code>{}</code></p>",
+            clip.width,
+            clip.height,
+            escape_html(&clip.fourcc),
+            clip.frame_count,
+            fmt_fps_x10(u64::from(clip.fps_x10)),
+            clip.frame_bytes,
+            escape_html(&fmt_bytes(clip.total_bytes)),
+            escape_html(&clip.crc32c),
+            escape_html(short_sha(&clip.sha256))
+        );
+        out.push_str("<table><thead><tr><th class=\"num\">Frame</th><th class=\"num\">Byte Offset</th><th class=\"num\">Size (B)</th><th>CRC-32C</th><th>SHA-256</th></tr></thead><tbody>\n");
+        for f in &clip.frames {
+            let _ = writeln!(
+                out,
+                "<tr><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                f.index,
+                f.offset,
+                f.size_bytes,
+                escape_html(&f.crc32c),
+                escape_html(short_sha(&f.sha256))
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 6) Multi-MCU Performance Trend / Bench Gate (strictly omitting `min` latency!)
     if let Some(bench) = inputs.bench {
         let fmt = bench.get("format").and_then(Value::as_str).unwrap_or("");
@@ -543,10 +713,20 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
 
 /// Generates a zero-dependency, self-contained dark-mode `release-report.html`
 /// combining a firmware release tree with optional policy scorecard, fleet
-/// budget, section map, and benchmark trend/gate JSON reports.
+/// budget, section map, benchmark trend/gate, clip bundle manifest, and ELF
+/// reproducibility JSON reports.
 #[node(
     id = "gaia.report.release-html",
-    inputs(store, release, policy_report, fleet_budget, section_map, bench_trend),
+    inputs(
+        store,
+        release,
+        policy_report,
+        fleet_budget,
+        section_map,
+        bench_trend,
+        clip_bundle_manifest,
+        elf_repro
+    ),
     outputs(html)
 )]
 #[allow(clippy::too_many_arguments)]
@@ -557,6 +737,8 @@ pub fn report_release_html(
     fleet_budget: Option<&Artifact>,
     section_map: Option<&Artifact>,
     bench_trend: Option<&Artifact>,
+    clip_bundle_manifest: Option<&Artifact>,
+    elf_repro: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -578,6 +760,8 @@ pub fn report_release_html(
     let bud_obj = opt_obj("fleet_budget", fleet_budget)?;
     let map_obj = opt_obj("section_map", section_map)?;
     let ben_obj = opt_obj("bench_trend", bench_trend)?;
+    let clip_obj = opt_obj("clip_bundle_manifest", clip_bundle_manifest)?;
+    let repro_obj = opt_obj("elf_repro", elf_repro)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -591,6 +775,12 @@ pub fn report_release_html(
     }
     if let Some(o) = ben_obj {
         key = key.input("bench_trend", o.digest);
+    }
+    if let Some(o) = clip_obj {
+        key = key.input("clip_bundle_manifest", o.digest);
+    }
+    if let Some(o) = repro_obj {
+        key = key.input("elf_repro", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -700,6 +890,65 @@ pub fn report_release_html(
                 None => None,
             };
 
+            let clip_manifest: Option<ClipManifest> = if let Some(o) = clip_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading clip_bundle_manifest: {e}")))?;
+                let parsed: ClipManifest = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing clip_bundle_manifest: {e}")))?;
+                if parsed.format != CLIP_BUNDLE_FORMAT || parsed.version != CLIP_BUNDLE_VERSION {
+                    return Err(fail(format!(
+                        "clip_bundle_manifest has format `{}` version {}, expected `{CLIP_BUNDLE_FORMAT}` version {CLIP_BUNDLE_VERSION}",
+                        parsed.format, parsed.version
+                    )));
+                }
+                Some(parsed)
+            } else if root.join(CLIP_MANIFEST_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(CLIP_MANIFEST_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {CLIP_MANIFEST_RELEASE_FILE}: {e}")))?;
+                let parsed: ClipManifest = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {CLIP_MANIFEST_RELEASE_FILE}: {e}")))?;
+                if parsed.format != CLIP_BUNDLE_FORMAT || parsed.version != CLIP_BUNDLE_VERSION {
+                    return Err(fail(format!(
+                        "{CLIP_MANIFEST_RELEASE_FILE} has format `{}` version {}, expected `{CLIP_BUNDLE_FORMAT}` version {CLIP_BUNDLE_VERSION}",
+                        parsed.format, parsed.version
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
+            let repro_val: Option<Value> = if let Some(o) = repro_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading elf_repro: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing elf_repro: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.elf-repro")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(
+                        "elf_repro has invalid format/version (expected `gaia.elf-repro` v1)"
+                            .into(),
+                    ));
+                }
+                Some(parsed)
+            } else if root.join(ELF_REPRO_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(ELF_REPRO_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {ELF_REPRO_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {ELF_REPRO_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.elf-repro")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{ELF_REPRO_RELEASE_FILE} has invalid format/version (expected `gaia.elf-repro` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -710,6 +959,8 @@ pub fn report_release_html(
                 fleet_budget: budget_val.as_ref(),
                 section_map: smap_val.as_ref(),
                 bench: bench_val.as_ref(),
+                clip_manifest: clip_manifest.as_ref(),
+                elf_repro: repro_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -816,6 +1067,47 @@ mod tests {
             }]
         });
 
+        let clip = ClipManifest {
+            format: CLIP_BUNDLE_FORMAT.into(),
+            version: CLIP_BUNDLE_VERSION,
+            name: "tags-r8".into(),
+            width: 160,
+            height: 120,
+            fourcc: "R8".into(),
+            frame_count: 1,
+            fps_x10: 300,
+            frame_bytes: 19_200,
+            data_file: "frames.bin".into(),
+            total_bytes: 19_200,
+            sha256: "ee".repeat(32),
+            crc32c: "12345678".into(),
+            frames: vec![crate::clip_bundle::ClipFrameEntry {
+                index: 0,
+                offset: 0,
+                size_bytes: 19_200,
+                sha256: "ee".repeat(32),
+                crc32c: "0x12345678".into(),
+            }],
+        };
+        let repro = json!({
+            "format": "gaia.elf-repro",
+            "version": 1,
+            "mode": "elf32-le",
+            "reproducible": true,
+            "whole_file_identical": false,
+            "load_segments_identical": true,
+            "first_sha256": "11".repeat(32),
+            "second_sha256": "22".repeat(32),
+            "total_sections": 2,
+            "identical_sections": 1,
+            "diff_sections": 0,
+            "ignored_diff_sections": 1,
+            "sections": [
+                {"name": ".text", "status": "identical", "alloc": true, "kind": "PROGBITS", "first_size": 512, "second_size": 512},
+                {"name": ".comment", "status": "ignored_diff", "alloc": false, "kind": "PROGBITS", "first_size": 10, "second_size": 10, "first_diff_offset": 4}
+            ]
+        });
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -826,6 +1118,8 @@ mod tests {
             fleet_budget: None,
             section_map: Some(&smap),
             bench: Some(&bench),
+            clip_manifest: Some(&clip),
+            elf_repro: Some(&repro),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -833,6 +1127,10 @@ mod tests {
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("POLICY PASS (1/1)"));
+        assert!(html.contains("REPRO: PASS"));
+        assert!(html.contains("CLIP: tags-r8 (160x120 R8, 1f)"));
+        assert!(html.contains("Build Reproducibility"));
+        assert!(html.contains("Verified Vision Clip Fixture"));
         assert!(html.contains("<code>dsp</code>"));
         assert!(html.contains("AVG (us)"));
         assert!(html.contains("P50 (us)"));

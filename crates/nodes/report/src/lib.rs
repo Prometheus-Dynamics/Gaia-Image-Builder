@@ -84,8 +84,10 @@ pub use ota_manifest::{
     check_ota_manifest, firmware_ota_manifest, verify_ota_manifest_in_tree,
 };
 pub use release::{
-    build_firmware_release, build_firmware_release_full, build_firmware_release_with_flash,
-    build_firmware_release_with_section_map, report_firmware_release,
+    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, ReleaseExtras, build_firmware_release,
+    build_firmware_release_full, build_firmware_release_with_extras,
+    build_firmware_release_with_flash, build_firmware_release_with_section_map,
+    report_firmware_release,
 };
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,

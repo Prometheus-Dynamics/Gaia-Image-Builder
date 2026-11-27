@@ -17,6 +17,9 @@
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
 use crate::bundle_check::{BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport};
+use crate::clip_bundle::{
+    CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest, validate_frame_geometry,
+};
 use crate::flash_manifest::{
     FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashManifest,
     verify_flash_manifest_in_tree,
@@ -37,12 +40,30 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 6;
+const RECIPE_VERSION: u32 = 7;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
 const SECTION_MAP_FORMAT: &str = "gaia.section-map";
 const SECTION_MAP_VERSION: u32 = 1;
+/// Canonical filename of an embedded `gaia.clip-bundle` v1 manifest inside a release tree.
+pub const CLIP_MANIFEST_RELEASE_FILE: &str = "clip-manifest.json";
+/// Canonical filename of an embedded `gaia.elf-repro` v1 report inside a release tree.
+pub const ELF_REPRO_RELEASE_FILE: &str = "elf-repro.json";
+const ELF_REPRO_FORMAT: &str = "gaia.elf-repro";
+const ELF_REPRO_VERSION: u32 = 1;
+
+/// Optional companion manifests and verification reports embedded into a
+/// `gaia.report.firmware-release` tree and covered by `SHA256SUMS`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReleaseExtras<'a> {
+    pub sbom: Option<&'a Artifact>,
+    pub flash_manifest: Option<&'a Artifact>,
+    pub ota_manifest: Option<&'a Artifact>,
+    pub section_map: Option<&'a Artifact>,
+    pub clip_bundle_manifest: Option<&'a Artifact>,
+    pub elf_repro: Option<&'a Artifact>,
+}
 
 fn parse_names(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -97,7 +118,9 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         sbom,
         flash_manifest,
         ota_manifest,
-        section_map
+        section_map,
+        clip_bundle_manifest,
+        elf_repro
     ),
     outputs(release, sha256sums)
 )]
@@ -113,20 +136,26 @@ pub fn report_firmware_release(
     flash_manifest: Option<&Artifact>,
     ota_manifest: Option<&Artifact>,
     section_map: Option<&Artifact>,
+    clip_bundle_manifest: Option<&Artifact>,
+    elf_repro: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
-    build_firmware_release_with_section_map(
+    build_firmware_release_with_extras(
         store,
         &bundle,
         &summary,
         &verify,
         names,
         &list,
-        sbom,
-        flash_manifest,
-        ota_manifest,
-        section_map,
+        &ReleaseExtras {
+            sbom,
+            flash_manifest,
+            ota_manifest,
+            section_map,
+            clip_bundle_manifest,
+            elf_repro,
+        },
         cx,
     )
 }
@@ -144,8 +173,18 @@ pub fn build_firmware_release(
     sbom: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
-    build_firmware_release_full(
-        store, bundle, summary, verify, names, images, sbom, None, None, cx,
+    build_firmware_release_with_extras(
+        store,
+        bundle,
+        summary,
+        verify,
+        names,
+        images,
+        &ReleaseExtras {
+            sbom,
+            ..Default::default()
+        },
+        cx,
     )
 }
 
@@ -164,16 +203,18 @@ pub fn build_firmware_release_with_flash(
     flash_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
-    build_firmware_release_full(
+    build_firmware_release_with_extras(
         store,
         bundle,
         summary,
         verify,
         names,
         images,
-        sbom,
-        flash_manifest,
-        None,
+        &ReleaseExtras {
+            sbom,
+            flash_manifest,
+            ..Default::default()
+        },
         cx,
     )
 }
@@ -194,17 +235,19 @@ pub fn build_firmware_release_full(
     ota_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
-    build_firmware_release_with_section_map(
+    build_firmware_release_with_extras(
         store,
         bundle,
         summary,
         verify,
         names,
         images,
-        sbom,
-        flash_manifest,
-        ota_manifest,
-        None,
+        &ReleaseExtras {
+            sbom,
+            flash_manifest,
+            ota_manifest,
+            ..Default::default()
+        },
         cx,
     )
 }
@@ -225,6 +268,47 @@ pub fn build_firmware_release_with_section_map(
     section_map: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
+    build_firmware_release_with_extras(
+        store,
+        bundle,
+        summary,
+        verify,
+        names,
+        images,
+        &ReleaseExtras {
+            sbom,
+            flash_manifest,
+            ota_manifest,
+            section_map,
+            ..Default::default()
+        },
+        cx,
+    )
+}
+
+/// [`report_firmware_release`] with all optional companion artifacts configured
+/// via [`ReleaseExtras`] (`sbom.json`, `flash-manifest.json`,
+/// `ota-manifest.json`, `section-map.json`, `clip-manifest.json`, and
+/// `elf-repro.json`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_firmware_release_with_extras(
+    store: &str,
+    bundle: &Artifact,
+    summary: &Artifact,
+    verify: &Artifact,
+    names: &str,
+    images: &[Artifact],
+    extras: &ReleaseExtras<'_>,
+    cx: &Ctx,
+) -> Result<(Tree, Artifact), StepError> {
+    let ReleaseExtras {
+        sbom,
+        flash_manifest,
+        ota_manifest,
+        section_map,
+        clip_bundle_manifest,
+        elf_repro,
+    } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
 
@@ -414,6 +498,82 @@ pub fn build_firmware_release_with_section_map(
         None
     };
 
+    let clip_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(clip_art) =
+        clip_bundle_manifest
+    {
+        let obj = clip_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`clip_bundle_manifest` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading clip_bundle_manifest: {e}")))?;
+        let parsed: ClipManifest = serde_json::from_slice(&raw)
+            .map_err(|e| fail(format!("parsing clip_bundle_manifest: {e}")))?;
+        if parsed.format != CLIP_BUNDLE_FORMAT || parsed.version != CLIP_BUNDLE_VERSION {
+            return Err(fail(format!(
+                "clip_bundle_manifest has format `{}` version {}, expected `{CLIP_BUNDLE_FORMAT}` version {CLIP_BUNDLE_VERSION}",
+                parsed.format, parsed.version
+            )));
+        }
+        if parsed.frame_count == 0 || parsed.frames.len() != parsed.frame_count as usize {
+            return Err(fail(format!(
+                "clip_bundle_manifest declares {} frame(s), but lists {}",
+                parsed.frame_count,
+                parsed.frames.len()
+            )));
+        }
+        validate_frame_geometry(
+            &parsed.fourcc,
+            parsed.width,
+            parsed.height,
+            parsed.frame_bytes,
+        )
+        .map_err(|e| fail(format!("clip_bundle_manifest geometry invalid: {e}")))?;
+        let expected_total = parsed
+            .frame_bytes
+            .saturating_mul(u64::from(parsed.frame_count));
+        if parsed.total_bytes != expected_total {
+            return Err(fail(format!(
+                "clip_bundle_manifest total_bytes={} does not match frame_bytes * frame_count ({expected_total})",
+                parsed.total_bytes
+            )));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
+    let repro_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(repro_art) = elf_repro
+    {
+        let obj = repro_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`elf_repro` artifact is not in the store".into()))?;
+        let raw =
+            std::fs::read(store.path(&obj)).map_err(|e| fail(format!("reading elf_repro: {e}")))?;
+        let val: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|e| fail(format!("parsing elf_repro: {e}")))?;
+        let fmt = val.get("format").and_then(serde_json::Value::as_str);
+        let ver = val.get("version").and_then(serde_json::Value::as_u64);
+        if fmt != Some(ELF_REPRO_FORMAT) || ver != Some(u64::from(ELF_REPRO_VERSION)) {
+            return Err(fail(format!(
+                "elf_repro has format {fmt:?} version {ver:?}, expected `{ELF_REPRO_FORMAT}` version {ELF_REPRO_VERSION}"
+            )));
+        }
+        let reproducible = val
+            .get("reproducible")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| fail("elf_repro is missing boolean `reproducible` field".into()))?;
+        if !reproducible {
+            return Err(fail(
+                "elf_repro report is not reproducible (`reproducible: false`)".into(),
+            ));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -429,6 +589,12 @@ pub fn build_firmware_release_with_section_map(
     }
     if let Some((sm_obj, _)) = &smap_checked {
         key = key.input("section_map", sm_obj.digest);
+    }
+    if let Some((clip_obj, _)) = &clip_checked {
+        key = key.input("clip_bundle_manifest", clip_obj.digest);
+    }
+    if let Some((repro_obj, _)) = &repro_checked {
+        key = key.input("elf_repro", repro_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -532,6 +698,14 @@ pub fn build_firmware_release_with_section_map(
             if let Some((sm_obj, sm_raw)) = &smap_checked {
                 write_file_0644(&root.join(SECTION_MAP_FILE), sm_raw).map_err(fail)?;
                 checksums.insert(SECTION_MAP_FILE.into(), sm_obj.digest.hex());
+            }
+            if let Some((clip_obj, clip_raw)) = &clip_checked {
+                write_file_0644(&root.join(CLIP_MANIFEST_RELEASE_FILE), clip_raw).map_err(fail)?;
+                checksums.insert(CLIP_MANIFEST_RELEASE_FILE.into(), clip_obj.digest.hex());
+            }
+            if let Some((repro_obj, repro_raw)) = &repro_checked {
+                write_file_0644(&root.join(ELF_REPRO_RELEASE_FILE), repro_raw).map_err(fail)?;
+                checksums.insert(ELF_REPRO_RELEASE_FILE.into(), repro_obj.digest.hex());
             }
 
             let mut sums = String::new();

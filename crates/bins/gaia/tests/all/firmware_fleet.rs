@@ -5415,6 +5415,8 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             Some(&bud_v2),
             None, // auto-loaded from release/section-map.json!
             Some(&trend),
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");

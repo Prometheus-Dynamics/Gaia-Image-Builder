@@ -16,8 +16,12 @@
 //!    `gaia.firmware-bundle` v1 artifact.
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
+use crate::clip_bundle::{
+    CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest, validate_frame_geometry,
+};
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
 use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
+use crate::release::{CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE};
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use daedalus::prelude::*;
 use gaia_sign::minisign::{self, PublicKey};
@@ -29,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 4;
+const RECIPE_VERSION: u32 = 5;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -72,6 +76,14 @@ pub struct ReleaseVerifyReport {
     pub ota_manifest_entry_count: Option<usize>,
     #[serde(default)]
     pub section_map_verified: bool,
+    #[serde(default)]
+    pub clip_manifest_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_manifest_frame_count: Option<u32>,
+    #[serde(default)]
+    pub elf_repro_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elf_repro_reproducible: Option<bool>,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -395,6 +407,70 @@ pub fn verify_release_dir(
         false
     };
 
+    let (clip_manifest_verified, clip_manifest_frame_count) = if expected
+        .contains_key(CLIP_MANIFEST_RELEASE_FILE)
+    {
+        let raw = std::fs::read(root.join(CLIP_MANIFEST_RELEASE_FILE))
+            .map_err(|e| format!("reading `{CLIP_MANIFEST_RELEASE_FILE}`: {e}"))?;
+        let clip: ClipManifest = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{CLIP_MANIFEST_RELEASE_FILE}`: {e}"))?;
+        if clip.format != CLIP_BUNDLE_FORMAT || clip.version != CLIP_BUNDLE_VERSION {
+            return Err(format!(
+                "`{CLIP_MANIFEST_RELEASE_FILE}` has format `{}` version {}, expected `{CLIP_BUNDLE_FORMAT}` version {CLIP_BUNDLE_VERSION}",
+                clip.format, clip.version
+            ));
+        }
+        if clip.frame_count == 0 || clip.frames.len() != clip.frame_count as usize {
+            return Err(format!(
+                "`{CLIP_MANIFEST_RELEASE_FILE}` declares {} frame(s), but contains {}",
+                clip.frame_count,
+                clip.frames.len()
+            ));
+        }
+        validate_frame_geometry(&clip.fourcc, clip.width, clip.height, clip.frame_bytes)
+            .map_err(|e| format!("`{CLIP_MANIFEST_RELEASE_FILE}` geometry invalid: {e}"))?;
+        let expected_total = clip.frame_bytes.saturating_mul(u64::from(clip.frame_count));
+        if clip.total_bytes != expected_total {
+            return Err(format!(
+                "`{CLIP_MANIFEST_RELEASE_FILE}` total_bytes={} does not match frame_bytes * frame_count ({expected_total})",
+                clip.total_bytes
+            ));
+        }
+        (true, Some(clip.frame_count))
+    } else {
+        (false, None)
+    };
+
+    let (elf_repro_verified, elf_repro_reproducible) = if expected
+        .contains_key(ELF_REPRO_RELEASE_FILE)
+    {
+        let raw = std::fs::read(root.join(ELF_REPRO_RELEASE_FILE))
+            .map_err(|e| format!("reading `{ELF_REPRO_RELEASE_FILE}`: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{ELF_REPRO_RELEASE_FILE}`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.elf-repro")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "`{ELF_REPRO_RELEASE_FILE}` has invalid format/version (expected `gaia.elf-repro` v1)"
+            ));
+        }
+        let reproducible = val
+            .get("reproducible")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| {
+                format!("`{ELF_REPRO_RELEASE_FILE}` is missing boolean `reproducible` field")
+            })?;
+        if !reproducible {
+            return Err(format!(
+                "`{ELF_REPRO_RELEASE_FILE}` is not reproducible (`reproducible: false`)"
+            ));
+        }
+        (true, Some(true))
+    } else {
+        (false, None)
+    };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -411,6 +487,10 @@ pub fn verify_release_dir(
         ota_manifest_verified,
         ota_manifest_entry_count,
         section_map_verified,
+        clip_manifest_verified,
+        clip_manifest_frame_count,
+        elf_repro_verified,
+        elf_repro_reproducible,
         files: verified_files,
     })
 }
