@@ -41,6 +41,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("git", "/usr/bin/git"),
     ("curl", "/usr/bin/curl"),
     ("bwrap", "/usr/bin/bwrap"),
+    ("espflash", "/opt/tools/espflash"),
 ];
 
 fn repo() -> PathBuf {
@@ -84,6 +85,20 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
         ),
     )
     .expect("lock");
+    // A recipe that takes `source` (and not `build`) takes a component with
+    // one source and no `[build]`.
+    let source_only = recipe.inputs.contains_key("source")
+        && !recipe.inputs.contains_key("build")
+        && !recipe.inputs.contains_key("system");
+    if source_only {
+        std::fs::create_dir_all(dir.join("components/test-source/files")).expect("mkdir");
+        std::fs::write(dir.join("components/test-source/files/app"), b"elf").expect("write");
+        std::fs::write(
+            dir.join("components/test-source/component.toml"),
+            "version = 1\nname = \"test-source\"\n[sources.files]\npath = \"files\"\n",
+        )
+        .expect("component");
+    }
     // A recipe that takes `data` gets the test component as its data too.
     let data = if recipe.inputs.contains_key("data") {
         "data = [\"test-tree\"]\n"
@@ -92,13 +107,20 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
     };
     // And it is in `components` only for a recipe that takes components:
     // what an image names and its recipe does not take is refused.
-    let components = if ["build", "system", "source"]
+    let components = if source_only {
+        "components = [\"test-source\"]\n"
+    } else if ["build", "system"]
         .iter()
         .any(|input| recipe.inputs.contains_key(*input))
     {
         "components = [\"test-tree\"]\n"
     } else {
         ""
+    };
+    let component_table = if source_only {
+        "test-source = \"components/test-source/component.toml\"\n"
+    } else {
+        "test-tree = \"components/test-tree/component.toml\"\n"
     };
     let mut settings = String::new();
     for (key, param) in &recipe.parameters {
@@ -109,7 +131,7 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
     std::fs::write(
         dir.join("product.toml"),
         format!(
-            "version = 1\nname = \"{name}\"\n[components]\ntest-tree = \"components/test-tree/component.toml\"\n\n[[images]]\nname = \"img\"\nboard = \"boards/generic-test/board.toml\"\n{components}{data}recipe = \"{name}\"\n\n[images.settings]\n{settings}"
+            "version = 1\nname = \"{name}\"\n[components]\n{component_table}\n[[images]]\nname = \"img\"\nboard = \"boards/generic-test/board.toml\"\n{components}{data}recipe = \"{name}\"\n\n[images.settings]\n{settings}"
         ),
     )
     .expect("product");
@@ -241,4 +263,101 @@ fn slot_disk_is_slot_boot_and_more() {
             assert!(have.sets.contains(port), "parameter {name}: {port}");
         }
     }
+}
+
+/// `esp-flash-prebuilt` is `esp-flash` with `source` in place of `build`:
+/// stages, outputs and parameters must stay identical.
+#[test]
+fn esp_flash_prebuilt_matches_esp_flash() {
+    let recipes = Recipes::load_dir(repo().join("recipes")).expect("the recipes load");
+    let built = &recipes.by_name["esp-flash"];
+    let prebuilt = &recipes.by_name["esp-flash-prebuilt"];
+    assert_eq!(built.stages, prebuilt.stages);
+    assert_eq!(built.outputs, prebuilt.outputs);
+    assert_eq!(built.consts, prebuilt.consts);
+    assert_eq!(built.parameters.len(), prebuilt.parameters.len());
+    for (name, param) in &built.parameters {
+        let other = prebuilt.parameters.get(name).expect(name);
+        assert_eq!(other.kind, param.kind, "parameter {name}");
+        assert_eq!(other.default, param.default, "parameter {name}");
+        assert_eq!(other.sets, param.sets, "parameter {name}");
+    }
+}
+
+/// End-to-end `gaia build` using `esp-flash-prebuilt` and a stub `espflash`
+/// produces byte-identical `.bin` artifacts across two fresh stores.
+#[test]
+fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let stub = root.join("espflash");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--version\" ]; then\n  echo 'espflash 4.7.0'\n  exit 0\nfi\nout=\"\"\nelf=\"\"\nfor arg in \"$@\"; do elf=\"$out\"; out=\"$arg\"; done\nprintf 'MERGED:' > \"$out\"\ncat \"$elf\" >> \"$out\"\n",
+    )
+    .expect("stub");
+    let mut perms = std::fs::metadata(&stub).expect("meta").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&stub, perms).expect("chmod");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board");
+    std::fs::create_dir_all(root.join("components/app/elf")).expect("mkdir");
+    std::fs::write(root.join("components/app/elf/app"), b"DUMMY-ELF-BYTES").expect("elf");
+    std::fs::write(
+        root.join("components/app/component.toml"),
+        "version = 1\nname = \"app\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("component");
+    std::fs::write(
+        root.join("product.toml"),
+        "version = 1\nname = \"mcu-demo\"\n[components]\napp = \"components/app/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"app\"]\nrecipe = \"esp-flash-prebuilt\"\n\n[images.settings]\nchip = \"esp32c5\"\nflash_size = \"4mb\"\nflash_mode = \"dio\"\nflash_freq = \"40mhz\"\nxtal_freq = \"48mhz\"\nskip_padding = true\nmax_bytes = 4194304\n",
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build_in = |store: &Path| -> Vec<u8> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+                "--tool",
+                &format!("espflash={}", stub.display()),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line = stdout
+            .lines()
+            .find(|l| l.starts_with("fw.image"))
+            .unwrap_or_else(|| panic!("no fw.image line in stdout:\n{stdout}"));
+        let path = line
+            .split_whitespace()
+            .nth(1)
+            .expect("output path after port name");
+        std::fs::read(path).expect("read output bin")
+    };
+
+    let bytes_a = build_in(&root.join("store-a"));
+    let bytes_b = build_in(&root.join("store-b"));
+    assert_eq!(bytes_a, b"MERGED:DUMMY-ELF-BYTES");
+    assert_eq!(bytes_a, bytes_b);
 }

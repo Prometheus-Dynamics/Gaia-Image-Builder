@@ -1,0 +1,92 @@
+# A merged flashable ESP firmware image: takes a built component's ELF tree
+# (no OS) and packs it with a pinned `espflash save-image --merge` into one
+# `.bin` artifact ready for `espflash write-bin 0x0`.
+version = 1
+name = "esp-flash"
+description = "A built firmware ELF packed into a single merged flashable .bin via espflash."
+
+[stages]
+pack = "gaia.firmware.espflash"
+
+[inputs]
+build = ["pack.tree"]
+
+[outputs]
+image = "pack.image"
+
+[parameters.chip]
+type = "string"
+description = "Target chip name for espflash --chip (for example, esp32c5, esp32s3, esp32c3, esp32p4)."
+sets = ["pack.chip"]
+
+[parameters.elf]
+type = "string"
+default = ""
+description = "Relative path of the ELF inside the tree; empty picks the single file under bin/ or the tree root."
+sets = ["pack.elf"]
+
+[parameters.flash_size]
+type = "string"
+default = ""
+description = "Flash size token for --flash-size (for example, 4mb, 16mb, 32mb); also caps the output size."
+sets = ["pack.flash_size"]
+
+[parameters.flash_mode]
+type = "string"
+default = ""
+description = "Flash mode for --flash-mode (qio, qout, dio, dout); empty uses espflash's default."
+sets = ["pack.flash_mode"]
+
+[parameters.flash_freq]
+type = "string"
+default = ""
+description = "Flash frequency for --flash-freq (for example, 40mhz, 80mhz); empty uses espflash's default."
+sets = ["pack.flash_freq"]
+
+[parameters.xtal_freq]
+type = "string"
+default = ""
+description = "Crystal frequency for --xtal-freq (for example, 40mhz, 48mhz); empty uses espflash's default."
+sets = ["pack.xtal_freq"]
+
+[parameters.min_chip_rev]
+type = "string"
+default = ""
+description = "Minimum chip revision for --min-chip-rev (major.minor); empty uses espflash's default."
+sets = ["pack.min_chip_rev"]
+
+[parameters.skip_padding]
+type = "bool"
+default = true
+description = "Pass --skip-padding so the merged .bin ends after the last segment instead of padding to flash_size."
+sets = ["pack.skip_padding"]
+
+[parameters.ignore_app_descriptor]
+type = "bool"
+default = false
+description = "Pass --ignore-app-descriptor for bare-metal ELFs without an ESP-IDF app descriptor."
+sets = ["pack.ignore_app_descriptor"]
+
+[parameters.bootloader]
+type = "string"
+default = ""
+description = "Relative path inside the tree to a custom 2nd-stage bootloader .bin; empty uses espflash's built-in bootloader."
+sets = ["pack.bootloader"]
+
+[parameters.partition_table]
+type = "string"
+default = ""
+description = "Relative path inside the tree to a partition table CSV; empty uses espflash's default partition table."
+sets = ["pack.partition_table"]
+
+[parameters.partition_table_offset]
+type = "string"
+default = ""
+description = "Partition table offset for --partition-table-offset (for example, 0x8000); empty uses espflash's default."
+sets = ["pack.partition_table_offset"]
+
+[parameters.max_bytes]
+type = "int"
+default = 0
+description = "Optional maximum merged image size in bytes; 0 enforces only flash_size."
+sets = ["pack.max_bytes"]
