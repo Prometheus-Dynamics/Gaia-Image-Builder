@@ -51,6 +51,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.fleet-size-diff",
     "gaia.hardware-proof",
     "gaia.hardware-proof-verify",
+    "gaia.image-compose",
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
@@ -602,6 +603,28 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                         pct / 10,
                         pct.unsigned_abs() % 10
                     ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.image-compose" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let segs = val
+                    .get("segment_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sz = val
+                    .get("image_size_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let chip = val.get("esp_chip_id").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{segs} segments, {sz} B, chip_id={chip}, esp-merged verified"),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
