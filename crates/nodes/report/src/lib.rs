@@ -25,6 +25,7 @@ mod delta;
 mod firmware;
 mod flash_manifest;
 mod fleet_diff;
+mod fleet_matrix;
 mod fleet_policy;
 mod masking;
 mod model;
@@ -66,6 +67,11 @@ pub use fleet_diff::{
     BoardChangeKind, BoardSizeDelta, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FleetMetricDelta,
     FleetSizeDiff, check_fleet_regression, diff_bundles, render_fleet_diff_markdown,
     size_fleet_diff,
+};
+pub use fleet_matrix::{
+    FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FleetMatrixBench, FleetMatrixInputs,
+    FleetMatrixReport, FleetMatrixTarget, TargetBudgetCap, assemble_fleet_matrix,
+    build_fleet_matrix, parse_target_caps, render_fleet_matrix_markdown, report_fleet_matrix,
 };
 pub use fleet_policy::{
     FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FleetPolicyReport, PolicyGateResult,
@@ -141,7 +147,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 18] = [
+pub const NODES: [&NodeRecord; 19] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
@@ -157,6 +163,7 @@ pub const NODES: [&NodeRecord; 18] = [
     &release_html::REPORT_RELEASE_HTML_NODE,
     &release_verify::CHECK_RELEASE_VERIFY_NODE,
     &fleet_diff::SIZE_FLEET_DIFF_NODE,
+    &fleet_matrix::REPORT_FLEET_MATRIX_NODE,
     &fleet_policy::CHECK_FLEET_POLICY_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
