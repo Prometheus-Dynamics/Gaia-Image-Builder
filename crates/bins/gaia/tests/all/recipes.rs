@@ -303,25 +303,70 @@ fn mcu_firmware_prebuilt_matches_mcu_firmware() {
     }
 }
 
+/// Writes a deterministic `espflash` stub that emits a valid 1-segment `0xE9`
+/// Espressif image (with exact XOR checksum and appended SHA-256) so
+/// `gaia.check.firmware-image` verifies it end-to-end.
+fn write_valid_espflash_stub(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(
+        path,
+        r#"#!/usr/bin/env python3
+import hashlib, struct, sys
+if len(sys.argv) > 1 and sys.argv[1] == "--version":
+    print("espflash 4.7.0")
+    sys.exit(0)
+chip, size = "", ""
+pos = []
+i = 2
+while i < len(sys.argv):
+    a = sys.argv[i]
+    if a == "--chip":
+        chip = sys.argv[i + 1]; i += 2
+    elif a == "--flash-size":
+        size = sys.argv[i + 1]; i += 2
+    elif a in ("--flash-mode","--flash-freq","--xtal-freq","--min-chip-rev","--bootloader","--partition-table","--partition-table-offset"):
+        i += 2
+    elif a in ("--skip-update-check","--merge","--skip-padding","--ignore-app-descriptor"):
+        i += 1
+    else:
+        pos.append(a); i += 1
+elf_path, out_path = pos[0], pos[1]
+payload = f"CHIP={chip} SIZE={size} ELF=".encode() + open(elf_path, "rb").read()
+hdr = bytearray(24)
+hdr[0] = 0xE9
+hdr[1] = 1
+hdr[2] = 0x02
+hdr[3] = 0x20
+struct.pack_into("<I", hdr, 4, 0x40800000)
+hdr[23] = 1
+seg = struct.pack("<II", 0x40800000, len(payload)) + payload
+img = bytearray(hdr) + seg
+chk = 0xEF
+for b in payload:
+    chk ^= b
+pad = (15 - (len(img) % 16)) % 16
+img.extend(b"\x00" * pad)
+img.append(chk)
+img.extend(hashlib.sha256(img).digest())
+open(out_path, "wb").write(img)
+"#,
+    )
+    .expect("stub");
+    let mut perms = std::fs::metadata(path).expect("meta").permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).expect("chmod");
+}
+
 /// End-to-end `gaia build` using `esp-flash-prebuilt` and a stub `espflash`
 /// produces byte-identical `.bin` artifacts across two fresh stores.
 #[test]
 fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
-    use std::os::unix::fs::PermissionsExt;
-
     let recipes_dir = repo().join("recipes");
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
     let stub = root.join("espflash");
-    std::fs::write(
-        &stub,
-        "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--version\" ]; then\n  echo 'espflash 4.7.0'\n  exit 0\nfi\nout=\"\"\nelf=\"\"\nfor arg in \"$@\"; do elf=\"$out\"; out=\"$arg\"; done\nprintf 'MERGED:' > \"$out\"\ncat \"$elf\" >> \"$out\"\n",
-    )
-    .expect("stub");
-    let mut perms = std::fs::metadata(&stub).expect("meta").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&stub, perms).expect("chmod");
+    write_valid_espflash_stub(&stub);
 
     std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
     std::fs::write(
@@ -344,7 +389,7 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
     .expect("product");
     std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
 
-    let build_in = |store: &Path| -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let build_in = |store: &Path| -> [Vec<u8>; 5] {
         let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
             .args([
                 "build",
@@ -368,7 +413,7 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
         let take = |port: &str| {
             let line = stdout
                 .lines()
-                .find(|l| l.starts_with(port))
+                .find(|l| l.split_whitespace().next() == Some(port))
                 .unwrap_or_else(|| panic!("no {port} line in stdout:\n{stdout}"));
             let path = line
                 .split_whitespace()
@@ -376,29 +421,33 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
                 .expect("output path after port name");
             std::fs::read(path).expect("read output")
         };
-        (
+        [
             take("fw.image"),
+            take("fw.image_verify"),
             take("fw.size_report"),
             take("fw.size_summary"),
             take("fw.manifest"),
-        )
+        ]
     };
 
-    let (img_a, rep_a, sum_a, man_a) = build_in(&root.join("a/store"));
-    let (img_b, rep_b, sum_b, man_b) = build_in(&root.join("b/store"));
-    let mut expected = b"MERGED:".to_vec();
-    expected.extend_from_slice(&elf);
-    assert_eq!(img_a, expected);
+    let [img_a, ver_a, rep_a, sum_a, man_a] = build_in(&root.join("a/store"));
+    let [img_b, ver_b, rep_b, sum_b, man_b] = build_in(&root.join("b/store"));
+    assert_eq!(img_a[0], 0xE9);
     assert_eq!(img_a, img_b);
+    assert_eq!(ver_a, ver_b);
     assert_eq!(rep_a, rep_b);
     assert_eq!(sum_a, sum_b);
     assert_eq!(man_a, man_b);
+    let verify: serde_json::Value = serde_json::from_slice(&ver_a).expect("verify json");
+    assert_eq!(verify["format"], "gaia.firmware-image-verify");
+    assert_eq!(verify["verified"], true);
+    assert_eq!(verify["esp_hash_verified"], true);
     let manifest: serde_json::Value = serde_json::from_slice(&man_a).expect("manifest json");
     assert_eq!(manifest["format"], "gaia.firmware-manifest");
     assert_eq!(manifest["target_triple"], "riscv32imac-unknown-none-elf");
     assert_eq!(manifest["chip"], "esp32c5");
     assert_eq!(manifest["elf"]["flash_bytes"], 16);
-    assert_eq!(manifest["image"]["size_bytes"], expected.len());
+    assert_eq!(manifest["image"]["size_bytes"], img_a.len());
 }
 
 /// A `no_std` RISC-V board stating `[target].triple` wires a Rust component
@@ -608,32 +657,46 @@ fn mcu_firmware_plans_rust_build_into_elf_image_and_uf2() {
         .expect("gaia.firmware.elf-image node");
     assert_eq!(pack["consts"]["uf2_family_id"]["value"], 0xE48B_FF56u64);
 
+    let verify = nodes
+        .iter()
+        .find(|n| n["id"] == "gaia.check.firmware-image")
+        .expect("gaia.check.firmware-image node");
+    assert_eq!(verify["consts"]["format"]["value"], "uf2");
+    assert_eq!(
+        verify["consts"]["expected_uf2_family_id"]["value"],
+        0xE48B_FF56u64
+    );
+
     assert!(
         nodes.iter().any(|n| n["id"] == "gaia.report.firmware"),
         "missing gaia.report.firmware node"
     );
 }
 
-/// Minimal 32-bit little-endian ELF32 with one `PT_LOAD` segment at `vaddr`.
+/// Minimal 32-bit little-endian ELF32 with one `PT_LOAD` segment and `.text`
+/// section header at `vaddr` so real `espflash` emits a valid app segment.
 fn minimal_elf32(e_machine: u16, vaddr: u32, code: [u8; 16]) -> Vec<u8> {
     let ehdr_size: u16 = 52;
     let phdr_size: u16 = 32;
     let code_off: u32 = u32::from(ehdr_size) + u32::from(phdr_size);
-    let mut elf = Vec::with_capacity(code_off as usize + code.len());
+    let shstrtab: &[u8] = b"\0.text\0.shstrtab\0";
+    let shstr_off: u32 = code_off + code.len() as u32;
+    let shoff: u32 = shstr_off + shstrtab.len() as u32;
+    let mut elf = Vec::with_capacity(shoff as usize + 3 * 40);
     elf.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     elf.extend_from_slice(&2u16.to_le_bytes()); // ET_EXEC
     elf.extend_from_slice(&e_machine.to_le_bytes());
     elf.extend_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
     elf.extend_from_slice(&vaddr.to_le_bytes());
     elf.extend_from_slice(&u32::from(ehdr_size).to_le_bytes());
-    elf.extend_from_slice(&0u32.to_le_bytes());
+    elf.extend_from_slice(&shoff.to_le_bytes());
     elf.extend_from_slice(&0u32.to_le_bytes());
     elf.extend_from_slice(&ehdr_size.to_le_bytes());
     elf.extend_from_slice(&phdr_size.to_le_bytes());
     elf.extend_from_slice(&1u16.to_le_bytes());
-    elf.extend_from_slice(&0u16.to_le_bytes());
-    elf.extend_from_slice(&0u16.to_le_bytes());
-    elf.extend_from_slice(&0u16.to_le_bytes());
+    elf.extend_from_slice(&40u16.to_le_bytes()); // e_shentsize
+    elf.extend_from_slice(&3u16.to_le_bytes()); // e_shnum
+    elf.extend_from_slice(&2u16.to_le_bytes()); // e_shstrndx
     // PT_LOAD (1), PF_R | PF_X (5)
     elf.extend_from_slice(&1u32.to_le_bytes());
     elf.extend_from_slice(&code_off.to_le_bytes());
@@ -644,6 +707,17 @@ fn minimal_elf32(e_machine: u16, vaddr: u32, code: [u8; 16]) -> Vec<u8> {
     elf.extend_from_slice(&5u32.to_le_bytes());
     elf.extend_from_slice(&4u32.to_le_bytes());
     elf.extend_from_slice(&code);
+    elf.extend_from_slice(shstrtab);
+    let shdrs: [[u32; 10]; 3] = [
+        [0; 10],
+        [1, 1, 0x6, vaddr, code_off, code.len() as u32, 0, 0, 4, 0],
+        [7, 3, 0, 0, shstr_off, shstrtab.len() as u32, 0, 0, 1, 0],
+    ];
+    for sh in shdrs {
+        for word in sh {
+            elf.extend_from_slice(&word.to_le_bytes());
+        }
+    }
     elf
 }
 
@@ -653,46 +727,12 @@ fn minimal_elf32(e_machine: u16, vaddr: u32, code: [u8; 16]) -> Vec<u8> {
 /// and enforces per-image size budgets independently.
 #[test]
 fn multi_image_product_packs_multiple_esp_flash_targets_with_per_image_caps() {
-    use std::os::unix::fs::PermissionsExt;
-
     let recipes_dir = repo().join("recipes");
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
     let stub = root.join("espflash");
-    std::fs::write(
-        &stub,
-        r#"#!/bin/sh
-set -eu
-if [ "${1:-}" = "--version" ]; then
-  echo 'espflash 4.7.0'
-  exit 0
-fi
-chip=""
-size=""
-elf=""
-out=""
-shift
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --chip) chip="$2"; shift 2 ;;
-    --flash-size) size="$2"; shift 2 ;;
-    --flash-mode|--flash-freq|--xtal-freq|--min-chip-rev|--bootloader|--partition-table|--partition-table-offset) shift 2 ;;
-    --skip-update-check|--merge|--skip-padding|--ignore-app-descriptor) shift ;;
-    *)
-      if [ -z "$elf" ]; then elf="$1"; else out="$1"; fi
-      shift
-      ;;
-  esac
-done
-printf 'CHIP=%s SIZE=%s ELF=' "$chip" "$size" > "$out"
-cat "$elf" >> "$out"
-"#,
-    )
-    .expect("stub");
-    let mut perms = std::fs::metadata(&stub).expect("meta").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&stub, perms).expect("chmod");
+    write_valid_espflash_stub(&stub);
 
     std::fs::create_dir_all(root.join("boards/mcu-4mb")).expect("mkdir");
     std::fs::write(
@@ -797,7 +837,7 @@ max_flash_bytes = 4096
         let take = |port: &str| {
             let line = stdout
                 .lines()
-                .find(|l| l.starts_with(port))
+                .find(|l| l.split_whitespace().next() == Some(port))
                 .unwrap_or_else(|| panic!("missing {port} in stdout:\n{stdout}"));
             let path = line.split_whitespace().nth(1).expect("output path");
             std::fs::read(path).expect("read output")
@@ -812,12 +852,9 @@ max_flash_bytes = 4096
 
     let (small_a, large_a, small_man_a, large_man_a) = build_in(&root.join("a/store"));
     let (small_b, large_b, small_man_b, large_man_b) = build_in(&root.join("b/store"));
-    let mut expect_small = b"CHIP=esp32c5 SIZE=4mb ELF=".to_vec();
-    expect_small.extend_from_slice(&elf_4mb);
-    let mut expect_large = b"CHIP=esp32s3 SIZE=16mb ELF=".to_vec();
-    expect_large.extend_from_slice(&elf_16mb);
-    assert_eq!(small_a, expect_small);
-    assert_eq!(large_a, expect_large);
+    assert_eq!(small_a[0], 0xE9);
+    assert_eq!(large_a[0], 0xE9);
+    assert_ne!(small_a, large_a);
     assert_eq!(small_a, small_b);
     assert_eq!(large_a, large_b);
     assert_eq!(small_man_a, small_man_b);
@@ -998,7 +1035,7 @@ max_bytes = 16777216
         let take = |port: &str| {
             let line = stdout
                 .lines()
-                .find(|l| l.starts_with(port))
+                .find(|l| l.split_whitespace().next() == Some(port))
                 .unwrap_or_else(|| panic!("missing {port} in stdout:\n{stdout}"));
             let path = line.split_whitespace().nth(1).expect("output path");
             std::fs::read(path).expect("read output")

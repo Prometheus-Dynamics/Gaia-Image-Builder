@@ -227,29 +227,46 @@ fn write_espflash_stub(dir: &Path) -> PathBuf {
     let stub = dir.join("espflash-stub");
     std::fs::write(
         &stub,
-        r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-    echo "espflash 4.7.0-stub"
-    exit 0
-fi
-shift
-chip=""
-size=""
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --chip) chip="$2"; shift 2 ;;
-        --flash-size) size="$2"; shift 2 ;;
-        --flash-mode|--flash-freq|--xtal-freq|--min-chip-rev|--bootloader|--partition-table|--partition-table-offset) shift 2 ;;
-        --merge|--skip-padding|--ignore-app-descriptor|--skip-update-check) shift ;;
-        *) break ;;
-    esac
-done
-elf="$1"
-out="$2"
-printf 'CHIP=%s SIZE=%s LEN=' "$chip" "$size" > "$out"
-wc -c < "$elf" | tr -d ' \n' >> "$out"
-printf '\n' >> "$out"
-cat "$elf" >> "$out"
+        r#"#!/usr/bin/env python3
+import hashlib, struct, sys
+if len(sys.argv) > 1 and sys.argv[1] == "--version":
+    print("espflash 4.7.0-stub")
+    sys.exit(0)
+chip, size = "", ""
+pos = []
+i = 2
+while i < len(sys.argv):
+    a = sys.argv[i]
+    if a == "--chip":
+        chip = sys.argv[i + 1]; i += 2
+    elif a == "--flash-size":
+        size = sys.argv[i + 1]; i += 2
+    elif a in ("--flash-mode","--flash-freq","--xtal-freq","--min-chip-rev","--bootloader","--partition-table","--partition-table-offset"):
+        i += 2
+    elif a in ("--merge","--skip-padding","--ignore-app-descriptor","--skip-update-check"):
+        i += 1
+    else:
+        pos.append(a); i += 1
+elf_path, out_path = pos[0], pos[1]
+elf = open(elf_path, "rb").read()
+payload = f"CHIP={chip} SIZE={size} LEN={len(elf)}\n".encode() + elf
+hdr = bytearray(24)
+hdr[0] = 0xE9
+hdr[1] = 1
+hdr[2] = 0x02
+hdr[3] = 0x20
+struct.pack_into("<I", hdr, 4, 0x40800000)
+hdr[23] = 1
+seg = struct.pack("<II", 0x40800000, len(payload)) + payload
+img = bytearray(hdr) + seg
+chk = 0xEF
+for b in payload:
+    chk ^= b
+pad = (15 - (len(img) % 16)) % 16
+img.extend(b"\x00" * pad)
+img.append(chk)
+img.extend(hashlib.sha256(img).digest())
+open(out_path, "wb").write(img)
 "#,
     )
     .expect("write stub");
@@ -966,6 +983,71 @@ uf2_family_id = 0
     assert_eq!(uf2_rep.image_format, "uf2");
     assert_eq!(uf2_rep.uf2_family_id.as_deref(), Some("0x57755a57"));
     assert!(check_firmware_image(&sa, uf2_art, "auto", 0xE48B_FF56, &Ctx::new()).is_err());
+
+    // Verify recipe-emitted image_verify and srec outputs across fresh stores.
+    let img_ver_a = std::fs::read(&out_a["cortex_node.image_verify"]).expect("image_verify a");
+    let img_ver_b = std::fs::read(&out_b["cortex_node.image_verify"]).expect("image_verify b");
+    assert_eq!(img_ver_a, img_ver_b);
+    let img_ver: ImageVerifyReport = serde_json::from_slice(&img_ver_a).expect("verify json");
+    assert_eq!(img_ver.image_format, "uf2");
+    assert!(img_ver.verified);
+    assert_eq!(img_ver.uf2_family_id.as_deref(), Some("0x57755a57"));
+
+    let srec_a = std::fs::read_to_string(&out_a["cortex_node.srec"]).expect("srec a");
+    let srec_b = std::fs::read_to_string(&out_b["cortex_node.srec"]).expect("srec b");
+    assert_eq!(srec_a, srec_b);
+    let srec_art = artifact_from_store_file(&store_a, "srec", &out_a["cortex_node.srec"]);
+    let srec_check = check_firmware_image(&sa, srec_art, "auto", 0, &Ctx::new()).expect("srec ok");
+    let srec_rep: ImageVerifyReport = serde_json::from_slice(
+        &std::fs::read(srec_check.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("srec verify json");
+    assert_eq!(srec_rep.image_format, "srec");
+    assert!(srec_rep.verified);
+
+    // Expected float ABI check enforced via --setting (riscv_node has e_flags=0 => soft; requiring single fails!).
+    let ok_float = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+            "--setting",
+            "riscv_node.expected_float_abi=soft",
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("e/store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia build float ok");
+    assert!(
+        ok_float.status.success(),
+        "matching expected_float_abi=soft must pass:\n{}",
+        String::from_utf8_lossy(&ok_float.stderr)
+    );
+    let bad_float = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+            "--setting",
+            "riscv_node.expected_float_abi=single",
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("f/store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia build float fail");
+    assert!(
+        !bad_float.status.success(),
+        "mismatched expected_float_abi=single must fail"
+    );
+    let float_stderr = String::from_utf8_lossy(&bad_float.stderr);
+    assert!(
+        float_stderr.contains("float ABI mismatch: expected `single`, got `soft`"),
+        "{float_stderr}"
+    );
 
     // Bundle both chip-agnostic manifests into a fleet bundle.
     let m_arm = artifact_from_store_file(&store_a, "manifest", &out_a["cortex_node.manifest"]);

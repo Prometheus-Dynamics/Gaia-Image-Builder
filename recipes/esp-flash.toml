@@ -9,6 +9,7 @@ description = "A built firmware ELF analyzed for flash/RAM budgets, packed into 
 [stages]
 size = "gaia.size.elf"
 pack = "gaia.firmware.espflash"
+verify = "gaia.check.firmware-image"
 manifest = "gaia.report.firmware"
 
 [[connects]]
@@ -17,13 +18,22 @@ to = "manifest.elf_report"
 
 [[connects]]
 from = "pack.image"
+to = "verify.image"
+
+[[connects]]
+from = "pack.image"
 to = "manifest.image"
+
+[consts]
+"verify.format" = "esp-bin"
+"verify.expected_uf2_family_id" = 0
 
 [inputs]
 build = ["size.tree", "pack.tree"]
 
 [outputs]
 image = "pack.image"
+image_verify = "verify.report"
 size_report = "size.report"
 size_summary = "size.summary"
 manifest = "manifest.manifest"

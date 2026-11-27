@@ -10,6 +10,7 @@ description = "A prebuilt bare-metal MCU ELF analyzed for target/symbol/size bud
 [stages]
 size = "gaia.size.elf"
 pack = "gaia.firmware.elf-image"
+verify = "gaia.check.firmware-image"
 manifest = "gaia.report.firmware"
 
 [[connects]]
@@ -20,6 +21,13 @@ to = "manifest.elf_report"
 from = "pack.bin"
 to = "manifest.image"
 
+[[connects]]
+from = "pack.uf2"
+to = "verify.image"
+
+[consts]
+"verify.format" = "uf2"
+
 [inputs]
 source = ["size.tree", "pack.tree"]
 
@@ -27,6 +35,8 @@ source = ["size.tree", "pack.tree"]
 image = "pack.bin"
 hex = "pack.hex"
 uf2 = "pack.uf2"
+srec = "pack.srec"
+image_verify = "verify.report"
 size_report = "size.report"
 size_summary = "size.summary"
 manifest = "manifest.manifest"
@@ -71,7 +81,7 @@ sets = ["pack.max_bytes"]
 type = "int"
 default = 0
 description = "Optional 32-bit Microsoft UF2 family ID (for example, 0xE48BFF56, 0x57755A57, 0xC47E5767); 0 disables the family ID flag."
-sets = ["pack.uf2_family_id"]
+sets = ["pack.uf2_family_id", "verify.expected_uf2_family_id"]
 
 [parameters.max_flash_bytes]
 type = "int"
