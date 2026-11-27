@@ -7,12 +7,18 @@
 //! vendor flashing tools.
 
 pub mod convert;
+pub mod ota;
 pub mod verify;
 
 pub use convert::{
     ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
     UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
     to_intel_hex, to_srec, to_uf2,
+};
+pub use ota::{
+    DEFAULT_OTA_CHUNK_SIZE, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT,
+    OTA_VERIFY_VERSION, OtaChunkEntry, OtaManifest, OtaVerifyReport, build_ota_manifest,
+    check_ota_bundle, crc32c, firmware_ota_bundle, verify_ota_bundle_dir,
 };
 pub use verify::{
     IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, PartitionVerifyEntry,
@@ -34,7 +40,12 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 2] = [&FIRMWARE_ELF_IMAGE_NODE, &verify::CHECK_FIRMWARE_IMAGE_NODE];
+pub const NODES: [&NodeRecord; 4] = [
+    &FIRMWARE_ELF_IMAGE_NODE,
+    &verify::CHECK_FIRMWARE_IMAGE_NODE,
+    &ota::FIRMWARE_OTA_BUNDLE_NODE,
+    &ota::CHECK_OTA_BUNDLE_NODE,
+];
 
 fn plain_relative(rel: &str) -> Result<PathBuf, String> {
     let path = Path::new(rel);
