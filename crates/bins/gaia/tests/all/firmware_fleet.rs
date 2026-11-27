@@ -29,12 +29,13 @@ use gaia_report::{
     OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
     RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
     ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
-    SBOM_VERSION, SbomPresenceChange, UsbMatch, build_firmware_release,
-    build_firmware_release_full, build_firmware_release_with_extras,
-    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_matrix,
-    build_ota_manifest_artifact, bundle_manifests, check_clip_bundle, check_flash_manifest,
-    check_hardware_proof, check_ota_manifest, check_release_verify, evaluate_fleet_policy,
-    firmware_clip_bundle, report_cargo_sbom, report_hardware_proof, report_release_diff,
+    SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
+    UsbMatch, build_firmware_release, build_firmware_release_full,
+    build_firmware_release_with_extras, build_firmware_release_with_section_map,
+    build_flash_manifest_artifact, build_fleet_matrix, build_ota_manifest_artifact,
+    bundle_manifests, check_clip_bundle, check_flash_manifest, check_hardware_proof,
+    check_ota_manifest, check_release_verify, evaluate_fleet_policy, firmware_clip_bundle,
+    firmware_soak_summary, report_cargo_sbom, report_hardware_proof, report_release_diff,
     report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
     verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
     verify_release_dir,
@@ -5422,6 +5423,8 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             Some(&trend),
             None,
             None,
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6194,6 +6197,8 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             Some(&trend),
             None, // auto-loaded from release/clip-manifest.json
             None, // auto-loaded from release/elf-repro.json
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6813,7 +6818,7 @@ trusted = "{pub_line}"
     let (final_pol, _) = evaluate_fleet_policy(
         &ps_a.display().to_string(),
         "full-modern-fleet",
-        &[hw_ver, cmp_a],
+        &[hw_ver.clone(), cmp_a],
         "gaia.hardware-proof-verify,gaia.bench-compare",
         true,
         &Ctx::new(),
@@ -6825,4 +6830,95 @@ trusted = "{pub_line}"
     .expect("parse fpol");
     assert!(final_pol_parsed.passed);
     assert_eq!(final_pol_parsed.passed_gates, 2);
+
+    // 5) Verify serial fleet-capture soak tree via `gaia.firmware.soak-summary` ->
+    //    `gaia.check.fleet-policy`, AND render the complete unified dark-mode
+    //    `release-report.html` embedding both `bench-compare.svg` and the signed
+    //    `gaia.hardware-proof-verify` `dossier_sha256` badge!
+    let soak_dir = root.join("soak-capture");
+    std::fs::create_dir_all(&soak_dir).expect("mkdir soak");
+    std::fs::write(
+        soak_dir.join("fleet-capture-summary.json"),
+        r#"{"streams":[{"board":"riscv_node","port":"/dev/ttyACM0","serial":"RV01","file":"RV01.jsonl","lines":4}]}"#,
+    )
+    .expect("w soak sum");
+    std::fs::write(
+        soak_dir.join("RV01.jsonl"),
+        concat!(
+            "{\"ts_ms\":0,\"seq\":1,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"boot ok dropped_frames=0 underruns=0 csi_errors=0\"}\n",
+            "{\"ts_ms\":1000,\"seq\":2,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=22000 frames=1\"}\n",
+            "{\"ts_ms\":2000,\"seq\":3,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=23500 frames=2\"}\n",
+            "{\"ts_ms\":3000,\"seq\":4,\"port\":\"/dev/ttyACM0\",\"serial\":\"RV01\",\"line\":\"frame_us=25000 frames=3\"}\n"
+        ),
+    )
+    .expect("w rv01");
+    let soak_tree_a = Tree {
+        object: store_pa.put_tree(&soak_dir).expect("put soak a").into(),
+        entries: Vec::new(),
+    };
+    let (soak_rep, soak_md) = firmware_soak_summary(
+        &ps_a.display().to_string(),
+        soak_tree_a,
+        2000,
+        1500,
+        true,
+        &Ctx::new(),
+    )
+    .expect("soak summary");
+    let soak_parsed: SoakSummaryReport = serde_json::from_slice(
+        &std::fs::read(soak_rep.object.path_in(&store_pa).expect("soak")).expect("read soak"),
+    )
+    .expect("parse soak");
+    assert_eq!(soak_parsed.format, SOAK_SUMMARY_FORMAT);
+    assert_eq!(soak_parsed.version, SOAK_SUMMARY_VERSION);
+    assert!(soak_parsed.passed);
+    assert_eq!(soak_parsed.total_frames, 3);
+    assert_eq!(soak_parsed.total_faults, 0);
+    let soak_md_text = std::fs::read_to_string(soak_md.object.path_in(&store_pa).expect("soak md"))
+        .expect("read soak md");
+    assert!(!soak_md_text.contains("MIN (us)"));
+
+    let (soak_pol, _) = evaluate_fleet_policy(
+        &ps_a.display().to_string(),
+        "full-modern-fleet",
+        &[soak_rep, hw_ver.clone()],
+        "gaia.soak-summary,gaia.hardware-proof-verify",
+        true,
+        &Ctx::new(),
+    )
+    .expect("soak + hw-proof policy");
+
+    let unified_html = report_release_html(
+        &ps_a.display().to_string(),
+        rel_tree_pa,
+        Some(&soak_pol),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&cmp_svg_a),
+        Some(&hw_ver),
+        &Ctx::new(),
+    )
+    .expect("unified dark release html");
+    let uhtml = std::fs::read_to_string(unified_html.object.path_in(&store_pa).expect("uhtml"))
+        .expect("read uhtml");
+    let short_dossier = &hw_ver_parsed.dossier_sha256[..12];
+    assert!(
+        uhtml.contains(&format!("HW-PROOF: PASS ({short_dossier})")),
+        "{uhtml}"
+    );
+    assert!(uhtml.contains("DOSSIER SIGNED"));
+    assert!(uhtml.contains(&hw_ver_parsed.dossier_sha256));
+    assert!(uhtml.contains("Multi-MCU Benchmark Comparison Chart"));
+    assert!(uhtml.contains("<svg width=\"960\""));
+    assert!(uhtml.contains("[1.38x]"));
+    assert!(uhtml.contains("REPRO: PASS"));
+    assert!(uhtml.contains("CLIP: corridor-r8 (160x120 R8, 2f)"));
+    assert!(!uhtml.contains("http://"));
+    assert!(!uhtml.contains("https://"));
+    assert!(!uhtml.contains("MIN (us)"));
+    assert!(!uhtml.contains("min (us)"));
+    assert!(!uhtml.contains(&root.display().to_string()));
 }

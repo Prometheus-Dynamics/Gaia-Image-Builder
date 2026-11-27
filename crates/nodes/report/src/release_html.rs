@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -67,6 +67,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.8rem;color:var(--muted);margin-bottom:10px}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
 .note{color:var(--muted);font-size:.84rem;margin:6px 0 0 0}
+.svg-wrap{margin-top:8px;overflow-x:auto}
+.svg-wrap svg{max-width:100%;height:auto;display:block;border-radius:8px}
 footer{margin-top:24px;color:var(--muted);font-size:.78rem;border-top:1px solid var(--border);padding-top:12px}
 "#;
 
@@ -112,6 +114,35 @@ fn pct_width(part: u64, max: u64) -> f64 {
     }
 }
 
+/// Validates and prepares an inline SVG chart for embedding inside HTML5
+/// (rejecting scripts/event handlers and stripping the XML namespace URL so
+/// offline HTML stays free of `http://` strings).
+pub fn sanitize_inline_svg(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("<svg") || !trimmed.ends_with("</svg>") {
+        return Err("bench_compare_svg must be a valid `<svg ...>...</svg>` document".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for forbidden in [
+        "<script",
+        "javascript:",
+        "onload=",
+        "onerror=",
+        "onclick=",
+        "<foreignobject",
+        "<iframe",
+    ] {
+        if lower.contains(forbidden) {
+            return Err(format!(
+                "bench_compare_svg contains forbidden markup `{forbidden}`"
+            ));
+        }
+    }
+    Ok(trimmed
+        .replace(" xmlns=\"http://www.w3.org/2000/svg\"", "")
+        .replace(" xmlns='http://www.w3.org/2000/svg'", ""))
+}
+
 /// Optional parsed inputs for [`render_release_html`].
 #[derive(Debug)]
 pub struct ReleaseHtmlInputs<'a> {
@@ -126,6 +157,8 @@ pub struct ReleaseHtmlInputs<'a> {
     pub bench: Option<&'a Value>,
     pub clip_manifest: Option<&'a ClipManifest>,
     pub elf_repro: Option<&'a Value>,
+    pub bench_compare_svg: Option<&'a str>,
+    pub hardware_proof: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -169,6 +202,38 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
                 "<span class=\"pill fail\">POLICY FAIL ({}/{})</span> ",
                 pol.passed_gates, pol.total_gates
             );
+        }
+    }
+    if let Some(hw) = inputs.hardware_proof {
+        let ok = hw
+            .get("verified")
+            .or_else(|| hw.get("passed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sha = hw
+            .get("dossier_sha256")
+            .and_then(Value::as_str)
+            .map(short_sha)
+            .unwrap_or("-");
+        if ok {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">HW-PROOF: PASS ({})</span> ",
+                escape_html(sha)
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">HW-PROOF: FAIL ({})</span> ",
+                escape_html(sha)
+            );
+        }
+        if hw
+            .get("signature_verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            out.push_str("<span class=\"pill pass\">DOSSIER SIGNED</span> ");
         }
     }
     if let Some(repro) = inputs.elf_repro {
@@ -691,6 +756,81 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         }
     }
 
+    // 6b) Hardware Verification Proof (`gaia.hardware-proof` or `gaia.hardware-proof-verify` v1)
+    if let Some(hw) = inputs.hardware_proof {
+        let fmt = hw
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("gaia.hardware-proof");
+        let ok = hw
+            .get("verified")
+            .or_else(|| hw.get("passed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let dossier_sha = hw
+            .get("dossier_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let zero_anom = hw
+            .get("zero_anomalies")
+            .or_else(|| hw.pointer("/anomalies/zero_anomalies"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let imgs = hw
+            .get("flashed_image_count")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                hw.get("flashed_images")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len() as u64)
+            })
+            .unwrap_or(0);
+        let rows = hw
+            .get("bench_row_count")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                hw.get("bench_rows")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len() as u64)
+            })
+            .unwrap_or(0);
+        let sig_ok = hw
+            .get("signature_verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let key_id = hw.get("signing_key_id").and_then(Value::as_str);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Hardware Verification Proof (<code>{}</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>",
+            escape_html(fmt)
+        );
+        let sig_note = match (sig_ok, key_id) {
+            (true, Some(k)) => format!("verified (key <code>{}</code>)", escape_html(k)),
+            (true, None) => "verified".into(),
+            (false, _) => "unsigned".into(),
+        };
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Dossier SHA-256: <code>{}</code> | Flashed Images: {imgs} | Bench Observations: {rows} | Zero Drops/Underruns/Anomalies: <code>{}</code> | Signature: {sig_note}</p>\n</section>",
+            escape_html(dossier_sha),
+            if zero_anom { "yes" } else { "no" }
+        );
+    }
+
+    // 6c) Embedded Dark-Mode Multi-MCU Benchmark Comparison Chart (`bench-compare.svg`)
+    if let Some(svg_raw) = inputs.bench_compare_svg
+        && let Ok(clean_svg) = sanitize_inline_svg(svg_raw)
+    {
+        out.push_str("<section class=\"card\">\n<h2>Multi-MCU Benchmark Comparison Chart</h2>\n<div class=\"svg-wrap\">\n");
+        out.push_str(&clean_svg);
+        out.push_str("\n</div>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -713,8 +853,9 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
 
 /// Generates a zero-dependency, self-contained dark-mode `release-report.html`
 /// combining a firmware release tree with optional policy scorecard, fleet
-/// budget, section map, benchmark trend/gate, clip bundle manifest, and ELF
-/// reproducibility JSON reports.
+/// budget, section map, benchmark trend/gate, clip bundle manifest, ELF
+/// reproducibility, dark-mode bench-compare SVG chart, and hardware proof
+/// dossier reports.
 #[node(
     id = "gaia.report.release-html",
     inputs(
@@ -725,7 +866,9 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         section_map,
         bench_trend,
         clip_bundle_manifest,
-        elf_repro
+        elf_repro,
+        bench_compare_svg,
+        hardware_proof
     ),
     outputs(html)
 )]
@@ -739,6 +882,8 @@ pub fn report_release_html(
     bench_trend: Option<&Artifact>,
     clip_bundle_manifest: Option<&Artifact>,
     elf_repro: Option<&Artifact>,
+    bench_compare_svg: Option<&Artifact>,
+    hardware_proof: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -762,6 +907,8 @@ pub fn report_release_html(
     let ben_obj = opt_obj("bench_trend", bench_trend)?;
     let clip_obj = opt_obj("clip_bundle_manifest", clip_bundle_manifest)?;
     let repro_obj = opt_obj("elf_repro", elf_repro)?;
+    let svg_obj = opt_obj("bench_compare_svg", bench_compare_svg)?;
+    let hw_obj = opt_obj("hardware_proof", hardware_proof)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -781,6 +928,12 @@ pub fn report_release_html(
     }
     if let Some(o) = repro_obj {
         key = key.input("elf_repro", o.digest);
+    }
+    if let Some(o) = svg_obj {
+        key = key.input("bench_compare_svg", o.digest);
+    }
+    if let Some(o) = hw_obj {
+        key = key.input("hardware_proof", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -949,6 +1102,37 @@ pub fn report_release_html(
                 None
             };
 
+            let svg_text: Option<String> = match svg_obj {
+                Some(o) => {
+                    let raw = std::fs::read_to_string(store.path(&o))
+                        .map_err(|e| fail(format!("reading bench_compare_svg: {e}")))?;
+                    Some(sanitize_inline_svg(&raw).map_err(fail)?)
+                }
+                None => None,
+            };
+
+            let hw_val: Option<Value> = match hw_obj {
+                Some(o) => {
+                    let raw = std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading hardware_proof: {e}")))?;
+                    let parsed: Value = serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing hardware_proof: {e}")))?;
+                    let fmt = parsed.get("format").and_then(Value::as_str);
+                    if !matches!(
+                        fmt,
+                        Some("gaia.hardware-proof" | "gaia.hardware-proof-verify")
+                    ) || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                    {
+                        return Err(fail(
+                            "hardware_proof must be `gaia.hardware-proof` or `gaia.hardware-proof-verify` v1"
+                                .into(),
+                        ));
+                    }
+                    Some(parsed)
+                }
+                None => None,
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -961,6 +1145,8 @@ pub fn report_release_html(
                 bench: bench_val.as_ref(),
                 clip_manifest: clip_manifest.as_ref(),
                 elf_repro: repro_val.as_ref(),
+                bench_compare_svg: svg_text.as_deref(),
+                hardware_proof: hw_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -1108,6 +1294,19 @@ mod tests {
             ]
         });
 
+        let hw_ver = json!({
+            "format": "gaia.hardware-proof-verify",
+            "version": 1,
+            "verified": true,
+            "dossier_sha256": "ab".repeat(32),
+            "flashed_image_count": 2,
+            "bench_row_count": 2,
+            "zero_anomalies": true,
+            "signature_verified": true,
+            "signing_key_id": "0102030405060708"
+        });
+        let svg_chart = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"40\"><rect width=\"200\" height=\"40\" fill=\"#0d1117\"/></svg>";
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -1120,6 +1319,8 @@ mod tests {
             bench: Some(&bench),
             clip_manifest: Some(&clip),
             elf_repro: Some(&repro),
+            bench_compare_svg: Some(svg_chart),
+            hardware_proof: Some(&hw_ver),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -1127,6 +1328,11 @@ mod tests {
         assert!(!html.contains("<script>"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("POLICY PASS (1/1)"));
+        assert!(html.contains("HW-PROOF: PASS (abababababab)"));
+        assert!(html.contains("DOSSIER SIGNED"));
+        assert!(html.contains("Hardware Verification Proof"));
+        assert!(html.contains("Multi-MCU Benchmark Comparison Chart"));
+        assert!(html.contains("<svg width=\"200\" height=\"40\">"));
         assert!(html.contains("REPRO: PASS"));
         assert!(html.contains("CLIP: tags-r8 (160x120 R8, 1f)"));
         assert!(html.contains("Build Reproducibility"));

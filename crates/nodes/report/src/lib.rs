@@ -110,7 +110,9 @@ pub use release_diff::{
     SbomPresenceChange, SectionMapCrateDelta, diff_release_dirs, render_release_diff_markdown,
     report_release_diff,
 };
-pub use release_html::{ReleaseHtmlInputs, escape_html, render_release_html, report_release_html};
+pub use release_html::{
+    ReleaseHtmlInputs, escape_html, render_release_html, report_release_html, sanitize_inline_svg,
+};
 pub use release_verify::{
     RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseVerifyReport, VerifiedReleaseFile,
     check_release_verify, verify_release_dir,
