@@ -416,6 +416,18 @@ default = 16384
 description = "Flash byte budget enforced by gaia.firmware.web-bundle and gaia.check.web-bundle."
 sets = ["web_bundle.max_total_bytes", "web_verify.max_total_bytes"]
 
+[parameters.web_prefer_gzip]
+type = "bool"
+default = false
+description = "When true, deduplicates precompressed .gz twins under logical routes with content_encoding=gzip and skips raw/.br duplicates."
+sets = ["web_bundle.prefer_gzip"]
+
+[parameters.web_spa_fallback]
+type = "string"
+default = ""
+description = "Optional SPA fallback route (`\"\"` auto-selects `/index.html` when present; `\"none\"` disables)."
+sets = ["web_bundle.spa_fallback"]
+
 [parameters.clip_path]
 type = "string"
 default = "clip.bin"

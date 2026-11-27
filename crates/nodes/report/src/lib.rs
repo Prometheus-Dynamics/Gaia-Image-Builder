@@ -178,8 +178,9 @@ pub use soak_summary::{
 };
 pub use web_bundle::{
     WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
-    WebAssetRecord, WebBundleManifest, WebBundleVerifyReport, build_web_bundle_from_dir,
-    canonical_mime_type, check_web_bundle, firmware_web_bundle, render_web_bundle_index_rs,
+    WebAssetRecord, WebBundleManifest, WebBundleOptions, WebBundleVerifyReport,
+    build_web_bundle_from_dir, build_web_bundle_with_options, canonical_mime_type,
+    check_web_bundle, firmware_web_bundle, is_immutable_route, render_web_bundle_index_rs,
     strong_etag_from_sha256, validate_web_bundle_manifest, verify_web_bundle_dir,
 };
 

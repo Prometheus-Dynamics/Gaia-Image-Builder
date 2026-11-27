@@ -6207,8 +6207,9 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             object: store.put_tree(&web_src_dir).expect("put matrix web").into(),
             entries: Vec::new(),
         };
-        let (_, _, web_man, _) = firmware_web_bundle(sp, web_src_tree, None, 4096, &Ctx::new())
-            .expect("matrix web bundle");
+        let (_, _, web_man, _) =
+            firmware_web_bundle(sp, web_src_tree, None, 4096, false, "", &Ctx::new())
+                .expect("matrix web bundle");
 
         let lock_src_dir = root.join("matrix-cargo-src");
         std::fs::create_dir_all(&lock_src_dir).expect("mkdir lock src");
@@ -7444,7 +7445,8 @@ trusted = "{pub_line}"
             entries: Vec::new(),
         };
         let (bundle, _, man, idx_rs) =
-            firmware_web_bundle(sp, src_tree, None, 4096, &Ctx::new()).expect("web bundle");
+            firmware_web_bundle(sp, src_tree, None, 4096, false, "", &Ctx::new())
+                .expect("web bundle");
         let wver = check_web_bundle(sp, bundle, 4096, &Ctx::new()).expect("check web bundle");
         let (wpol, wpol_md) = evaluate_fleet_policy(
             sp,
@@ -7483,8 +7485,10 @@ trusted = "{pub_line}"
 
     let idx_rs_text =
         std::fs::read_to_string(wi_a.object.path_in(&store_pa).expect("wi")).expect("read wi");
-    assert!(idx_rs_text.contains("pub struct WebAssetEntry"));
-    assert!(idx_rs_text.contains("pub const WEB_ASSETS: &[WebAssetEntry]"));
+    assert!(idx_rs_text.contains("pub struct AssetEntry"));
+    assert!(idx_rs_text.contains("pub type WebAssetEntry = AssetEntry;"));
+    assert!(idx_rs_text.contains("pub const ASSETS: &[AssetEntry]"));
+    assert!(idx_rs_text.contains("pub const WEB_ASSETS: &[WebAssetEntry] = ASSETS;"));
     assert!(idx_rs_text.contains("\"/index.html\""));
 
     let wmd = std::fs::read_to_string(wpm_a.object.path_in(&store_pa).expect("wpm")).expect("wpm");
@@ -7605,8 +7609,8 @@ trusted = "{pub_line}"
             object: store.put_tree(&web_src).expect("put web").into(),
             entries: Vec::new(),
         };
-        let (_, wbin, _, _) =
-            firmware_web_bundle(sp, web_tree, None, 4096, &Ctx::new()).expect("compose web");
+        let (_, wbin, _, _) = firmware_web_bundle(sp, web_tree, None, 4096, false, "", &Ctx::new())
+            .expect("compose web");
         let clip_frames = Artifact {
             kind: ArtifactKind::parse("bin"),
             object: store
@@ -9505,4 +9509,252 @@ recipe = "proof-archive-dossier"
     assert!(!html.contains("/var/synthetic-capture-must-not-leak"));
     assert!(!html.contains("/var/synthetic-bundle-must-not-leak"));
     assert!(!html.contains(&root.display().to_string()));
+}
+
+#[test]
+fn web_bundle_prefer_gzip_precompressed_spa_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let gz = |tag: &[u8]| -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03];
+        out.extend_from_slice(tag);
+        out
+    };
+
+    // Synthetic precompressed SPA build tree (raw + .gz + .br twins + fonts + .glb).
+    let ui_dir = root.join("components/web-ui/files/dist");
+    std::fs::create_dir_all(ui_dir.join("_app/immutable/entry")).expect("mkdir entry");
+    std::fs::create_dir_all(ui_dir.join("_app/immutable/assets")).expect("mkdir assets");
+    std::fs::create_dir_all(ui_dir.join("models")).expect("mkdir models");
+
+    std::fs::write(
+        ui_dir.join("index.html"),
+        "<!doctype html><html><body>SPA</body></html>",
+    )
+    .expect("w html");
+    std::fs::write(ui_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
+    std::fs::write(ui_dir.join("index.html.br"), b"index-br-skip").expect("w html.br");
+
+    std::fs::write(ui_dir.join("_app/version.json"), "{\"v\":\"1\"}").expect("w ver");
+    std::fs::write(ui_dir.join("_app/version.json.gz"), gz(b"ver-gz")).expect("w ver.gz");
+    std::fs::write(ui_dir.join("_app/version.json.br"), b"ver-br-skip").expect("w ver.br");
+
+    std::fs::write(
+        ui_dir.join("_app/immutable/entry/app.1a2b3c.js"),
+        "export const boot = () => 1;\n",
+    )
+    .expect("w js");
+    std::fs::write(
+        ui_dir.join("_app/immutable/entry/app.1a2b3c.js.gz"),
+        gz(b"app-js-gz"),
+    )
+    .expect("w js.gz");
+    std::fs::write(
+        ui_dir.join("_app/immutable/entry/app.1a2b3c.js.br"),
+        b"app-js-br-skip",
+    )
+    .expect("w js.br");
+
+    std::fs::write(
+        ui_dir.join("_app/immutable/assets/0.4d5e6f.css"),
+        "html,body{margin:0}\n",
+    )
+    .expect("w css");
+    std::fs::write(
+        ui_dir.join("_app/immutable/assets/0.4d5e6f.css.gz"),
+        gz(b"css-gz"),
+    )
+    .expect("w css.gz");
+    std::fs::write(
+        ui_dir.join("_app/immutable/assets/0.4d5e6f.css.br"),
+        b"css-br-skip",
+    )
+    .expect("w css.br");
+
+    std::fs::write(ui_dir.join("_app/immutable/assets/font.woff2"), b"wOF2DATA").expect("w woff2");
+    std::fs::write(ui_dir.join("_app/immutable/assets/font.woff"), b"wOFFDATA").expect("w woff");
+    std::fs::write(ui_dir.join("models/unit.glb"), b"glTF\x02\x00\x00\x00").expect("w glb");
+
+    std::fs::write(ui_dir.join("logo.svg"), "<svg/>").expect("w svg");
+    std::fs::write(ui_dir.join("logo.svg.gz"), gz(b"svg-gz")).expect("w svg.gz");
+    std::fs::write(ui_dir.join("logo.svg.br"), b"svg-br-skip").expect("w svg.br");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/web-ui/component.toml"),
+        "version = 1\nname = \"web-ui\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/spa-web-bundle.toml"),
+        r#"version = 1
+name = "spa-web-bundle"
+description = "Precompressed .gz SPA web-bundle -> verify -> fleet-policy proof."
+
+[stages]
+web = "gaia.firmware.web-bundle"
+verify = "gaia.check.web-bundle"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"web.subdir" = "dist"
+"policy.product" = "spa-web-bundle-proof"
+"policy.required_formats" = "gaia.web-bundle-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "web.bundle"
+to = "verify.bundle"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["web.assets"]
+
+[outputs]
+assets_bin = "web.assets_bin"
+manifest = "web.manifest"
+index_rs = "web.index_rs"
+verify_report = "verify.report"
+policy_report = "policy.report"
+
+[parameters.max_total_bytes]
+type = "int"
+default = 65536
+sets = ["web.max_total_bytes", "verify.max_total_bytes"]
+
+[parameters.prefer_gzip]
+type = "bool"
+default = true
+sets = ["web.prefer_gzip"]
+
+[parameters.spa_fallback]
+type = "string"
+default = ""
+sets = ["web.spa_fallback"]
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "spa-web-bundle-proof"
+
+[components]
+web_ui = "components/web-ui/component.toml"
+
+[[images]]
+name = "spa"
+board = "boards/mcu/board.toml"
+components = ["web_ui"]
+recipe = "spa-web-bundle"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+    for key in [
+        "spa.assets_bin",
+        "spa.manifest",
+        "spa.index_rs",
+        "spa.verify_report",
+        "spa.policy_report",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let manifest: WebBundleManifest =
+        serde_json::from_slice(&std::fs::read(&out_a["spa.manifest"]).expect("read manifest"))
+            .expect("parse manifest");
+    assert!(manifest.prefer_gzip);
+    assert_eq!(manifest.asset_count, 8);
+    assert_eq!(manifest.gzip_asset_count, 5);
+    assert_eq!(manifest.immutable_asset_count, 4);
+    assert_eq!(manifest.skipped_duplicate_count, 10);
+    assert_eq!(manifest.spa_fallback.as_deref(), Some("/index.html"));
+
+    let verify: WebBundleVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["spa.verify_report"]).expect("read verify"))
+            .expect("parse verify");
+    assert!(verify.verified);
+    assert_eq!(verify.gzip_asset_count, 5);
+    assert_eq!(verify.immutable_asset_count, 4);
+    assert_eq!(verify.skipped_duplicate_count, 10);
+
+    let idx_rs = std::fs::read_to_string(&out_a["spa.index_rs"]).expect("read index_rs");
+    assert!(idx_rs.contains("pub struct AssetEntry"));
+    assert!(idx_rs.contains("pub const ASSETS: &[AssetEntry]"));
+    assert!(idx_rs.contains("content_encoding: Some(\"gzip\")"));
+    assert!(idx_rs.contains("immutable: true"));
+    assert!(idx_rs.contains("WEB_BUNDLE_SPA_FALLBACK: Option<&str> = Some(\"/index.html\")"));
+    assert!(!idx_rs.contains("std::"));
+    assert!(!idx_rs.contains("alloc::"));
+    assert!(!idx_rs.contains("unsafe"));
+
+    // Fail-closed: corrupting a .gz twin magic header causes gaia build to fail.
+    std::fs::write(ui_dir.join("logo.svg.gz"), b"BAD_MAGIC").expect("w bad gz");
+    let bad = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run bad gaia build");
+    assert!(!bad.status.success(), "corrupt .gz twin must fail closed");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("RFC 1952 gzip header magic"),
+        "expected gzip magic error, got:\n{stderr}"
+    );
 }

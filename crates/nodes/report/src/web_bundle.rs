@@ -30,12 +30,13 @@ use std::path::{Component, Path};
 
 const MAKE_NAME: &str = "gaia.firmware.web-bundle";
 const CHECK_NAME: &str = "gaia.check.web-bundle";
-const RECIPE_VERSION: u32 = 3;
+const RECIPE_VERSION: u32 = 4;
 const BUNDLE_DIR: &str = "web-bundle";
 const ASSETS_FILE: &str = "assets.bin";
 const MANIFEST_FILE: &str = "web-bundle.json";
 const INDEX_RS_FILE: &str = "web_bundle_index.rs";
 const VERIFY_FILE: &str = "web-bundle-verify.json";
+const IMMUTABLE_ROUTE_PREFIX: &str = "/_app/immutable/";
 
 /// Schema identifier of [`WebBundleManifest`].
 pub const WEB_BUNDLE_FORMAT: &str = "gaia.web-bundle";
@@ -47,12 +48,37 @@ pub const WEB_BUNDLE_VERIFY_FORMAT: &str = "gaia.web-bundle-verify";
 /// Schema version of [`WebBundleVerifyReport`].
 pub const WEB_BUNDLE_VERIFY_VERSION: u32 = 1;
 
+/// Returns `true` when `route` lives under a content-hashed immutable prefix
+/// (`/_app/immutable/*`) and may be served with long `Cache-Control: immutable`.
+pub fn is_immutable_route(route: &str) -> bool {
+    route.starts_with(IMMUTABLE_ROUTE_PREFIX)
+}
+
+/// Configuration options for [`build_web_bundle_with_options`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebBundleOptions {
+    /// Maximum packed `assets.bin` size in bytes (`0` disables the budget cap).
+    pub max_total_bytes: u64,
+    /// When `true`, if both `<file>` and `<file>.gz` exist, pack only `<file>.gz`
+    /// under route `/<file>` with `content_encoding = Some("gzip")` and skip raw
+    /// `<file>` and redundant `<file>.br` twins.
+    pub prefer_gzip: bool,
+    /// Optional SPA fallback route (`None` or `Some("")` auto-selects `"/index.html"`
+    /// when present; `Some("none")` disables; explicit `Some("/...")` requires
+    /// that route to exist in the bundle).
+    pub spa_fallback: Option<String>,
+}
+
 /// One static web asset record inside [`WebBundleManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebAssetRecord {
     pub route: String,
     pub path: String,
     pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_encoding: Option<String>,
+    #[serde(default)]
+    pub immutable: bool,
     pub etag: String,
     pub offset: u64,
     pub size_bytes: u64,
@@ -71,13 +97,24 @@ pub struct WebBundleManifest {
     pub total_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefer_gzip: bool,
+    #[serde(default)]
+    pub gzip_asset_count: usize,
+    #[serde(default)]
+    pub immutable_asset_count: usize,
+    #[serde(default)]
+    pub skipped_duplicate_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spa_fallback: Option<String>,
     pub assets_sha256: String,
     pub assets_crc32c: String,
     pub assets: Vec<WebAssetRecord>,
 }
 
 /// Validates a parsed [`WebBundleManifest`] for schema, asset count, contiguous
-/// offsets, SHA-256 format, and optional flash budget compliance.
+/// offsets, encoding/immutable invariants, SPA fallback, SHA-256 format, and
+/// optional flash budget compliance.
 pub fn validate_web_bundle_manifest(manifest: &WebBundleManifest) -> Result<(), String> {
     if manifest.format != WEB_BUNDLE_FORMAT || manifest.version != WEB_BUNDLE_VERSION {
         return Err(format!(
@@ -105,6 +142,8 @@ pub fn validate_web_bundle_manifest(manifest: &WebBundleManifest) -> Result<(), 
     }
     let mut cursor = 0u64;
     let mut prev_route: Option<&str> = None;
+    let mut gzip_count = 0usize;
+    let mut immutable_count = 0usize;
     for a in &manifest.assets {
         if !a.route.starts_with('/') {
             return Err(format!("web asset route `{}` must start with `/`", a.route));
@@ -118,6 +157,28 @@ pub fn validate_web_bundle_manifest(manifest: &WebBundleManifest) -> Result<(), 
             ));
         }
         prev_route = Some(&a.route);
+        match a.content_encoding.as_deref() {
+            None => {}
+            Some("gzip") => {
+                gzip_count += 1;
+            }
+            Some(other) => {
+                return Err(format!(
+                    "web asset `{}` has unsupported content_encoding `{other}` (only `gzip` is supported)",
+                    a.route
+                ));
+            }
+        }
+        let expected_immutable = is_immutable_route(&a.route);
+        if a.immutable != expected_immutable {
+            return Err(format!(
+                "web asset `{}` immutable={} does not match expected {expected_immutable}",
+                a.route, a.immutable
+            ));
+        }
+        if a.immutable {
+            immutable_count += 1;
+        }
         if a.offset != cursor {
             return Err(format!(
                 "web asset `{}` offset {} does not match contiguous cursor {cursor}",
@@ -127,6 +188,25 @@ pub fn validate_web_bundle_manifest(manifest: &WebBundleManifest) -> Result<(), 
         cursor = cursor
             .checked_add(a.size_bytes)
             .ok_or_else(|| format!("web asset `{}` size overflow", a.route))?;
+    }
+    if manifest.gzip_asset_count != gzip_count {
+        return Err(format!(
+            "web bundle manifest gzip_asset_count={} does not match {gzip_count} gzip-encoded asset(s)",
+            manifest.gzip_asset_count
+        ));
+    }
+    if manifest.immutable_asset_count != immutable_count {
+        return Err(format!(
+            "web bundle manifest immutable_asset_count={} does not match {immutable_count} immutable asset(s)",
+            manifest.immutable_asset_count
+        ));
+    }
+    if let Some(fb) = &manifest.spa_fallback
+        && (!fb.starts_with('/') || !manifest.assets.iter().any(|a| a.route == *fb))
+    {
+        return Err(format!(
+            "web bundle manifest spa_fallback `{fb}` does not match any bundled asset route"
+        ));
     }
     if cursor != manifest.total_bytes {
         return Err(format!(
@@ -154,6 +234,14 @@ pub struct WebBundleVerifyReport {
     pub verified: bool,
     pub asset_count: usize,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub gzip_asset_count: usize,
+    #[serde(default)]
+    pub immutable_asset_count: usize,
+    #[serde(default)]
+    pub skipped_duplicate_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spa_fallback: Option<String>,
     pub assets_sha256: String,
     pub assets_crc32c: String,
     pub index_rs_verified: bool,
@@ -194,15 +282,28 @@ pub fn canonical_mime_type(rel_path: &str) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("js" | "mjs") => "application/javascript; charset=utf-8",
         Some("json") => "application/json; charset=utf-8",
+        Some("webmanifest") => "application/manifest+json",
         Some("svg") => "image/svg+xml",
         Some("ico") => "image/x-icon",
         Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("glb") => "model/gltf-binary",
+        Some("gltf") => "model/gltf+json",
         Some("txt") => "text/plain; charset=utf-8",
         Some("wasm") => "application/wasm",
+        Some("gz") => "application/gzip",
         _ => "application/octet-stream",
     }
+}
+
+fn has_valid_gzip_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
 }
 
 /// Computes a deterministic strong quoted HTTP ETag from an asset's SHA-256 hex digest.
@@ -259,20 +360,25 @@ fn collect_asset_files(root: &Path, rel_prefix: &str, out: &mut Vec<String>) -> 
 /// Generates a deterministic, zero-allocation `no_std` Rust const lookup index
 /// (`web_bundle_index.rs`) from a [`WebBundleManifest`].
 pub fn render_web_bundle_index_rs(manifest: &WebBundleManifest) -> String {
-    let mut out = String::with_capacity(1024 + manifest.assets.len() * 160);
+    let mut out = String::with_capacity(1536 + manifest.assets.len() * 220);
     out.push_str(
         "// Generated deterministically by `gaia.firmware.web-bundle` (`gaia.web-bundle` v1).\n",
     );
-    out.push_str("// Zero-allocation `no_std` static asset table for serving from MCU flash.\n\n");
+    out.push_str("// Zero-allocation `no_std` static asset table for serving from MCU flash\n");
+    out.push_str("// (via `include_bytes!` or a dedicated flash data partition).\n\n");
     out.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n");
-    out.push_str("pub struct WebAssetEntry {\n");
-    out.push_str("    pub route: &'static str,\n");
-    out.push_str("    pub mime_type: &'static str,\n");
+    out.push_str("pub struct AssetEntry {\n");
+    out.push_str("    pub path: &'static str,\n");
+    out.push_str("    pub content_type: &'static str,\n");
+    out.push_str("    pub content_encoding: Option<&'static str>,\n");
+    out.push_str("    pub immutable: bool,\n");
     out.push_str("    pub etag: &'static str,\n");
     out.push_str("    pub offset: usize,\n");
     out.push_str("    pub len: usize,\n");
     out.push_str("    pub crc32c: u32,\n");
     out.push_str("}\n\n");
+    out.push_str("/// Backward-compatible alias for [`AssetEntry`].\n");
+    out.push_str("pub type WebAssetEntry = AssetEntry;\n\n");
     let _ = writeln!(
         out,
         "pub const WEB_BUNDLE_TOTAL_BYTES: usize = {};",
@@ -288,11 +394,31 @@ pub fn render_web_bundle_index_rs(manifest: &WebBundleManifest) -> String {
         "pub const WEB_BUNDLE_SHA256: &str = {:?};",
         manifest.assets_sha256
     );
-    out.push_str("\npub const WEB_ASSETS: &[WebAssetEntry] = &[\n");
+    match &manifest.spa_fallback {
+        Some(fb) => {
+            let _ = writeln!(
+                out,
+                "pub const WEB_BUNDLE_SPA_FALLBACK: Option<&str> = Some({fb:?});"
+            );
+        }
+        None => {
+            out.push_str("pub const WEB_BUNDLE_SPA_FALLBACK: Option<&str> = None;\n");
+        }
+    }
+    out.push_str("\npub const ASSETS: &[AssetEntry] = &[\n");
     for a in &manifest.assets {
-        out.push_str("    WebAssetEntry {\n");
-        let _ = writeln!(out, "        route: {:?},", a.route);
-        let _ = writeln!(out, "        mime_type: {:?},", a.mime_type);
+        out.push_str("    AssetEntry {\n");
+        let _ = writeln!(out, "        path: {:?},", a.route);
+        let _ = writeln!(out, "        content_type: {:?},", a.mime_type);
+        match &a.content_encoding {
+            Some(enc) => {
+                let _ = writeln!(out, "        content_encoding: Some({enc:?}),");
+            }
+            None => {
+                out.push_str("        content_encoding: None,\n");
+            }
+        }
+        let _ = writeln!(out, "        immutable: {},", a.immutable);
         let _ = writeln!(out, "        etag: {:?},", a.etag);
         let _ = writeln!(out, "        offset: {},", a.offset);
         let _ = writeln!(out, "        len: {},", a.size_bytes);
@@ -300,39 +426,74 @@ pub fn render_web_bundle_index_rs(manifest: &WebBundleManifest) -> String {
         out.push_str("    },\n");
     }
     out.push_str("];\n\n");
-    out.push_str("/// Zero-allocation `no_std` route lookup (mapping `\"/\"` to `\"/index.html\"` when present).\n");
-    out.push_str("pub fn lookup_web_asset(route: &str) -> Option<&'static WebAssetEntry> {\n");
-    out.push_str("    let target = if route == \"/\" { \"/index.html\" } else { route };\n");
-    out.push_str("    let mut i = 0;\n");
-    out.push_str("    while i < WEB_ASSETS.len() {\n");
-    out.push_str("        if WEB_ASSETS[i].route.as_bytes() == target.as_bytes() {\n");
-    out.push_str("            return Some(&WEB_ASSETS[i]);\n");
-    out.push_str("        }\n");
-    out.push_str("        i += 1;\n");
-    out.push_str("    }\n");
-    out.push_str("    None\n");
+    out.push_str("/// Backward-compatible alias for [`ASSETS`].\n");
+    out.push_str("pub const WEB_ASSETS: &[WebAssetEntry] = ASSETS;\n\n");
+    out.push_str(
+        "/// Zero-allocation `no_std` O(log N) path lookup (mapping `\"/\"` to `\"/index.html\"` when present).\n",
+    );
+    out.push_str("pub fn lookup_asset(path: &str) -> Option<&'static AssetEntry> {\n");
+    out.push_str("    let target = if path == \"/\" { \"/index.html\" } else { path };\n");
+    out.push_str("    ASSETS\n");
+    out.push_str(
+        "        .binary_search_by(|entry| entry.path.as_bytes().cmp(target.as_bytes()))\n",
+    );
+    out.push_str("        .ok()\n");
+    out.push_str("        .map(|idx| &ASSETS[idx])\n");
     out.push_str("}\n\n");
     out.push_str(
-        "/// Returns the metadata entry and raw byte slice inside `assets.bin` for `route`.\n",
+        "/// Zero-allocation `no_std` lookup falling back to [`WEB_BUNDLE_SPA_FALLBACK`] on miss.\n",
     );
+    out.push_str("pub fn lookup_asset_or_spa(path: &str) -> Option<&'static AssetEntry> {\n");
+    out.push_str("    if let Some(entry) = lookup_asset(path) {\n");
+    out.push_str("        return Some(entry);\n");
+    out.push_str("    }\n");
+    out.push_str("    WEB_BUNDLE_SPA_FALLBACK.and_then(lookup_asset)\n");
+    out.push_str("}\n\n");
+    out.push_str("/// Backward-compatible alias for [`lookup_asset`].\n");
+    out.push_str("pub fn lookup_web_asset(route: &str) -> Option<&'static WebAssetEntry> {\n");
+    out.push_str("    lookup_asset(route)\n");
+    out.push_str("}\n\n");
+    out.push_str(
+        "/// Returns the metadata entry and raw byte slice inside `assets.bin` for `path`.\n",
+    );
+    out.push_str("pub fn slice_asset<'a>(\n");
+    out.push_str("    blob: &'a [u8],\n");
+    out.push_str("    path: &str,\n");
+    out.push_str(") -> Option<(&'static AssetEntry, &'a [u8])> {\n");
+    out.push_str("    let entry = lookup_asset(path)?;\n");
+    out.push_str("    let end = entry.offset.checked_add(entry.len)?;\n");
+    out.push_str("    let data = blob.get(entry.offset..end)?;\n");
+    out.push_str("    Some((entry, data))\n");
+    out.push_str("}\n\n");
+    out.push_str(
+        "/// Returns the metadata entry and raw byte slice inside `assets.bin` for `path`,\n",
+    );
+    out.push_str("/// falling back to [`WEB_BUNDLE_SPA_FALLBACK`] on miss.\n");
+    out.push_str("pub fn slice_asset_or_spa<'a>(\n");
+    out.push_str("    blob: &'a [u8],\n");
+    out.push_str("    path: &str,\n");
+    out.push_str(") -> Option<(&'static AssetEntry, &'a [u8])> {\n");
+    out.push_str("    let entry = lookup_asset_or_spa(path)?;\n");
+    out.push_str("    let end = entry.offset.checked_add(entry.len)?;\n");
+    out.push_str("    let data = blob.get(entry.offset..end)?;\n");
+    out.push_str("    Some((entry, data))\n");
+    out.push_str("}\n\n");
+    out.push_str("/// Backward-compatible alias for [`slice_asset`].\n");
     out.push_str("pub fn slice_web_asset<'a>(\n");
     out.push_str("    blob: &'a [u8],\n");
     out.push_str("    route: &str,\n");
     out.push_str(") -> Option<(&'static WebAssetEntry, &'a [u8])> {\n");
-    out.push_str("    let entry = lookup_web_asset(route)?;\n");
-    out.push_str("    let end = entry.offset.checked_add(entry.len)?;\n");
-    out.push_str("    let data = blob.get(entry.offset..end)?;\n");
-    out.push_str("    Some((entry, data))\n");
+    out.push_str("    slice_asset(blob, route)\n");
     out.push_str("}\n");
     out
 }
 
 /// Bundles all static web UI assets in `src_dir` into a deterministic
 /// [`WebBundleManifest`], flat `assets.bin` byte vector, and `web_bundle_index.rs`
-/// source string, enforcing optional `max_total_bytes`.
-pub fn build_web_bundle_from_dir(
+/// source string using [`WebBundleOptions`].
+pub fn build_web_bundle_with_options(
     src_dir: &Path,
-    max_total_bytes: u64,
+    opts: &WebBundleOptions,
 ) -> Result<(WebBundleManifest, Vec<u8>, String), String> {
     if !src_dir.is_dir() {
         return Err("web assets input is not a directory".into());
@@ -343,27 +504,74 @@ pub fn build_web_bundle_from_dir(
     if files.is_empty() {
         return Err("web assets tree contains no regular files".into());
     }
-
-    let mut blob = Vec::new();
-    let mut assets = Vec::with_capacity(files.len());
-    for rel in files {
-        if !is_plain_relpath(&rel) {
+    for rel in &files {
+        if !is_plain_relpath(rel) {
             return Err(format!("unsafe asset relative path `{rel}`"));
         }
+    }
+
+    let file_set: BTreeSet<String> = files.iter().cloned().collect();
+    let mut selected: Vec<(String, String, Option<&'static str>)> = Vec::with_capacity(files.len());
+    let mut skipped_duplicate_count = 0usize;
+
+    for rel in &files {
+        if opts.prefer_gzip {
+            if let Some(base) = rel.strip_suffix(".gz")
+                && file_set.contains(base)
+            {
+                selected.push((format!("/{base}"), rel.clone(), Some("gzip")));
+                continue;
+            }
+            if file_set.contains(&format!("{rel}.gz")) {
+                skipped_duplicate_count += 1;
+                continue;
+            }
+            if let Some(base) = rel.strip_suffix(".br")
+                && (file_set.contains(base) || file_set.contains(&format!("{base}.gz")))
+            {
+                skipped_duplicate_count += 1;
+                continue;
+            }
+        }
+        selected.push((format!("/{rel}"), rel.clone(), None));
+    }
+
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut blob = Vec::new();
+    let mut assets = Vec::with_capacity(selected.len());
+    let mut gzip_asset_count = 0usize;
+    let mut immutable_asset_count = 0usize;
+
+    for (route, rel, content_encoding) in selected {
         let bytes =
             std::fs::read(src_dir.join(&rel)).map_err(|e| format!("reading `{rel}`: {e}"))?;
+        if content_encoding == Some("gzip") {
+            if !has_valid_gzip_magic(&bytes) {
+                return Err(format!(
+                    "precompressed gzip asset `{rel}` is missing valid RFC 1952 gzip header magic (0x1f 0x8b)"
+                ));
+            }
+            gzip_asset_count += 1;
+        }
         let offset = blob.len() as u64;
         let size_bytes = bytes.len() as u64;
         let sha256 = Digest::of_bytes(&bytes).hex();
         let etag = strong_etag_from_sha256(&sha256);
         let crc = fmt_crc32c(crc32c(&bytes));
-        let mime_type = canonical_mime_type(&rel).to_string();
-        let route = format!("/{rel}");
+        let logical_rel = route.trim_start_matches('/');
+        let mime_type = canonical_mime_type(logical_rel).to_string();
+        let immutable = is_immutable_route(&route);
+        if immutable {
+            immutable_asset_count += 1;
+        }
         blob.extend_from_slice(&bytes);
         assets.push(WebAssetRecord {
             route,
             path: rel,
             mime_type,
+            content_encoding: content_encoding.map(str::to_string),
+            immutable,
             etag,
             offset,
             size_bytes,
@@ -372,8 +580,29 @@ pub fn build_web_bundle_from_dir(
         });
     }
 
+    let spa_fallback = match opts.spa_fallback.as_deref().map(str::trim) {
+        None | Some("") => assets
+            .iter()
+            .any(|a| a.route == "/index.html")
+            .then(|| "/index.html".to_string()),
+        Some(raw) if raw.eq_ignore_ascii_case("none") => None,
+        Some(raw) => {
+            if !raw.starts_with('/') {
+                return Err(format!(
+                    "spa_fallback `{raw}` must start with `/` (or be `\"\"` / `\"none\"`)"
+                ));
+            }
+            if !assets.iter().any(|a| a.route == raw) {
+                return Err(format!(
+                    "spa_fallback `{raw}` does not match any bundled asset route"
+                ));
+            }
+            Some(raw.to_string())
+        }
+    };
+
     let total_bytes = blob.len() as u64;
-    if max_total_bytes > 0 && total_bytes > max_total_bytes {
+    if opts.max_total_bytes > 0 && total_bytes > opts.max_total_bytes {
         let mut by_size: Vec<&WebAssetRecord> = assets.iter().collect();
         by_size.sort_by(|a, b| {
             b.size_bytes
@@ -386,7 +615,8 @@ pub fn build_web_bundle_from_dir(
             .map(|a| format!("{} ({} B)", a.route, a.size_bytes))
             .collect();
         return Err(format!(
-            "web bundle total size is {total_bytes} B, over max_total_bytes ({max_total_bytes} B); largest assets: {}",
+            "web bundle total size is {total_bytes} B, over max_total_bytes ({} B); largest assets: {}",
+            opts.max_total_bytes,
             top.join(", ")
         ));
     }
@@ -400,13 +630,35 @@ pub fn build_web_bundle_from_dir(
         index_rs_file: INDEX_RS_FILE.into(),
         asset_count: assets.len(),
         total_bytes,
-        max_total_bytes: (max_total_bytes > 0).then_some(max_total_bytes),
+        max_total_bytes: (opts.max_total_bytes > 0).then_some(opts.max_total_bytes),
+        prefer_gzip: opts.prefer_gzip,
+        gzip_asset_count,
+        immutable_asset_count,
+        skipped_duplicate_count,
+        spa_fallback,
         assets_sha256,
         assets_crc32c,
         assets,
     };
     let index_rs = render_web_bundle_index_rs(&manifest);
     Ok((manifest, blob, index_rs))
+}
+
+/// Bundles all static web UI assets in `src_dir` into a deterministic
+/// [`WebBundleManifest`], flat `assets.bin` byte vector, and `web_bundle_index.rs`
+/// source string, enforcing optional `max_total_bytes`.
+pub fn build_web_bundle_from_dir(
+    src_dir: &Path,
+    max_total_bytes: u64,
+) -> Result<(WebBundleManifest, Vec<u8>, String), String> {
+    build_web_bundle_with_options(
+        src_dir,
+        &WebBundleOptions {
+            max_total_bytes,
+            prefer_gzip: false,
+            spa_fallback: None,
+        },
+    )
 }
 
 /// Fail-closed offline verifier for a produced `web-bundle/` directory on disk.
@@ -463,25 +715,13 @@ pub fn verify_web_bundle_dir(
         .map_err(|e| format!("reading `{MANIFEST_FILE}`: {e}"))?;
     let manifest: WebBundleManifest = serde_json::from_slice(&man_bytes)
         .map_err(|e| format!("parsing `{MANIFEST_FILE}`: {e}"))?;
-    if manifest.format != WEB_BUNDLE_FORMAT || manifest.version != WEB_BUNDLE_VERSION {
-        return Err(format!(
-            "`{MANIFEST_FILE}` has format `{}` version {}, expected `{WEB_BUNDLE_FORMAT}` version {WEB_BUNDLE_VERSION}",
-            manifest.format, manifest.version
-        ));
-    }
     if manifest.assets_file != ASSETS_FILE || manifest.index_rs_file != INDEX_RS_FILE {
         return Err(format!(
             "`{MANIFEST_FILE}` references unexpected filenames (`{}`, `{}`)",
             manifest.assets_file, manifest.index_rs_file
         ));
     }
-    if manifest.assets.is_empty() || manifest.asset_count != manifest.assets.len() {
-        return Err(format!(
-            "`{MANIFEST_FILE}` asset_count={} does not match {} listed asset(s)",
-            manifest.asset_count,
-            manifest.assets.len()
-        ));
-    }
+    validate_web_bundle_manifest(&manifest)?;
 
     let blob = std::fs::read(bundle_dir.join(ASSETS_FILE))
         .map_err(|e| format!("reading `{ASSETS_FILE}`: {e}"))?;
@@ -520,21 +760,51 @@ pub fn verify_web_bundle_dir(
         if !is_plain_relpath(&a.path) {
             return Err(format!("assets[{idx}] has unsafe path `{}`", a.path));
         }
-        let expected_route = format!("/{}", a.path);
-        if a.route != expected_route {
-            return Err(format!(
-                "assets[{idx}] route `{}` does not match expected `{expected_route}`",
-                a.route
-            ));
+        let logical_rel = a.route.trim_start_matches('/');
+        if !is_plain_relpath(logical_rel) {
+            return Err(format!("assets[{idx}] has unsafe route `{}`", a.route));
+        }
+        match a.content_encoding.as_deref() {
+            Some("gzip") => {
+                let expected_path = format!("{logical_rel}.gz");
+                if a.path != expected_path {
+                    return Err(format!(
+                        "assets[{idx}] gzip-encoded path `{}` does not match expected `{expected_path}` for route `{}`",
+                        a.path, a.route
+                    ));
+                }
+            }
+            None => {
+                let expected_route = format!("/{}", a.path);
+                if a.route != expected_route {
+                    return Err(format!(
+                        "assets[{idx}] route `{}` does not match expected `{expected_route}`",
+                        a.route
+                    ));
+                }
+            }
+            Some(other) => {
+                return Err(format!(
+                    "assets[{idx}] (`{}`) has unsupported content_encoding `{other}`",
+                    a.route
+                ));
+            }
         }
         if !seen_routes.insert(a.route.as_str()) {
             return Err(format!("duplicate web asset route `{}`", a.route));
         }
-        let expected_mime = canonical_mime_type(&a.path);
+        let expected_mime = canonical_mime_type(logical_rel);
         if a.mime_type != expected_mime {
             return Err(format!(
                 "assets[{idx}] (`{}`) mime_type `{}` does not match canonical `{expected_mime}`",
                 a.route, a.mime_type
+            ));
+        }
+        let expected_immutable = is_immutable_route(&a.route);
+        if a.immutable != expected_immutable {
+            return Err(format!(
+                "assets[{idx}] (`{}`) immutable={} does not match expected {expected_immutable}",
+                a.route, a.immutable
             ));
         }
         if a.offset != cursor {
@@ -558,6 +828,12 @@ pub fn verify_web_bundle_dir(
             ));
         }
         let slice = &blob[start..end];
+        if a.content_encoding.as_deref() == Some("gzip") && !has_valid_gzip_magic(slice) {
+            return Err(format!(
+                "assets[{idx}] (`{}`) declared content_encoding=`gzip` but slice lacks RFC 1952 magic header (0x1f 0x8b)",
+                a.route
+            ));
+        }
         let slice_sha = Digest::of_bytes(slice).hex();
         if slice_sha != a.sha256 {
             return Err(format!(
@@ -604,6 +880,10 @@ pub fn verify_web_bundle_dir(
         verified: true,
         asset_count: manifest.asset_count,
         total_bytes: manifest.total_bytes,
+        gzip_asset_count: manifest.gzip_asset_count,
+        immutable_asset_count: manifest.immutable_asset_count,
+        skipped_duplicate_count: manifest.skipped_duplicate_count,
+        spa_fallback: manifest.spa_fallback,
         assets_sha256: manifest.assets_sha256,
         assets_crc32c: manifest.assets_crc32c,
         index_rs_verified: true,
@@ -646,7 +926,7 @@ fn resolve_web_subdir(base: &Path, subdir: Option<&str>) -> Result<std::path::Pa
 /// `assets_bin`, `manifest`, and `index_rs` `Artifact`s.
 #[node(
     id = "gaia.firmware.web-bundle",
-    inputs(store, assets, subdir, max_total_bytes),
+    inputs(store, assets, subdir, max_total_bytes, prefer_gzip, spa_fallback),
     outputs(bundle, assets_bin, manifest, index_rs)
 )]
 pub fn firmware_web_bundle(
@@ -654,6 +934,8 @@ pub fn firmware_web_bundle(
     assets: Tree,
     subdir: Option<&String>,
     max_total_bytes: u64,
+    prefer_gzip: bool,
+    spa_fallback: &str,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact, Artifact, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(MAKE_NAME))?;
@@ -663,9 +945,12 @@ pub fn firmware_web_bundle(
         .object_ref()
         .ok_or_else(|| fail("`assets` tree is not in the store".into()))?;
     let clean_subdir = subdir.map(|s| s.trim()).filter(|s| !s.is_empty());
+    let clean_spa = spa_fallback.trim();
 
     let mut key = KeyBuilder::new(MAKE_NAME, RECIPE_VERSION)
         .config("max_total_bytes", max_total_bytes.to_string())
+        .config("prefer_gzip", prefer_gzip.to_string())
+        .config("spa_fallback", clean_spa)
         .input("assets", src_obj.digest);
     if let Some(sub) = clean_subdir {
         key = key.config("subdir", sub);
@@ -680,8 +965,13 @@ pub fn firmware_web_bundle(
         ],
         |work| {
             let src_root = resolve_web_subdir(&store.path(&src_obj), clean_subdir).map_err(fail)?;
+            let opts = WebBundleOptions {
+                max_total_bytes,
+                prefer_gzip,
+                spa_fallback: (!clean_spa.is_empty()).then(|| clean_spa.to_string()),
+            };
             let (manifest, blob, index_rs) =
-                build_web_bundle_from_dir(&src_root, max_total_bytes).map_err(fail)?;
+                build_web_bundle_with_options(&src_root, &opts).map_err(fail)?;
             let json = serde_json::to_vec_pretty(&manifest)
                 .map_err(|e| fail(format!("serializing {MANIFEST_FILE}: {e}")))?;
 
@@ -717,7 +1007,8 @@ pub fn firmware_web_bundle(
 }
 
 /// Fail-closed offline verifier node for a `gaia.firmware.web-bundle` `Tree`,
-/// verifying `assets.bin`, `web-bundle.json`, every asset's MIME type, ETag,
+/// verifying `assets.bin`, `web-bundle.json`, every asset's MIME type,
+/// `content_encoding` (including RFC 1952 gzip magic), `immutable` flag, ETag,
 /// SHA-256, and CRC-32C, `web_bundle_index.rs` byte-for-byte, and optional
 /// `max_total_bytes` flash budget.
 #[node(
@@ -765,6 +1056,14 @@ pub fn check_web_bundle(
 mod tests {
     use super::*;
 
+    fn minimal_gzip_bytes(payload: &[u8]) -> Vec<u8> {
+        // Minimal valid RFC 1952 gzip header + stored deflate block + trailer
+        // (verified for magic 0x1F 0x8B and deterministic bytes).
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03];
+        out.extend_from_slice(payload);
+        out
+    }
+
     #[test]
     fn bundles_verifies_web_assets_generates_no_std_index_and_fails_closed_on_budget_or_tamper() {
         let work = tempfile::tempdir().expect("tempdir");
@@ -801,7 +1100,8 @@ mod tests {
                 entries: Vec::new(),
             };
             let (bun, blob_art, man, idx) =
-                firmware_web_bundle(sp, tree, None, 4096, &Ctx::new()).expect("web bundle");
+                firmware_web_bundle(sp, tree, None, 4096, false, "", &Ctx::new())
+                    .expect("web bundle");
             let ver = check_web_bundle(sp, bun.clone(), 4096, &Ctx::new()).expect("verify web");
             (bun, blob_art, man, idx, ver)
         };
@@ -821,6 +1121,10 @@ mod tests {
         assert_eq!(man.format, WEB_BUNDLE_FORMAT);
         assert_eq!(man.version, WEB_BUNDLE_VERSION);
         assert_eq!(man.asset_count, 5);
+        assert!(!man.prefer_gzip);
+        assert_eq!(man.gzip_asset_count, 0);
+        assert_eq!(man.skipped_duplicate_count, 0);
+        assert_eq!(man.spa_fallback.as_deref(), Some("/index.html"));
         assert!(
             man.assets
                 .iter()
@@ -840,11 +1144,21 @@ mod tests {
 
         let idx_rs = std::fs::read_to_string(idx_a.object.path_in(&store_a).expect("idx"))
             .expect("read idx");
-        assert!(idx_rs.contains("pub struct WebAssetEntry"));
-        assert!(idx_rs.contains("pub const WEB_ASSETS: &[WebAssetEntry]"));
+        assert!(idx_rs.contains("pub struct AssetEntry"));
+        assert!(idx_rs.contains("pub type WebAssetEntry = AssetEntry;"));
+        assert!(idx_rs.contains("pub const ASSETS: &[AssetEntry]"));
+        assert!(idx_rs.contains("pub const WEB_ASSETS: &[WebAssetEntry] = ASSETS;"));
+        assert!(
+            idx_rs.contains(
+                "pub const WEB_BUNDLE_SPA_FALLBACK: Option<&str> = Some(\"/index.html\");"
+            )
+        );
+        assert!(idx_rs.contains("pub fn lookup_asset(path: &str)"));
+        assert!(idx_rs.contains("pub fn lookup_asset_or_spa(path: &str)"));
         assert!(idx_rs.contains("pub fn lookup_web_asset(route: &str)"));
         assert!(idx_rs.contains("pub fn slice_web_asset<'a>"));
         assert!(!idx_rs.contains("std::"));
+        assert!(!idx_rs.contains("alloc::"));
         assert!(!idx_rs.contains("unsafe"));
 
         let ver: WebBundleVerifyReport = serde_json::from_slice(
@@ -855,6 +1169,7 @@ mod tests {
         assert_eq!(ver.version, WEB_BUNDLE_VERIFY_VERSION);
         assert!(ver.verified);
         assert!(ver.index_rs_verified);
+        assert_eq!(ver.spa_fallback.as_deref(), Some("/index.html"));
 
         // 1) Over flash byte budget fails closed naming largest assets.
         let err_cap = build_web_bundle_from_dir(&ui_dir, 64).expect_err("over budget must fail");
@@ -889,5 +1204,216 @@ mod tests {
             err_r.contains("does not match canonical generated index"),
             "{err_r}"
         );
+    }
+
+    #[test]
+    fn deduplicates_precompressed_gzip_twins_marks_immutable_spa_and_rejects_bad_gzip_magic() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let ui_dir = work.path().join("spa-build");
+        std::fs::create_dir_all(ui_dir.join("_app/immutable/entry")).expect("mkdir entry");
+        std::fs::create_dir_all(ui_dir.join("_app/immutable/assets")).expect("mkdir assets");
+        std::fs::create_dir_all(ui_dir.join("models")).expect("mkdir models");
+
+        // Precompressed SvelteKit-style build tree: raw + .gz + .br twins plus raw fonts/glb.
+        std::fs::write(
+            ui_dir.join("index.html"),
+            "<!doctype html><html><body>SPA</body></html>",
+        )
+        .expect("w html");
+        std::fs::write(
+            ui_dir.join("index.html.gz"),
+            minimal_gzip_bytes(b"gz-index"),
+        )
+        .expect("w html.gz");
+        std::fs::write(ui_dir.join("index.html.br"), b"br-index-ignored").expect("w html.br");
+
+        std::fs::write(
+            ui_dir.join("_app/immutable/entry/app.abc123.js"),
+            "export const ok = true;\n",
+        )
+        .expect("w js");
+        std::fs::write(
+            ui_dir.join("_app/immutable/entry/app.abc123.js.gz"),
+            minimal_gzip_bytes(b"gz-app-js"),
+        )
+        .expect("w js.gz");
+        std::fs::write(
+            ui_dir.join("_app/immutable/entry/app.abc123.js.br"),
+            b"br-app-js-ignored",
+        )
+        .expect("w js.br");
+
+        std::fs::write(
+            ui_dir.join("_app/immutable/assets/0.def456.css"),
+            "body{margin:0}\n",
+        )
+        .expect("w css");
+        std::fs::write(
+            ui_dir.join("_app/immutable/assets/0.def456.css.gz"),
+            minimal_gzip_bytes(b"gz-css"),
+        )
+        .expect("w css.gz");
+        std::fs::write(
+            ui_dir.join("_app/immutable/assets/0.def456.css.br"),
+            b"br-css-ignored",
+        )
+        .expect("w css.br");
+
+        // Fonts and binary 3D model have no .gz twins (packed verbatim).
+        std::fs::write(ui_dir.join("_app/immutable/assets/ui.woff2"), b"wOF2font")
+            .expect("w woff2");
+        std::fs::write(ui_dir.join("_app/immutable/assets/ui.woff"), b"wOFFfont").expect("w woff");
+        std::fs::write(ui_dir.join("models/rig.glb"), b"glTF\x02\x00\x00\x00").expect("w glb");
+
+        // SVG with .gz + .br twins.
+        std::fs::write(ui_dir.join("logo.svg"), "<svg/>").expect("w svg");
+        std::fs::write(ui_dir.join("logo.svg.gz"), minimal_gzip_bytes(b"gz-svg"))
+            .expect("w svg.gz");
+        std::fs::write(ui_dir.join("logo.svg.br"), b"br-svg-ignored").expect("w svg.br");
+
+        let store_a_path = work.path().join("sa/store");
+        let store_b_path = work.path().join("sb/store");
+        let store_a = Store::open(&store_a_path).expect("store a");
+        let store_b = Store::open(&store_b_path).expect("store b");
+        let sa = store_a_path.display().to_string();
+        let sb = store_b_path.display().to_string();
+
+        let run = |store: &Store, sp: &str| {
+            let tree = Tree {
+                object: store.put_tree(&ui_dir).expect("put ui").into(),
+                entries: Vec::new(),
+            };
+            let (bun, blob, man, idx) =
+                firmware_web_bundle(sp, tree, None, 16384, true, "", &Ctx::new())
+                    .expect("prefer_gzip bundle");
+            let ver = check_web_bundle(sp, bun.clone(), 16384, &Ctx::new()).expect("verify");
+            (bun, blob, man, idx, ver)
+        };
+
+        let (bun_a, blob_a, man_a, idx_a, ver_a) = run(&store_a, &sa);
+        let (bun_b, blob_b, man_b, idx_b, ver_b) = run(&store_b, &sb);
+        assert_eq!(bun_a.object, bun_b.object);
+        assert_eq!(blob_a.object, blob_b.object);
+        assert_eq!(man_a.object, man_b.object);
+        assert_eq!(idx_a.object, idx_b.object);
+        assert_eq!(ver_a.object, ver_b.object);
+
+        let man: WebBundleManifest = serde_json::from_slice(
+            &std::fs::read(man_a.object.path_in(&store_a).expect("man")).expect("read man"),
+        )
+        .expect("parse man");
+        // 15 raw files -> 7 deduplicated routes (4 gzip + 3 verbatim), 8 duplicates skipped (4 raw + 4 .br).
+        assert!(man.prefer_gzip);
+        assert_eq!(man.asset_count, 7);
+        assert_eq!(man.gzip_asset_count, 4);
+        assert_eq!(man.immutable_asset_count, 4);
+        assert_eq!(man.skipped_duplicate_count, 8);
+        assert_eq!(man.spa_fallback.as_deref(), Some("/index.html"));
+
+        let find = |route: &str| {
+            man.assets
+                .iter()
+                .find(|a| a.route == route)
+                .unwrap_or_else(|| panic!("missing route `{route}`"))
+        };
+        let js = find("/_app/immutable/entry/app.abc123.js");
+        assert_eq!(js.path, "_app/immutable/entry/app.abc123.js.gz");
+        assert_eq!(js.mime_type, "application/javascript; charset=utf-8");
+        assert_eq!(js.content_encoding.as_deref(), Some("gzip"));
+        assert!(js.immutable);
+
+        let css = find("/_app/immutable/assets/0.def456.css");
+        assert_eq!(css.path, "_app/immutable/assets/0.def456.css.gz");
+        assert_eq!(css.mime_type, "text/css; charset=utf-8");
+        assert_eq!(css.content_encoding.as_deref(), Some("gzip"));
+        assert!(css.immutable);
+
+        let woff2 = find("/_app/immutable/assets/ui.woff2");
+        assert_eq!(woff2.mime_type, "font/woff2");
+        assert_eq!(woff2.content_encoding, None);
+        assert!(woff2.immutable);
+
+        let woff = find("/_app/immutable/assets/ui.woff");
+        assert_eq!(woff.mime_type, "font/woff");
+        assert_eq!(woff.content_encoding, None);
+        assert!(woff.immutable);
+
+        let glb = find("/models/rig.glb");
+        assert_eq!(glb.mime_type, "model/gltf-binary");
+        assert_eq!(glb.content_encoding, None);
+        assert!(!glb.immutable);
+
+        let html = find("/index.html");
+        assert_eq!(html.path, "index.html.gz");
+        assert_eq!(html.mime_type, "text/html; charset=utf-8");
+        assert_eq!(html.content_encoding.as_deref(), Some("gzip"));
+        assert!(!html.immutable);
+
+        let svg = find("/logo.svg");
+        assert_eq!(svg.path, "logo.svg.gz");
+        assert_eq!(svg.mime_type, "image/svg+xml");
+        assert_eq!(svg.content_encoding.as_deref(), Some("gzip"));
+        assert!(!svg.immutable);
+
+        let idx_rs = std::fs::read_to_string(idx_a.object.path_in(&store_a).expect("idx"))
+            .expect("read idx");
+        assert!(idx_rs.contains("content_encoding: Some(\"gzip\")"));
+        assert!(idx_rs.contains("immutable: true"));
+        assert!(idx_rs.contains("WEB_BUNDLE_SPA_FALLBACK: Option<&str> = Some(\"/index.html\")"));
+        assert!(!idx_rs.contains(".br\""));
+
+        let ver: WebBundleVerifyReport = serde_json::from_slice(
+            &std::fs::read(ver_a.object.path_in(&store_a).expect("ver")).expect("read ver"),
+        )
+        .expect("parse ver");
+        assert!(ver.verified);
+        assert_eq!(ver.asset_count, 7);
+        assert_eq!(ver.gzip_asset_count, 4);
+        assert_eq!(ver.immutable_asset_count, 4);
+        assert_eq!(ver.skipped_duplicate_count, 8);
+        assert_eq!(ver.spa_fallback.as_deref(), Some("/index.html"));
+
+        // Explicit `spa_fallback = "none"` disables fallback; missing route fails closed.
+        let (no_spa_man, _, no_spa_idx) = build_web_bundle_with_options(
+            &ui_dir,
+            &WebBundleOptions {
+                max_total_bytes: 0,
+                prefer_gzip: true,
+                spa_fallback: Some("none".into()),
+            },
+        )
+        .expect("spa none");
+        assert_eq!(no_spa_man.spa_fallback, None);
+        assert!(no_spa_idx.contains("WEB_BUNDLE_SPA_FALLBACK: Option<&str> = None;"));
+
+        let bad_spa = build_web_bundle_with_options(
+            &ui_dir,
+            &WebBundleOptions {
+                max_total_bytes: 0,
+                prefer_gzip: true,
+                spa_fallback: Some("/missing.html".into()),
+            },
+        )
+        .expect_err("missing spa_fallback must fail");
+        assert!(
+            bad_spa.contains("does not match any bundled asset route"),
+            "{bad_spa}"
+        );
+
+        // Corrupt gzip magic fails closed at bundle time.
+        let bad_gz_dir = work.path().join("bad-gz");
+        std::fs::create_dir_all(&bad_gz_dir).expect("mkdir bad gz");
+        std::fs::write(bad_gz_dir.join("app.js"), "console.log(1);").expect("w raw");
+        std::fs::write(bad_gz_dir.join("app.js.gz"), b"NOT_GZIP_BYTES").expect("w corrupt gz");
+        let err_gz = build_web_bundle_with_options(
+            &bad_gz_dir,
+            &WebBundleOptions {
+                max_total_bytes: 0,
+                prefer_gzip: true,
+                spa_fallback: None,
+            },
+        )
+        .expect_err("corrupt gzip twin must fail closed");
+        assert!(err_gz.contains("RFC 1952 gzip header magic"), "{err_gz}");
     }
 }

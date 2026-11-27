@@ -1100,23 +1100,48 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         } else {
             String::new()
         };
+        let extra_note = {
+            let mut parts = Vec::new();
+            if web.gzip_asset_count > 0 {
+                parts.push(format!("Gzip: {}", web.gzip_asset_count));
+            }
+            if web.immutable_asset_count > 0 {
+                parts.push(format!("Immutable: {}", web.immutable_asset_count));
+            }
+            if let Some(fb) = &web.spa_fallback {
+                parts.push(format!("SPA Fallback: <code>{}</code>", escape_html(fb)));
+            }
+            if parts.is_empty() {
+                String::new()
+            } else {
+                format!(" | {}", parts.join(" | "))
+            }
+        };
         let _ = writeln!(
             out,
-            "<p class=\"note\">Assets: {} | Total Flash: {}{} | <code>{}</code> SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
+            "<p class=\"note\">Assets: {} | Total Flash: {}{}{} | <code>{}</code> SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
             web.asset_count,
             escape_html(&fmt_bytes(web.total_bytes)),
             budget_note,
+            extra_note,
             escape_html(&web.assets_file),
             escape_html(&web.assets_sha256),
             escape_html(&web.assets_crc32c)
         );
-        out.push_str("<table><thead><tr><th>Route</th><th>MIME Type</th><th class=\"num\">Offset</th><th class=\"num\">Size (B)</th><th>ETag</th><th>SHA-256</th></tr></thead><tbody>\n");
+        out.push_str("<table><thead><tr><th>Route</th><th>MIME Type</th><th>Encoding</th><th>Cache</th><th class=\"num\">Offset</th><th class=\"num\">Size (B)</th><th>ETag</th><th>SHA-256</th></tr></thead><tbody>\n");
         for a in &web.assets {
+            let enc = a.content_encoding.as_deref().unwrap_or("-");
+            let cache = if a.immutable {
+                "immutable"
+            } else {
+                "revalidate"
+            };
             let _ = writeln!(
                 out,
-                "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{cache}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
                 escape_html(&a.route),
                 escape_html(&a.mime_type),
+                escape_html(enc),
                 a.offset,
                 a.size_bytes,
                 escape_html(&a.etag),
@@ -2474,12 +2499,19 @@ mod tests {
             asset_count: 1,
             total_bytes: 512,
             max_total_bytes: Some(4096),
+            prefer_gzip: false,
+            gzip_asset_count: 0,
+            immutable_asset_count: 0,
+            skipped_duplicate_count: 0,
+            spa_fallback: Some("/index.html".into()),
             assets_sha256: "ef".repeat(32),
             assets_crc32c: "87654321".into(),
             assets: vec![crate::web_bundle::WebAssetRecord {
                 route: "/index.html".into(),
                 path: "index.html".into(),
                 mime_type: "text/html; charset=utf-8".into(),
+                content_encoding: None,
+                immutable: false,
                 etag: "\"efefefefefefefef\"".into(),
                 offset: 0,
                 size_bytes: 512,
