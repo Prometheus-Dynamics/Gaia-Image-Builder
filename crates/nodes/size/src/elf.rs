@@ -17,6 +17,7 @@
 //! `PT_LOAD` program headers.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 /// Schema name for [`ElfReport`].
@@ -149,6 +150,103 @@ pub fn check_target(report: &ElfReport, target_triple: &str) -> Result<(), Strin
     ))
 }
 
+/// Parses a comma- or whitespace-separated list of forbidden symbol patterns
+/// into a sorted, deduplicated list.
+///
+/// Pattern matching rules ([`symbol_matches_pattern`]):
+/// - Ending with `*` (for example `__aeabi_d*`, `core::fmt::*`): prefix match.
+/// - Ending with `::` (for example `core::fmt::`): prefix match.
+/// - Otherwise (for example `__adddf3`): exact match.
+pub fn parse_forbid_patterns(spec: &str) -> Vec<String> {
+    let set: BTreeSet<String> = spec
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    set.into_iter().collect()
+}
+
+/// Returns `true` when `symbol` matches one forbidden pattern.
+pub fn symbol_matches_pattern(symbol: &str, pattern: &str) -> bool {
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        symbol.starts_with(prefix)
+    } else if pattern.ends_with("::") {
+        symbol.starts_with(pattern)
+    } else {
+        symbol == pattern
+    }
+}
+
+/// Checks an ELF's full `SHT_SYMTAB` against `patterns`, failing deterministically
+/// if any defined symbol in an allocated section matches (including zero-sized
+/// assembly symbols). Empty `patterns` disables the check.
+pub fn check_forbidden_symbols(
+    elf_rel: &str,
+    bytes: &[u8],
+    patterns: &[String],
+) -> Result<(), String> {
+    if patterns.is_empty() {
+        return Ok(());
+    }
+    let hdr = parse_header(elf_rel, bytes)?;
+    if hdr.shnum == 0 {
+        return Err(format!(
+            "cannot check `forbid_symbols` on `{elf_rel}`: ELF has no SHT_SYMTAB symbol table"
+        ));
+    }
+    let r = Reader {
+        bytes,
+        big: hdr.big,
+    };
+    let (raw, names, categories, _) = parse_section_table(
+        &r,
+        hdr.is64,
+        hdr.shoff,
+        hdr.shentsize,
+        hdr.shnum,
+        hdr.shstrndx,
+    )?;
+    let Some(all_symbols) = parse_symtab(&r, hdr.is64, &raw, &names, &categories, true)? else {
+        return Err(format!(
+            "cannot check `forbid_symbols` on `{elf_rel}`: ELF has no SHT_SYMTAB symbol table"
+        ));
+    };
+
+    let mut hits: Vec<(String, String, u64, &str)> = Vec::new();
+    for sym in all_symbols {
+        if let Some(pat) = patterns
+            .iter()
+            .find(|p| symbol_matches_pattern(&sym.name, p))
+        {
+            hits.push((sym.name, sym.section, sym.size, pat.as_str()));
+        }
+    }
+    if hits.is_empty() {
+        return Ok(());
+    }
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    hits.dedup();
+    let list: Vec<String> = hits
+        .iter()
+        .take(10)
+        .map(|(name, sec, size, pat)| format!("{name} (matched `{pat}`, {sec}, {size} bytes)"))
+        .collect();
+    let extra = if hits.len() > 10 {
+        format!(" (+{} more)", hits.len() - 10)
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "ELF `{elf_rel}` contains {} forbidden symbol(s): {}{extra}",
+        hits.len(),
+        list.join(", ")
+    ))
+}
+
 const SHT_SYMTAB: u32 = 2;
 const SHT_NOBITS: u32 = 8;
 const PT_LOAD: u32 = 1;
@@ -228,13 +326,20 @@ pub struct ElfReport {
     pub top_symbols: Vec<SymbolSummary>,
 }
 
-/// Analyzes an ELF binary's sections and (when present) symbol table.
-pub fn analyze(
-    elf_rel: &str,
-    elf_sha256: &str,
-    bytes: &[u8],
-    top_symbols: usize,
-) -> Result<ElfReport, String> {
+struct ElfHeader {
+    is64: bool,
+    big: bool,
+    machine: u16,
+    phoff: u64,
+    shoff: u64,
+    phentsize: u64,
+    phnum: usize,
+    shentsize: u64,
+    shnum: usize,
+    shstrndx: usize,
+}
+
+fn parse_header(elf_rel: &str, bytes: &[u8]) -> Result<ElfHeader, String> {
     if bytes.len() < 52 || !bytes.starts_with(b"\x7fELF") {
         return Err(format!("`{elf_rel}` is not an ELF file"));
     }
@@ -271,12 +376,58 @@ pub fn analyze(
             usize::from(r.u16(50)?),
         )
     };
+    Ok(ElfHeader {
+        is64,
+        big,
+        machine,
+        phoff,
+        shoff,
+        phentsize,
+        phnum,
+        shentsize,
+        shnum,
+        shstrndx,
+    })
+}
 
-    let (sections, symbols) = if shnum > 0 {
-        parse_sections(&r, is64, shoff, shentsize, shnum, shstrndx, top_symbols)?
+/// Analyzes an ELF binary's sections and (when present) symbol table.
+pub fn analyze(
+    elf_rel: &str,
+    elf_sha256: &str,
+    bytes: &[u8],
+    top_symbols: usize,
+) -> Result<ElfReport, String> {
+    let hdr = parse_header(elf_rel, bytes)?;
+    let r = Reader {
+        bytes,
+        big: hdr.big,
+    };
+
+    let (sections, symbols) = if hdr.shnum > 0 {
+        let (raw, names, categories, summaries) = parse_section_table(
+            &r,
+            hdr.is64,
+            hdr.shoff,
+            hdr.shentsize,
+            hdr.shnum,
+            hdr.shstrndx,
+        )?;
+        let mut syms = if top_symbols > 0 {
+            parse_symtab(&r, hdr.is64, &raw, &names, &categories, false)?.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        syms.sort_by(|a, b| {
+            b.size
+                .cmp(&a.size)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.section.cmp(&b.section))
+        });
+        syms.truncate(top_symbols);
+        (summaries, syms)
     } else {
         (
-            parse_program_headers(&r, is64, phoff, phentsize, phnum)?,
+            parse_program_headers(&r, hdr.is64, hdr.phoff, hdr.phentsize, hdr.phnum)?,
             Vec::new(),
         )
     };
@@ -305,9 +456,9 @@ pub fn analyze(
         elf: elf_rel.into(),
         elf_sha256: elf_sha256.into(),
         elf_bytes: bytes.len() as u64,
-        class: if is64 { "elf64" } else { "elf32" }.into(),
-        endian: if big { "be" } else { "le" }.into(),
-        machine,
+        class: if hdr.is64 { "elf64" } else { "elf32" }.into(),
+        endian: if hdr.big { "be" } else { "le" }.into(),
+        machine: hdr.machine,
         text_bytes,
         rodata_bytes,
         data_bytes,
@@ -447,15 +598,23 @@ fn classify_section(kind: u32, flags: u64) -> Option<SectionCategory> {
     }
 }
 
-fn parse_sections(
+#[allow(clippy::type_complexity)]
+fn parse_section_table(
     r: &Reader<'_>,
     is64: bool,
     shoff: u64,
     shentsize: u64,
     shnum: usize,
     shstrndx: usize,
-    top_symbols: usize,
-) -> Result<(Vec<SectionSummary>, Vec<SymbolSummary>), String> {
+) -> Result<
+    (
+        Vec<RawSection>,
+        Vec<String>,
+        Vec<Option<SectionCategory>>,
+        Vec<SectionSummary>,
+    ),
+    String,
+> {
     let min_size = if is64 { 64 } else { 40 };
     if shentsize < min_size {
         return Err("section header entries are too small".into());
@@ -529,79 +688,84 @@ fn parse_sections(
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    let mut symbols = Vec::new();
-    if top_symbols > 0
-        && let Some(symtab) = raw.iter().find(|s| s.kind == SHT_SYMTAB)
-        && let Some(strtab) = raw.get(symtab.link as usize)
-    {
-        let entry_size = if symtab.entsize > 0 {
-            symtab.entsize
-        } else if is64 {
-            24
-        } else {
-            16
-        };
-        let min_sym = if is64 { 24 } else { 16 };
-        if entry_size >= min_sym {
-            let count = symtab.size / entry_size;
-            for idx in 0..count {
-                let at = symtab
-                    .offset
-                    .checked_add(idx.checked_mul(entry_size).ok_or("overflow")?)
-                    .ok_or("overflow")?;
-                let (st_name, st_info, st_shndx, st_size) = if is64 {
-                    (r.u32(at)?, r.u8(at + 4)?, r.u16(at + 6)?, r.u64(at + 16)?)
-                } else {
-                    (
-                        r.u32(at)?,
-                        r.u8(at + 12)?,
-                        r.u16(at + 14)?,
-                        u64::from(r.u32(at + 8)?),
-                    )
-                };
-                if st_size == 0 || st_shndx == 0 || st_shndx >= SHN_LORESERVE {
-                    continue;
-                }
-                let sym_type = st_info & 0x0f;
-                if !matches!(sym_type, STT_NOTYPE | STT_OBJECT | STT_FUNC) {
-                    continue;
-                }
-                let Some(Some(category)) = categories.get(usize::from(st_shndx)).copied() else {
-                    continue;
-                };
-                let name_off = u64::from(st_name);
-                if name_off >= strtab.size {
-                    continue;
-                }
-                let name = r.cstring(
-                    strtab.offset.checked_add(name_off).ok_or("overflow")?,
-                    strtab.size - name_off,
-                )?;
-                if name.is_empty() {
-                    continue;
-                }
-                let section = names
-                    .get(usize::from(st_shndx))
-                    .cloned()
-                    .unwrap_or_default();
-                symbols.push(SymbolSummary {
-                    name,
-                    section,
-                    category,
-                    size: st_size,
-                });
-            }
-            symbols.sort_by(|a, b| {
-                b.size
-                    .cmp(&a.size)
-                    .then_with(|| a.name.cmp(&b.name))
-                    .then_with(|| a.section.cmp(&b.section))
-            });
-            symbols.truncate(top_symbols);
-        }
-    }
+    Ok((raw, names, categories, summaries))
+}
 
-    Ok((summaries, symbols))
+fn parse_symtab(
+    r: &Reader<'_>,
+    is64: bool,
+    raw: &[RawSection],
+    names: &[String],
+    categories: &[Option<SectionCategory>],
+    include_zero_size: bool,
+) -> Result<Option<Vec<SymbolSummary>>, String> {
+    let Some(symtab) = raw.iter().find(|s| s.kind == SHT_SYMTAB) else {
+        return Ok(None);
+    };
+    let Some(strtab) = raw.get(symtab.link as usize) else {
+        return Ok(None);
+    };
+    let entry_size = if symtab.entsize > 0 {
+        symtab.entsize
+    } else if is64 {
+        24
+    } else {
+        16
+    };
+    let min_sym = if is64 { 24 } else { 16 };
+    if entry_size < min_sym {
+        return Ok(Some(Vec::new()));
+    }
+    let mut symbols = Vec::new();
+    let count = symtab.size / entry_size;
+    for idx in 0..count {
+        let at = symtab
+            .offset
+            .checked_add(idx.checked_mul(entry_size).ok_or("overflow")?)
+            .ok_or("overflow")?;
+        let (st_name, st_info, st_shndx, st_size) = if is64 {
+            (r.u32(at)?, r.u8(at + 4)?, r.u16(at + 6)?, r.u64(at + 16)?)
+        } else {
+            (
+                r.u32(at)?,
+                r.u8(at + 12)?,
+                r.u16(at + 14)?,
+                u64::from(r.u32(at + 8)?),
+            )
+        };
+        if (!include_zero_size && st_size == 0) || st_shndx == 0 || st_shndx >= SHN_LORESERVE {
+            continue;
+        }
+        let sym_type = st_info & 0x0f;
+        if !matches!(sym_type, STT_NOTYPE | STT_OBJECT | STT_FUNC) {
+            continue;
+        }
+        let Some(Some(category)) = categories.get(usize::from(st_shndx)).copied() else {
+            continue;
+        };
+        let name_off = u64::from(st_name);
+        if name_off >= strtab.size {
+            continue;
+        }
+        let name = r.cstring(
+            strtab.offset.checked_add(name_off).ok_or("overflow")?,
+            strtab.size - name_off,
+        )?;
+        if name.is_empty() {
+            continue;
+        }
+        let section = names
+            .get(usize::from(st_shndx))
+            .cloned()
+            .unwrap_or_default();
+        symbols.push(SymbolSummary {
+            name,
+            section,
+            category,
+            size: st_size,
+        });
+    }
+    Ok(Some(symbols))
 }
 
 fn parse_program_headers(

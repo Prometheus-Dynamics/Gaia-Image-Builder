@@ -5,7 +5,8 @@
 
 use gaia_size::{
     EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA, ElfReport, ExpectedElfTarget,
-    SectionCategory, check_target, expected_elf_target, size_elf,
+    SectionCategory, check_forbidden_symbols, check_target, expected_elf_target,
+    parse_forbid_patterns, size_elf, symbol_matches_pattern,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
@@ -398,29 +399,32 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     let tree_a = put_tree(&store_a, &[("bin/app", &bytes)]);
     let tree_b = put_tree(&store_b, &[("bin/app", &bytes)]);
 
-    let run = |store_dir: &Path, tree: Tree, triple: &str, max_flash: u64, max_ram: u64| {
-        size_elf(
-            &store_dir.display().to_string(),
-            tree,
-            "",
-            triple,
-            max_flash,
-            max_ram,
-            10,
-            &Ctx::new(),
-        )
-    };
+    let run =
+        |store_dir: &Path, tree: Tree, triple: &str, forbid: &str, max_flash: u64, max_ram: u64| {
+            size_elf(
+                &store_dir.display().to_string(),
+                tree,
+                "",
+                triple,
+                forbid,
+                max_flash,
+                max_ram,
+                10,
+                &Ctx::new(),
+            )
+        };
 
     let (rep_a1, sum_a1) =
-        run(&store_a_path, tree_a.clone(), "", 8192, 16384).expect("within budget");
+        run(&store_a_path, tree_a.clone(), "", "", 8192, 16384).expect("within budget");
     assert_eq!(rep_a1.kind, ArtifactKind::Other("report".into()));
     assert_eq!(sum_a1.kind, ArtifactKind::Other("text".into()));
 
-    let (rep_a2, sum_a2) = run(&store_a_path, tree_a.clone(), "", 8192, 16384).expect("cache hit");
+    let (rep_a2, sum_a2) =
+        run(&store_a_path, tree_a.clone(), "", "", 8192, 16384).expect("cache hit");
     assert_eq!(rep_a1.object, rep_a2.object);
     assert_eq!(sum_a1.object, sum_a2.object);
 
-    let (rep_b, sum_b) = run(&store_b_path, tree_b, "", 8192, 16384).expect("fresh store");
+    let (rep_b, sum_b) = run(&store_b_path, tree_b, "", "", 8192, 16384).expect("fresh store");
     assert_eq!(rep_a1.object, rep_b.object);
     assert_eq!(sum_a1.object, sum_b.object);
 
@@ -440,16 +444,36 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
         &store_a_path,
         tree_a.clone(),
         "riscv32imac-unknown-none-elf",
+        "__adddf3,__muldf3,core::fmt::*",
         8192,
         16384,
     )
-    .expect("matching riscv32 target");
+    .expect("matching riscv32 target and clean symbols");
+
+    // Forbidden symbol exact and prefix patterns fail deterministically.
+    let forbid_err = run(
+        &store_a_path,
+        tree_a.clone(),
+        "riscv32imac-unknown-none-elf",
+        "render_*,COLOR_LUT",
+        8192,
+        16384,
+    )
+    .expect_err("forbidden symbols must fail");
+    let forbid_msg = forbid_err.to_string();
+    assert!(
+        forbid_msg.contains("2 forbidden symbol(s)")
+            && forbid_msg.contains("COLOR_LUT")
+            && forbid_msg.contains("render_frame"),
+        "{forbid_msg}"
+    );
 
     // Mismatched target_triple fails deterministically naming expected vs actual.
     let mismatch = run(
         &store_a_path,
         tree_a.clone(),
         "xtensa-unknown-none-elf",
+        "",
         8192,
         16384,
     )
@@ -463,7 +487,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     );
 
     // Over flash budget fails naming the budget and top symbols.
-    let err = run(&store_a_path, tree_a.clone(), "", 4096, 0).expect_err("over flash");
+    let err = run(&store_a_path, tree_a.clone(), "", "", 4096, 0).expect_err("over flash");
     let msg = err.to_string();
     assert!(
         msg.contains("max_flash_bytes") && msg.contains("FRAMEBUFFER"),
@@ -471,9 +495,71 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
     );
 
     // Over RAM budget fails naming the budget.
-    let err = run(&store_a_path, tree_a, "", 0, 4096).expect_err("over ram");
+    let err = run(&store_a_path, tree_a, "", "", 0, 4096).expect_err("over ram");
     let msg = err.to_string();
     assert!(msg.contains("max_ram_bytes"), "{msg}");
+}
+
+#[test]
+fn forbid_symbols_checks_exact_prefix_and_stripped_elfs() {
+    assert_eq!(
+        parse_forbid_patterns(" __muldf3, __adddf3  __muldf3, core::fmt::* "),
+        vec!["__adddf3", "__muldf3", "core::fmt::*"]
+    );
+    assert!(symbol_matches_pattern("__adddf3", "__adddf3"));
+    assert!(!symbol_matches_pattern("__adddf3_fast", "__adddf3"));
+    assert!(symbol_matches_pattern("__adddf3_fast", "__adddf3*"));
+    assert!(symbol_matches_pattern("core::fmt::write", "core::fmt::"));
+    assert!(symbol_matches_pattern("core::fmt::write", "core::fmt::*"));
+    assert!(!symbol_matches_pattern("core::ptr::read", "core::fmt::"));
+
+    let elf = build_synthetic_elf(false, false);
+    assert!(check_forbidden_symbols("bin/app", &elf, &[]).is_ok());
+    assert!(
+        check_forbidden_symbols("bin/app", &elf, &parse_forbid_patterns("__adddf3,__divdf3"))
+            .is_ok()
+    );
+    let err = check_forbidden_symbols("bin/app", &elf, &parse_forbid_patterns("render_*"))
+        .expect_err("prefix match");
+    assert!(
+        err.contains("render_frame") && err.contains("render_*"),
+        "{err}"
+    );
+
+    // Even with top_symbols = 0, size_elf still catches forbidden symbols.
+    let work = tempfile::tempdir().expect("tempdir");
+    let store_path = work.path().join("store");
+    let store = Store::open(&store_path).expect("store");
+    let tree = put_tree(&store, &[("bin/app", &elf)]);
+    let err0 = size_elf(
+        &store_path.display().to_string(),
+        tree,
+        "",
+        "",
+        "FRAMEBUFFER",
+        0,
+        0,
+        0,
+        &Ctx::new(),
+    )
+    .expect_err("top_symbols=0 must still catch forbidden symbols");
+    assert!(err0.to_string().contains("FRAMEBUFFER"), "{err0}");
+
+    // A stripped ELF (no section headers / no SHT_SYMTAB) fails when forbid_symbols is non-empty.
+    let mut stripped = vec![0u8; 52];
+    stripped[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1]);
+    stripped[16..18].copy_from_slice(&2u16.to_le_bytes());
+    stripped[18..20].copy_from_slice(&EM_RISCV.to_le_bytes());
+    stripped[20..24].copy_from_slice(&1u32.to_le_bytes());
+    stripped[40..42].copy_from_slice(&52u16.to_le_bytes());
+    assert!(check_forbidden_symbols("bin/stripped", &stripped, &[]).is_ok());
+    let err_stripped = check_forbidden_symbols(
+        "bin/stripped",
+        &stripped,
+        &parse_forbid_patterns("__adddf3"),
+    )
+    .expect_err("stripped ELF cannot satisfy forbid_symbols");
+    assert!(err_stripped.contains("SHT_SYMTAB"), "{err_stripped}");
 }
 
 #[test]

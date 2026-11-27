@@ -127,3 +127,9 @@ type = "int"
 default = 15
 description = "Number of largest ELF symbols included in size_report and size_summary (0 omits symbols)."
 sets = ["size.top_symbols"]
+
+[parameters.forbid_symbols]
+type = "string"
+default = ""
+description = "Optional comma/space-separated exact or prefix (* / ::) symbol patterns forbidden in the ELF SHT_SYMTAB (for example, __adddf3,__muldf3,core::fmt::*)."
+sets = ["size.forbid_symbols"]
