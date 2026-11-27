@@ -8,19 +8,21 @@
 //!   (both pass and over-budget CI regression failure paths).
 
 use gaia_firmware_elf::{
-    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT,
-    OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, OtaManifest, OtaVerifyReport,
-    check_firmware_image, check_ota_bundle, crc32c, firmware_ota_bundle, verify_ota_bundle_dir,
+    EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
+    OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, OtaManifest,
+    OtaVerifyReport, check_firmware_image, check_ota_bundle, crc32c, firmware_ota_bundle,
+    verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
     BundleVerifyReport, CargoSbom, CargoSbomDiff, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
-    FirmwareBundle, FleetSizeDiff, PackageSourceKind, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
+    FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FleetPolicyReport, FleetSizeDiff,
+    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
     RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseVerifyReport,
     SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION, SbomPresenceChange,
-    build_firmware_release, bundle_manifests, check_release_verify, report_cargo_sbom,
-    report_release_diff, report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
-    verify_release_dir,
+    build_firmware_release, bundle_manifests, check_release_verify, evaluate_fleet_policy,
+    report_cargo_sbom, report_release_diff, report_sbom_diff, size_fleet_diff,
+    verify_firmware_bundle, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -3583,4 +3585,282 @@ trusted = "{pub_line}"
         "{md}"
     );
     assert!(!md.contains(&root.display().to_string()));
+}
+
+fn build_standalone_esp_ota_app(chip_id: u16, project_name: &str, version: &str) -> Vec<u8> {
+    let mut desc = [0u8; 256];
+    desc[0..4].copy_from_slice(&0xABCD_5432u32.to_le_bytes());
+    desc[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let put = |dst: &mut [u8], s: &str| {
+        let b = s.as_bytes();
+        let n = b.len().min(dst.len() - 1);
+        dst[..n].copy_from_slice(&b[..n]);
+    };
+    put(&mut desc[16..48], version);
+    put(&mut desc[48..80], project_name);
+    put(&mut desc[80..96], "09:15:00");
+    put(&mut desc[96..112], "Nov 26 2026");
+    put(&mut desc[112..144], "v5.3.1");
+    desc[144..176].copy_from_slice(&[0xCDu8; 32]);
+
+    let mut rodata = Vec::with_capacity(320);
+    rodata.extend_from_slice(&desc);
+    rodata.extend_from_slice(&[0x44; 64]);
+    let code = [0x13u8; 160];
+    let segments: &[(u32, &[u8])] = &[(0x3C00_0020, &rodata), (0x4200_0020, &code)];
+
+    let mut out = vec![0u8; 24];
+    out[0] = 0xE9;
+    out[1] = segments.len() as u8;
+    out[2] = 0x02;
+    out[3] = 0x20;
+    out[4..8].copy_from_slice(&0x4200_0020u32.to_le_bytes());
+    out[12..14].copy_from_slice(&chip_id.to_le_bytes());
+    out[23] = 1; // hash_appended = true
+
+    let mut xor_sum = 0xEFu8;
+    for &(addr, data) in segments {
+        out.extend_from_slice(&addr.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        for &b in data {
+            xor_sum ^= b;
+        }
+    }
+    let pad = (15 - (out.len() % 16)) % 16;
+    out.resize(out.len() + pad, 0);
+    out.push(xor_sum);
+    let digest = gaia_store::Digest::of_bytes(&out);
+    out.extend_from_slice(digest.as_bytes());
+    out
+}
+
+#[test]
+fn fleet_policy_aggregates_real_gate_reports_and_verifies_standalone_esp_ota() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    // 1) Real standalone Espressif app .bin with esp_app_desc_t -> verify via
+    //    gaia.check.firmware-image AND gaia.firmware.ota-bundle -> gaia.check.ota-bundle.
+    let esp_app = build_standalone_esp_ota_app(0x0017, "ota-demo", "3.0.0");
+    let app_path = root.join("ota-demo.bin");
+    std::fs::write(&app_path, &esp_app).expect("write app");
+
+    let run_gates = |store: &Store, sp: &str| -> Vec<Artifact> {
+        let app_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&app_path).expect("put app").into(),
+        };
+        let img_ver = check_firmware_image(sp, app_art.clone(), "auto", 0, &Ctx::new())
+            .expect("check_firmware_image");
+        let (ota_bun, _) = firmware_ota_bundle(
+            sp,
+            app_art,
+            "node-riscv",
+            "riscv32imac-unknown-none-elf",
+            "3.0.0",
+            256,
+            &Ctx::new(),
+        )
+        .expect("firmware_ota_bundle");
+        let want_board = "node-riscv".to_string();
+        let ota_ver = check_ota_bundle(sp, ota_bun, Some(&want_board), None, &Ctx::new())
+            .expect("check_ota_bundle");
+
+        // 2) Real gaia.check.fleet-budget from a real gaia.size.elf report.
+        let elf_dir = root.join("elf-tree");
+        std::fs::create_dir_all(&elf_dir).expect("mkdir elf");
+        std::fs::write(
+            elf_dir.join("app"),
+            build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 512, 64, 128),
+        )
+        .expect("write elf");
+        let elf_tree = Tree {
+            object: store.put_tree(&elf_dir).expect("put elf tree").into(),
+            entries: Vec::new(),
+        };
+        let (size_rep, _) = gaia_size::size_elf(
+            sp,
+            elf_tree,
+            "app",
+            "riscv32imac-unknown-none-elf",
+            "",
+            "",
+            "",
+            0,
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .expect("size_elf");
+        let (budget_rep, _) = evaluate_fleet_budget(
+            sp,
+            "policy-fleet",
+            "node-riscv",
+            std::slice::from_ref(&size_rep),
+            None,
+            FleetBudgetCaps {
+                max_flash_growth_bytes: -1,
+                max_ram_growth_bytes: -1,
+                max_total_flash_growth_bytes: -1,
+                max_total_ram_growth_bytes: -1,
+                max_pct_growth: -1.0,
+            },
+            &Ctx::new(),
+        )
+        .expect("fleet_budget");
+
+        // 3) Real gaia.report.sbom-diff from two Cargo.lock trees.
+        let lock_v1 = root.join("lock-v1");
+        let lock_v2 = root.join("lock-v2");
+        std::fs::create_dir_all(&lock_v1).expect("mkdir v1");
+        std::fs::create_dir_all(&lock_v2).expect("mkdir v2");
+        std::fs::write(
+            lock_v1.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = \"hal\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("lock v1");
+        std::fs::write(
+            lock_v2.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = \"hal\"\nversion = \"1.1.0\"\n",
+        )
+        .expect("lock v2");
+        let (sbom_v1, _) = report_cargo_sbom(
+            sp,
+            Tree {
+                object: store.put_tree(&lock_v1).expect("put v1").into(),
+                entries: Vec::new(),
+            },
+            "Cargo.lock",
+            &Ctx::new(),
+        )
+        .expect("sbom v1");
+        let (sbom_v2, _) = report_cargo_sbom(
+            sp,
+            Tree {
+                object: store.put_tree(&lock_v2).expect("put v2").into(),
+                entries: Vec::new(),
+            },
+            "Cargo.lock",
+            &Ctx::new(),
+        )
+        .expect("sbom v2");
+        let (sbom_diff, _) =
+            report_sbom_diff(sp, sbom_v1, sbom_v2, false, false, &Ctx::new()).expect("sbom_diff");
+
+        // 4) Real gaia.check.fleet-bench report.
+        let bench_path = root.join("bench.json");
+        std::fs::write(
+            &bench_path,
+            r#"{"rows":[{"device_id":"node-riscv","width":160,"height":120,"fps_x10":300,"avg_us":18000,"p50_us":17500,"p90_us":19500,"p99_us":21000,"max_us":23000}]}"#,
+        )
+        .expect("write bench");
+        let bench_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&bench_path).expect("put bench").into(),
+        };
+        let (bench_rep, _) = check_fleet_bench(
+            sp,
+            bench_art,
+            r#"{"default":{"min_fps":15.0,"max_p99_us":40000}}"#,
+            &Ctx::new(),
+        )
+        .expect("fleet_bench");
+
+        vec![img_ver, ota_ver, budget_rep, sbom_diff, bench_rep]
+    };
+
+    let gates_a = run_gates(&store_a, &sa);
+    let mut gates_b = run_gates(&store_b, &sb);
+    gates_b.reverse();
+
+    // Verify the OTA verify report captured the standalone Espressif app_desc.
+    let ota_ver_parsed: OtaVerifyReport = serde_json::from_slice(
+        &std::fs::read(gates_a[1].object.path_in(&store_a).expect("ota in store")).expect("read"),
+    )
+    .expect("ota json");
+    assert_eq!(ota_ver_parsed.esp_image_format.as_deref(), Some("esp-app"));
+    assert_eq!(ota_ver_parsed.esp_chip_id, Some(0x0017));
+    assert_eq!(
+        ota_ver_parsed.esp_app_desc,
+        Some(EspAppDescriptor {
+            secure_version: 1,
+            version: "3.0.0".into(),
+            project_name: "ota-demo".into(),
+            compile_time: Some("09:15:00".into()),
+            compile_date: Some("Nov 26 2026".into()),
+            idf_ver: Some("v5.3.1".into()),
+            app_elf_sha256: Some("cd".repeat(32)),
+        })
+    );
+
+    let req = "gaia.firmware-image-verify, gaia.ota-bundle-verify, gaia.fleet-budget, gaia.cargo-sbom-diff, gaia.fleet-bench-gate";
+    let (pol_a, md_a) =
+        evaluate_fleet_policy(&sa, "policy-fleet", &gates_a, req, true, &Ctx::new())
+            .expect("policy a");
+    let (pol_b, md_b) =
+        evaluate_fleet_policy(&sb, "policy-fleet", &gates_b, req, true, &Ctx::new())
+            .expect("policy b reversed");
+    assert_eq!(pol_a.object, pol_b.object);
+    assert_eq!(md_a.object, md_b.object);
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(pol_a.object.path_in(&store_a).expect("pol in store")).expect("read"),
+    )
+    .expect("pol json");
+    assert_eq!(pol.format, FLEET_POLICY_FORMAT);
+    assert_eq!(pol.version, FLEET_POLICY_VERSION);
+    assert!(pol.passed);
+    assert_eq!(pol.total_gates, 5);
+    assert_eq!(pol.passed_gates, 5);
+    assert_eq!(pol.failed_gates, 0);
+    assert!(pol.gates.iter().all(|g| g.status == PolicyGateStatus::Pass));
+
+    let md = std::fs::read_to_string(md_a.object.path_in(&store_a).expect("md in store"))
+        .expect("read md");
+    assert!(md.contains("**Verdict:** PASS (5/5 gates passed"), "{md}");
+    assert!(md.contains("chip_id=0x0017"), "{md}");
+    assert!(md.contains("app=ota-demo@3.0.0"), "{md}");
+    assert!(md.contains("esp=esp-app"), "{md}");
+    assert!(!md.contains(&root.display().to_string()));
+
+    // Missing required gate (`gaia.release-verify`) fails closed in strict mode
+    // and emits a `passed = false` scorecard in report-only mode.
+    let stricter_req = format!("{req}, gaia.release-verify");
+    let err = evaluate_fleet_policy(
+        &sa,
+        "policy-fleet",
+        &gates_a,
+        &stricter_req,
+        true,
+        &Ctx::new(),
+    )
+    .expect_err("missing required gate must fail");
+    assert!(
+        err.to_string().contains("gaia.release-verify [missing]"),
+        "{err}"
+    );
+
+    let (fail_rep, _) = evaluate_fleet_policy(
+        &sa,
+        "policy-fleet",
+        &gates_a,
+        &stricter_req,
+        false,
+        &Ctx::new(),
+    )
+    .expect("report-only emits scorecard");
+    let fail_pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(fail_rep.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert!(!fail_pol.passed);
+    assert_eq!(fail_pol.missing_formats, vec!["gaia.release-verify"]);
 }

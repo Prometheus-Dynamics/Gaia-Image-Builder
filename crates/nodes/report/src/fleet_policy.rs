@@ -1,0 +1,851 @@
+//! `gaia.check.fleet-policy`: pure-Rust, zero-unsafe unified fleet compliance
+//! gate aggregator.
+//!
+//! Takes a fan-in of Gaia gate JSON reports (`gaia.firmware-bundle-verify`,
+//! `gaia.release-verify`, `gaia.fleet-budget`, `gaia.fleet-size-diff`,
+//! `gaia.cargo-sbom-diff`, `gaia.fleet-bench-gate`,
+//! `gaia.firmware-image-verify`, `gaia.ota-bundle-verify`), verifies every
+//! provided gate's schema/status and checks that every format listed in
+//! `required_formats` is present and passing.
+//!
+//! Emits deterministic `policy-report.json` (`gaia.fleet-policy` v1) and a
+//! PR-ready `policy-report.md` scorecard with zero host paths and fan-in
+//! order-independent output. When `fail_on_policy_violation` is `true`, any
+//! failed or missing gate fails the step naming every violation; when `false`,
+//! the full `passed: false` scorecard is emitted for CI reporting.
+
+use daedalus::prelude::*;
+use daedalus_cpu_author::FanIn;
+use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
+use gaia_store::file_digest;
+use gaia_types::{Artifact, ArtifactKind};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::Path;
+
+const NAME: &str = "gaia.check.fleet-policy";
+const RECIPE_VERSION: u32 = 1;
+const REPORT_FILE: &str = "policy-report.json";
+const SUMMARY_FILE: &str = "policy-report.md";
+
+/// Schema identifier of [`FleetPolicyReport`].
+pub const FLEET_POLICY_FORMAT: &str = "gaia.fleet-policy";
+/// Schema version of [`FleetPolicyReport`].
+pub const FLEET_POLICY_VERSION: u32 = 1;
+
+/// All recognized Gaia gate report schema identifiers.
+pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
+    "gaia.cargo-sbom-diff",
+    "gaia.firmware-bundle-verify",
+    "gaia.firmware-image-verify",
+    "gaia.fleet-bench-gate",
+    "gaia.fleet-budget",
+    "gaia.fleet-size-diff",
+    "gaia.ota-bundle-verify",
+    "gaia.release-verify",
+];
+
+/// Outcome of one evaluated gate inside [`FleetPolicyReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PolicyGateStatus {
+    Pass,
+    Fail,
+    Missing,
+}
+
+impl PolicyGateStatus {
+    /// Lowercase label matching JSON serialization.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Missing => "missing",
+        }
+    }
+
+    fn badge(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Fail => "FAIL",
+            Self::Missing => "MISSING",
+        }
+    }
+}
+
+/// Evaluation result for one gate artifact (or missing required format).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyGateResult {
+    pub format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_sha256: Option<String>,
+    pub status: PolicyGateStatus,
+    pub detail: String,
+}
+
+/// Deterministic unified fleet compliance report (`policy-report.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetPolicyReport {
+    pub format: String,
+    pub version: u32,
+    pub product: String,
+    pub passed: bool,
+    pub total_gates: usize,
+    pub passed_gates: usize,
+    pub failed_gates: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_formats: Vec<String>,
+    pub gates: Vec<PolicyGateResult>,
+}
+
+fn parse_required_formats(raw: &str) -> Vec<String> {
+    let set: BTreeSet<String> = raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    set.into_iter().collect()
+}
+
+fn fmt_signed(n: i64) -> String {
+    if n > 0 {
+        format!("+{n}")
+    } else {
+        n.to_string()
+    }
+}
+
+fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
+    let val: Value = match serde_json::from_slice(bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            return PolicyGateResult {
+                format: "<invalid-json>".into(),
+                version: None,
+                artifact_sha256: Some(sha256),
+                status: PolicyGateStatus::Fail,
+                detail: format!("invalid JSON: {e}"),
+            };
+        }
+    };
+
+    let Some(format) = val.get("format").and_then(Value::as_str).map(String::from) else {
+        return PolicyGateResult {
+            format: "<missing-format>".into(),
+            version: None,
+            artifact_sha256: Some(sha256),
+            status: PolicyGateStatus::Fail,
+            detail: "gate JSON is missing string `format` field".into(),
+        };
+    };
+
+    let version = val
+        .get("version")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    if version != Some(1) {
+        return PolicyGateResult {
+            format,
+            version,
+            artifact_sha256: Some(sha256),
+            status: PolicyGateStatus::Fail,
+            detail: format!("unsupported schema version {:?} (expected 1)", version),
+        };
+    }
+
+    let (status, detail) = match format.as_str() {
+        "gaia.firmware-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let images = val.get("image_count").and_then(Value::as_u64).unwrap_or(0);
+                let flash = val
+                    .get("total_flash_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ram = val
+                    .get("total_ram_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{images} images, {flash} B flash, {ram} B RAM"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.release-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let files = val.get("file_count").and_then(Value::as_u64).unwrap_or(0);
+                let bytes_total = val.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let sig = val
+                    .get("signature_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let sbom = val
+                    .get("sbom_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{files} files, {bytes_total} B, sig={}, sbom={}",
+                        if sig { "yes" } else { "no" },
+                        if sbom { "yes" } else { "no" }
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.fleet-budget" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let totals = val.get("totals");
+                let boards = totals
+                    .and_then(|t| t.get("board_count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let flash = totals
+                    .and_then(|t| t.get("flash_bytes"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ram = totals
+                    .and_then(|t| t.get("ram_bytes"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{boards} boards, {flash} B flash, {ram} B RAM"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "passed=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.fleet-size-diff" => {
+            let flash_delta = val
+                .get("total_flash")
+                .and_then(|m| m.get("delta"))
+                .and_then(Value::as_i64);
+            let ram_delta = val
+                .get("total_ram")
+                .and_then(|m| m.get("delta"))
+                .and_then(Value::as_i64);
+            match (flash_delta, ram_delta) {
+                (Some(fd), Some(rd)) => {
+                    let added = val
+                        .get("added")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let removed = val
+                        .get("removed")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let changed = val
+                        .get("changed")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    (
+                        PolicyGateStatus::Pass,
+                        format!(
+                            "flash {} B, RAM {} B (+{added} -{removed} ~{changed})",
+                            fmt_signed(fd),
+                            fmt_signed(rd)
+                        ),
+                    )
+                }
+                _ => (
+                    PolicyGateStatus::Fail,
+                    "missing `total_flash.delta` or `total_ram.delta`".into(),
+                ),
+            }
+        }
+        "gaia.cargo-sbom-diff" => {
+            let total = val.get("current_total").and_then(Value::as_u64);
+            let added = val.get("added").and_then(Value::as_array).map(Vec::len);
+            let removed = val.get("removed").and_then(Value::as_array).map(Vec::len);
+            match (total, added, removed) {
+                (Some(t), Some(a), Some(r)) => {
+                    let up = val
+                        .get("upgraded")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let down = val
+                        .get("downgraded")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let src = val
+                        .get("source_changed")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    (
+                        PolicyGateStatus::Pass,
+                        format!("{t} crates (+{a} -{r} up={up} down={down} src={src})"),
+                    )
+                }
+                _ => (
+                    PolicyGateStatus::Fail,
+                    "missing `current_total`, `added`, or `removed`".into(),
+                ),
+            }
+        }
+        "gaia.fleet-bench-gate" => match val.get("passed").and_then(Value::as_bool) {
+            Some(passed) => {
+                let row_count = val.get("row_count").and_then(Value::as_u64).unwrap_or(0);
+                let passed_rows = val
+                    .get("rows")
+                    .and_then(Value::as_array)
+                    .map(|rows| {
+                        rows.iter()
+                            .filter(|r| r.get("passed").and_then(Value::as_bool) == Some(true))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                if passed {
+                    (
+                        PolicyGateStatus::Pass,
+                        format!("{passed_rows}/{row_count} rows passed"),
+                    )
+                } else {
+                    (
+                        PolicyGateStatus::Fail,
+                        format!("passed=false ({passed_rows}/{row_count} rows passed)"),
+                    )
+                }
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.firmware-image-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let img_fmt = val
+                    .get("image_format")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let size = val.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let mut parts = vec![format!("{img_fmt}, {size} B")];
+                if let Some(chip) = val.get("esp_chip_id").and_then(Value::as_u64) {
+                    parts.push(format!("chip_id={chip:#06x}"));
+                }
+                if let Some(desc) = val.get("esp_app_desc").and_then(Value::as_object) {
+                    let proj = desc
+                        .get("project_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let ver = desc.get("version").and_then(Value::as_str).unwrap_or("");
+                    if !proj.is_empty() || !ver.is_empty() {
+                        parts.push(format!("app={proj}@{ver}"));
+                    }
+                }
+                (PolicyGateStatus::Pass, parts.join(", "))
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.ota-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let board = val.get("board").and_then(Value::as_str).unwrap_or("?");
+                let bytes_total = val.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let chunks = val.get("chunk_count").and_then(Value::as_u64).unwrap_or(0);
+                let mut detail = format!("board={board}, {bytes_total} B, {chunks} chunks");
+                if let Some(esp_fmt) = val.get("esp_image_format").and_then(Value::as_str) {
+                    let _ = write!(detail, ", esp={esp_fmt}");
+                }
+                (PolicyGateStatus::Pass, detail)
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        other => (
+            PolicyGateStatus::Fail,
+            format!("unrecognized gate format `{other}`"),
+        ),
+    };
+
+    PolicyGateResult {
+        format,
+        version,
+        artifact_sha256: Some(sha256),
+        status,
+        detail,
+    }
+}
+
+/// Evaluates raw `(bytes, sha256)` gate payloads against `required_formats` and
+/// returns a deterministic [`FleetPolicyReport`].
+pub fn evaluate_gate_payloads(
+    product: &str,
+    payloads: &[(&[u8], String)],
+    required_formats: &[String],
+) -> Result<FleetPolicyReport, String> {
+    let product = product.trim();
+    if product.is_empty() {
+        return Err("`product` must be non-empty".into());
+    }
+    if payloads.is_empty() && required_formats.is_empty() {
+        return Err("at least one gate report or `required_formats` entry must be provided".into());
+    }
+
+    let mut gates: Vec<PolicyGateResult> = payloads
+        .iter()
+        .map(|(bytes, sha)| evaluate_one_gate(bytes, sha.clone()))
+        .collect();
+
+    let present_formats: BTreeSet<String> = gates.iter().map(|g| g.format.clone()).collect();
+    let mut missing_formats = Vec::new();
+    for req in required_formats {
+        if !present_formats.contains(req) {
+            missing_formats.push(req.clone());
+            gates.push(PolicyGateResult {
+                format: req.clone(),
+                version: None,
+                artifact_sha256: None,
+                status: PolicyGateStatus::Missing,
+                detail: "required gate report not provided".into(),
+            });
+        }
+    }
+    missing_formats.sort();
+    missing_formats.dedup();
+
+    gates.sort_by(|a, b| {
+        a.format
+            .cmp(&b.format)
+            .then_with(|| a.status.cmp(&b.status))
+            .then_with(|| a.artifact_sha256.cmp(&b.artifact_sha256))
+            .then_with(|| a.detail.cmp(&b.detail))
+    });
+
+    let total_gates = gates.len();
+    let passed_gates = gates
+        .iter()
+        .filter(|g| g.status == PolicyGateStatus::Pass)
+        .count();
+    let failed_gates = total_gates - passed_gates;
+    let passed = failed_gates == 0 && missing_formats.is_empty();
+
+    Ok(FleetPolicyReport {
+        format: FLEET_POLICY_FORMAT.into(),
+        version: FLEET_POLICY_VERSION,
+        product: product.into(),
+        passed,
+        total_gates,
+        passed_gates,
+        failed_gates,
+        missing_formats,
+        gates,
+    })
+}
+
+/// Formats [`FleetPolicyReport`] as a deterministic, PR-ready Markdown scorecard.
+pub fn render_fleet_policy_markdown(report: &FleetPolicyReport) -> String {
+    let mut out = String::new();
+    let verdict = if report.passed { "PASS" } else { "FAIL" };
+    let _ = writeln!(out, "# Fleet Policy Scorecard: `{}`", report.product);
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**Verdict:** {verdict} ({}/{} gates passed, {} failed/missing)",
+        report.passed_gates, report.total_gates, report.failed_gates
+    );
+    if !report.missing_formats.is_empty() {
+        let _ = writeln!(
+            out,
+            "**Missing required gates:** {}",
+            report.missing_formats.join(", ")
+        );
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "| Gate Format | Status | Artifact SHA-256 | Detail |");
+    let _ = writeln!(out, "| --- | --- | --- | --- |");
+    for gate in &report.gates {
+        let sha_short = gate
+            .artifact_sha256
+            .as_deref()
+            .map(|h| &h[..h.len().min(12)])
+            .unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | `{}` | {} |",
+            gate.format,
+            gate.status.badge(),
+            sha_short,
+            gate.detail
+        );
+    }
+    out
+}
+
+/// Unified fleet compliance gate node aggregating Gaia verification, budget,
+/// size-diff, SBOM-diff, benchmark, firmware-image, and OTA-bundle JSON reports
+/// into `policy-report.json` and `policy-report.md`.
+#[node(
+    id = "gaia.check.fleet-policy",
+    inputs(store, product, gates, required_formats, fail_on_policy_violation),
+    outputs(report, summary)
+)]
+pub fn check_fleet_policy(
+    store: &str,
+    product: &str,
+    gates: FanIn<'_, Artifact>,
+    required_formats: &str,
+    fail_on_policy_violation: bool,
+    cx: &Ctx,
+) -> Result<(Artifact, Artifact), StepError> {
+    let list: Vec<Artifact> = gates.iter().map(|a| (*a).clone()).collect();
+    evaluate_fleet_policy(
+        store,
+        product,
+        &list,
+        required_formats,
+        fail_on_policy_violation,
+        cx,
+    )
+}
+
+/// Slice helper for [`check_fleet_policy`] when callers already hold gate report
+/// artifacts.
+pub fn evaluate_fleet_policy(
+    store: &str,
+    product: &str,
+    gates: &[Artifact],
+    required_formats: &str,
+    fail_on_policy_violation: bool,
+    cx: &Ctx,
+) -> Result<(Artifact, Artifact), StepError> {
+    let store = Store::open(store).map_err(StepError::store(NAME))?;
+    let fail = |msg: String| StepError::body(NAME, msg);
+    let product = product.trim();
+    if product.is_empty() {
+        return Err(fail("`product` must be non-empty".into()));
+    }
+    let required = parse_required_formats(required_formats);
+    if gates.is_empty() && required.is_empty() {
+        return Err(fail(
+            "at least one gate report or `required_formats` entry must be provided".into(),
+        ));
+    }
+
+    // Sort gate objects by digest so fan-in delivery order never perturbs the
+    // step key or output bytes.
+    let mut gate_objs = Vec::with_capacity(gates.len());
+    for (idx, art) in gates.iter().enumerate() {
+        let obj = art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail(format!("gate artifact[{idx}] is not in the store")))?;
+        gate_objs.push(obj);
+    }
+    gate_objs.sort_by_key(|o| o.digest);
+
+    let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
+        .config("product", product)
+        .config("required_formats", required.join(","))
+        .config(
+            "fail_on_policy_violation",
+            fail_on_policy_violation.to_string(),
+        );
+    for (idx, obj) in gate_objs.iter().enumerate() {
+        key = key.input(&format!("gate[{idx}]"), obj.digest);
+    }
+
+    let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
+        &[
+            ("report", Path::new(REPORT_FILE)),
+            ("summary", Path::new(SUMMARY_FILE)),
+        ],
+        |work| {
+            let mut raw_owned = Vec::with_capacity(gate_objs.len());
+            for obj in &gate_objs {
+                let path = store.path(obj);
+                let bytes =
+                    std::fs::read(&path).map_err(|e| fail(format!("reading gate report: {e}")))?;
+                let sha = file_digest(&path)
+                    .map_err(|e| fail(format!("digesting gate report: {e}")))?
+                    .hex();
+                raw_owned.push((bytes, sha));
+            }
+            let raw_refs: Vec<(&[u8], String)> = raw_owned
+                .iter()
+                .map(|(b, s)| (b.as_slice(), s.clone()))
+                .collect();
+            let report = evaluate_gate_payloads(product, &raw_refs, &required).map_err(fail)?;
+            if fail_on_policy_violation && !report.passed {
+                let reasons: Vec<String> = report
+                    .gates
+                    .iter()
+                    .filter(|g| g.status != PolicyGateStatus::Pass)
+                    .map(|g| format!("{} [{}]: {}", g.format, g.status.as_str(), g.detail))
+                    .collect();
+                return Err(fail(format!(
+                    "fleet policy violation for `{product}`: {}",
+                    reasons.join("; ")
+                )));
+            }
+            let json = serde_json::to_vec_pretty(&report)
+                .map_err(|e| fail(format!("serializing {REPORT_FILE}: {e}")))?;
+            let md = render_fleet_policy_markdown(&report);
+            std::fs::write(work.dir().join(REPORT_FILE), json)
+                .map_err(|e| fail(format!("writing {REPORT_FILE}: {e}")))?;
+            std::fs::write(work.dir().join(SUMMARY_FILE), md)
+                .map_err(|e| fail(format!("writing {SUMMARY_FILE}: {e}")))
+        },
+    )?;
+
+    Ok((
+        Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: made.outputs["report"].into(),
+        },
+        Artifact {
+            kind: ArtifactKind::parse("markdown"),
+            object: made.outputs["summary"].into(),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gaia_step::{logs_dir, step_records};
+    use serde_json::json;
+
+    fn put_json(store: &Store, dir: &Path, name: &str, val: &Value) -> Artifact {
+        let p = dir.join(name);
+        std::fs::write(&p, serde_json::to_vec_pretty(val).expect("json")).expect("write");
+        Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&p).expect("put").into(),
+        }
+    }
+
+    fn sample_gate_docs() -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "release-verify.json",
+                json!({
+                    "format": "gaia.release-verify",
+                    "version": 1,
+                    "verified": true,
+                    "file_count": 7,
+                    "total_bytes": 123456,
+                    "signature_verified": true,
+                    "sbom_verified": true
+                }),
+            ),
+            (
+                "fleet-budget.json",
+                json!({
+                    "format": "gaia.fleet-budget",
+                    "version": 1,
+                    "passed": true,
+                    "totals": {
+                        "board_count": 5,
+                        "flash_bytes": 420000,
+                        "ram_bytes": 64000
+                    }
+                }),
+            ),
+            (
+                "sbom-diff.json",
+                json!({
+                    "format": "gaia.cargo-sbom-diff",
+                    "version": 1,
+                    "current_total": 42,
+                    "added": [],
+                    "removed": [],
+                    "upgraded": [],
+                    "downgraded": [],
+                    "source_changed": []
+                }),
+            ),
+            (
+                "bench-gate.json",
+                json!({
+                    "format": "gaia.fleet-bench-gate",
+                    "version": 1,
+                    "passed": true,
+                    "row_count": 2,
+                    "rows": [
+                        {"passed": true},
+                        {"passed": true}
+                    ]
+                }),
+            ),
+            (
+                "ota-verify.json",
+                json!({
+                    "format": "gaia.ota-bundle-verify",
+                    "version": 1,
+                    "verified": true,
+                    "board": "mcu-alpha",
+                    "total_bytes": 8192,
+                    "chunk_count": 2,
+                    "esp_image_format": "esp-app"
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn aggregates_gates_order_independently_caches_and_reproduces_across_stores() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let store_a_path = work.path().join("a/store");
+        let store_b_path = work.path().join("b/store");
+        let store_a = Store::open(&store_a_path).expect("store a");
+        let store_b = Store::open(&store_b_path).expect("store b");
+        let sa = store_a_path.display().to_string();
+        let sb = store_b_path.display().to_string();
+
+        let docs = sample_gate_docs();
+        let arts_a: Vec<Artifact> = docs
+            .iter()
+            .map(|(n, v)| put_json(&store_a, work.path(), n, v))
+            .collect();
+        let mut arts_a_rev = arts_a.clone();
+        arts_a_rev.reverse();
+        let arts_b: Vec<Artifact> = docs
+            .iter()
+            .map(|(n, v)| put_json(&store_b, work.path(), n, v))
+            .collect();
+
+        let req = "gaia.release-verify, gaia.fleet-budget, gaia.cargo-sbom-diff, gaia.fleet-bench-gate, gaia.ota-bundle-verify";
+        let (rep_a1, md_a1) =
+            evaluate_fleet_policy(&sa, "lab-fleet", &arts_a, req, true, &Ctx::new()).expect("a1");
+        let (rep_a2, md_a2) =
+            evaluate_fleet_policy(&sa, "lab-fleet", &arts_a_rev, req, true, &Ctx::new())
+                .expect("a2 reversed order hits cache");
+        assert_eq!(rep_a1.object, rep_a2.object);
+        assert_eq!(md_a1.object, md_a2.object);
+
+        let (rep_b, md_b) =
+            evaluate_fleet_policy(&sb, "lab-fleet", &arts_b, req, true, &Ctx::new())
+                .expect("fresh store b");
+        assert_eq!(rep_a1.object, rep_b.object);
+        assert_eq!(md_a1.object, md_b.object);
+
+        let parsed: FleetPolicyReport = serde_json::from_slice(
+            &std::fs::read(rep_a1.object.path_in(&store_a).expect("in store")).expect("read"),
+        )
+        .expect("json");
+        assert_eq!(parsed.format, FLEET_POLICY_FORMAT);
+        assert_eq!(parsed.version, FLEET_POLICY_VERSION);
+        assert_eq!(parsed.product, "lab-fleet");
+        assert!(parsed.passed);
+        assert_eq!(parsed.total_gates, 5);
+        assert_eq!(parsed.passed_gates, 5);
+        assert_eq!(parsed.failed_gates, 0);
+        assert!(parsed.missing_formats.is_empty());
+
+        let md_text = std::fs::read_to_string(md_a1.object.path_in(&store_a).expect("in store"))
+            .expect("read md");
+        assert!(
+            md_text.contains("**Verdict:** PASS (5/5 gates passed"),
+            "{md_text}"
+        );
+        assert!(
+            md_text.contains("`gaia.ota-bundle-verify` | PASS"),
+            "{md_text}"
+        );
+        assert!(md_text.contains("esp=esp-app"), "{md_text}");
+        assert!(!md_text.contains(work.path().to_str().unwrap_or("")));
+
+        let records = step_records(&logs_dir(&store_a));
+        let made: Vec<bool> = records.iter().map(|r| r.made).collect();
+        assert_eq!(made, [true, false]);
+    }
+
+    #[test]
+    fn enforces_missing_required_and_failing_gates_and_supports_report_only_mode() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let store_path = work.path().join("store");
+        let store = Store::open(&store_path).expect("store");
+        let sp = store_path.display().to_string();
+
+        let ok_release = put_json(
+            &store,
+            work.path(),
+            "rel.json",
+            &json!({
+                "format": "gaia.release-verify",
+                "version": 1,
+                "verified": true,
+                "file_count": 3,
+                "total_bytes": 1024,
+                "signature_verified": true,
+                "sbom_verified": false
+            }),
+        );
+        let bad_budget = put_json(
+            &store,
+            work.path(),
+            "bad-budget.json",
+            &json!({
+                "format": "gaia.fleet-budget",
+                "version": 1,
+                "passed": false
+            }),
+        );
+
+        let req = "gaia.release-verify, gaia.fleet-budget, gaia.ota-bundle-verify";
+        // Strict mode fails naming both the failing gate and the missing gate.
+        let err = evaluate_fleet_policy(
+            &sp,
+            "lab-fleet",
+            &[ok_release.clone(), bad_budget.clone()],
+            req,
+            true,
+            &Ctx::new(),
+        )
+        .expect_err("strict policy violation");
+        let msg = err.to_string();
+        assert!(msg.contains("gaia.fleet-budget [fail]"), "{msg}");
+        assert!(msg.contains("gaia.ota-bundle-verify [missing]"), "{msg}");
+
+        // Report-only mode emits the full failed scorecard cleanly.
+        let (rep_art, md_art) = evaluate_fleet_policy(
+            &sp,
+            "lab-fleet",
+            &[ok_release, bad_budget],
+            req,
+            false,
+            &Ctx::new(),
+        )
+        .expect("report-only emits failed scorecard");
+        let parsed: FleetPolicyReport = serde_json::from_slice(
+            &std::fs::read(rep_art.object.path_in(&store).expect("in store")).expect("read"),
+        )
+        .expect("json");
+        assert!(!parsed.passed);
+        assert_eq!(parsed.total_gates, 3);
+        assert_eq!(parsed.passed_gates, 1);
+        assert_eq!(parsed.failed_gates, 2);
+        assert_eq!(parsed.missing_formats, vec!["gaia.ota-bundle-verify"]);
+
+        let md = std::fs::read_to_string(md_art.object.path_in(&store).expect("in store"))
+            .expect("read md");
+        assert!(md.contains("**Verdict:** FAIL (1/3 gates passed"), "{md}");
+        assert!(md.contains("`gaia.fleet-budget` | FAIL"), "{md}");
+        assert!(md.contains("`gaia.ota-bundle-verify` | MISSING"), "{md}");
+    }
+}
