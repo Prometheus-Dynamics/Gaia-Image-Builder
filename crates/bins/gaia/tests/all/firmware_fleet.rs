@@ -8,7 +8,9 @@
 //!   (both pass and over-budget CI regression failure paths).
 
 use gaia_firmware_elf::{
-    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, check_firmware_image,
+    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT,
+    OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, OtaManifest, OtaVerifyReport,
+    check_firmware_image, check_ota_bundle, crc32c, firmware_ota_bundle, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -2938,4 +2940,320 @@ trusted = "{pub_line}"
                 .contains("board `cortex_node` ram grew by +10.00%"),
         "{err}"
     );
+}
+
+#[test]
+fn signed_multi_mcu_fleet_ota_bundles_and_fail_closed_verifiers() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[88; 32], [8, 7, 6, 5, 4, 3, 2, 1]);
+    let key_path = root.join("ota-fleet.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write key");
+    let pub_line = secret.public().to_line();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 1024, 128, 256),
+    )
+    .expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 1536, 128, 512),
+    )
+    .expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::create_dir_all(root.join("components/lock-src/files")).expect("mkdir");
+    gaia_store::copy_file(
+        repo().join("Cargo.lock"),
+        root.join("components/lock-src/files/Cargo.lock"),
+    )
+    .expect("copy lock");
+    std::fs::write(
+        root.join("components/lock-src/component.toml"),
+        "version = 1\nname = \"lock-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp lock");
+
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "ota-signed-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+lock_src = "components/lock-src/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-generic"
+target_triple = "riscv32imac-unknown-none-elf"
+
+[[images]]
+name = "workspace_sbom"
+board = "boards/arm-mcu/board.toml"
+components = ["lock_src"]
+recipe = "cargo-sbom"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+recipe = "firmware-fleet-signed"
+
+[images.settings]
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_OTA_FLEET_KEY"
+trusted = "{pub_line}"
+"#
+        ),
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_OTA_FLEET_KEY", &key_path)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = run_build(&store_a_path);
+    let out_b = run_build(&store_b_path);
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    // 1) Verify signed release tree via gaia.check.release-verify + fail-closed tamper check.
+    let rel_sig =
+        std::fs::read_to_string(&out_a["fleet.sha256sums_signature"]).expect("read release sig");
+    let rel_check = verify_release_dir(&out_a["fleet.release"], Some(&rel_sig), Some(&pub_line))
+        .expect("signed release tree must verify");
+    assert!(rel_check.verified && rel_check.signature_verified && rel_check.sbom_verified);
+    assert_eq!(rel_check.file_count, 6);
+
+    let tampered_rel = root.join("tampered-release");
+    std::fs::create_dir_all(tampered_rel.join("images")).expect("mkdir");
+    for f in [
+        "SHA256SUMS",
+        "bundle-verify.json",
+        "fleet-manifest.json",
+        "fleet-summary.md",
+        "sbom.json",
+        "images/cortex_node.bin",
+        "images/riscv_node.bin",
+    ] {
+        gaia_store::copy_file(out_a["fleet.release"].join(f), tampered_rel.join(f)).expect("copy");
+    }
+    let mut c_bytes = std::fs::read(tampered_rel.join("images/cortex_node.bin")).expect("read");
+    c_bytes[0] ^= 0x01;
+    std::fs::write(tampered_rel.join("images/cortex_node.bin"), &c_bytes).expect("write");
+    let rel_err = verify_release_dir(&tampered_rel, Some(&rel_sig), Some(&pub_line))
+        .expect_err("tampered release image must fail closed");
+    assert!(
+        rel_err.contains("SHA-256 mismatch for `images/cortex_node.bin`"),
+        "{rel_err}"
+    );
+
+    // 2) Build cross-store reproducible OTA bundles for both MCUs (chunk_size = 256 B).
+    for (board, triple, port) in [
+        ("cortex_node", "thumbv7em-none-eabihf", "cortex_node.image"),
+        (
+            "riscv_node",
+            "riscv32imac-unknown-none-elf",
+            "riscv_node.image",
+        ),
+    ] {
+        let img_a = artifact_from_store_file(&store_a, "bin", &out_a[port]);
+        let img_b = artifact_from_store_file(&store_b, "bin", &out_b[port]);
+
+        let (ota_a, man_a) =
+            firmware_ota_bundle(&sa, img_a, board, triple, "2.1.0", 256, &Ctx::new())
+                .expect("ota bundle a");
+        let (ota_b, man_b) =
+            firmware_ota_bundle(&sb, img_b, board, triple, "2.1.0", 256, &Ctx::new())
+                .expect("ota bundle b");
+        assert_eq!(
+            ota_a.object, ota_b.object,
+            "OTA bundle tree for {board} must be byte-identical across fresh stores"
+        );
+        assert_eq!(
+            man_a.object, man_b.object,
+            "ota-manifest.json for {board} must be byte-identical across fresh stores"
+        );
+
+        let man: OtaManifest = serde_json::from_slice(
+            &std::fs::read(man_a.object.path_in(&store_a).expect("man in store")).expect("read"),
+        )
+        .expect("ota manifest json");
+        assert_eq!(man.format, OTA_BUNDLE_FORMAT);
+        assert_eq!(man.version, OTA_BUNDLE_VERSION);
+        assert_eq!(man.board, board);
+        assert_eq!(man.target_triple, triple);
+        assert_eq!(man.firmware_version, "2.1.0");
+        assert_eq!(man.chunk_size, 256);
+        assert!(man.chunk_count >= 5, "expected multi-chunk OTA image");
+
+        let want_b = board.to_string();
+        let want_t = triple.to_string();
+        let ver_art = check_ota_bundle(
+            &sa,
+            ota_a.clone(),
+            Some(&want_b),
+            Some(&want_t),
+            &Ctx::new(),
+        )
+        .expect("gaia.check.ota-bundle must pass");
+        let ver: OtaVerifyReport = serde_json::from_slice(
+            &std::fs::read(ver_art.object.path_in(&store_a).expect("ver in store")).expect("read"),
+        )
+        .expect("ota verify json");
+        assert_eq!(ver.format, OTA_VERIFY_FORMAT);
+        assert_eq!(ver.version, OTA_VERIFY_VERSION);
+        assert!(ver.verified);
+        assert_eq!(ver.chunk_count, man.chunk_count);
+
+        // Wrong expected target_triple fails closed.
+        let wrong_t = "xtensa-unknown-none-elf".to_string();
+        assert!(
+            check_ota_bundle(
+                &sa,
+                ota_a.clone(),
+                Some(&want_b),
+                Some(&wrong_t),
+                &Ctx::new()
+            )
+            .is_err()
+        );
+
+        // Single-bit tamper tests on a mutable copy of the OTA bundle directory.
+        let src_dir = ota_a.object.path_in(&store_a).expect("ota dir in store");
+        let copy_ota = |dst: &Path| {
+            std::fs::create_dir_all(dst).expect("mkdir");
+            gaia_store::copy_file(src_dir.join("firmware.bin"), dst.join("firmware.bin"))
+                .expect("copy bin");
+            gaia_store::copy_file(
+                src_dir.join("ota-manifest.json"),
+                dst.join("ota-manifest.json"),
+            )
+            .expect("copy man");
+        };
+
+        // 2a) Single-bit flip in chunk 1 payload fails closed on whole-image hash check.
+        let tamper_payload = root.join(format!("tamper-payload-{board}"));
+        copy_ota(&tamper_payload);
+        let mut fw_bytes = std::fs::read(tamper_payload.join("firmware.bin")).expect("read fw");
+        fw_bytes[300] ^= 0x01;
+        std::fs::write(tamper_payload.join("firmware.bin"), &fw_bytes).expect("write fw");
+        let err_p = verify_ota_bundle_dir(&tamper_payload, Some(board), Some(triple))
+            .expect_err("single-bit payload flip must fail closed");
+        assert!(err_p.contains("whole-image SHA-256 mismatch"), "{err_p}");
+
+        // 2b) Even if whole-image SHA-256 & CRC-32C are forged to match tampered payload,
+        //     per-chunk CRC-32C catches the exact single-bit flip in chunk[1]!
+        let mut forged = man.clone();
+        forged.sha256 = gaia_store::Digest::of_bytes(&fw_bytes).hex();
+        forged.crc32c = format!("{:08x}", crc32c(&fw_bytes));
+        std::fs::write(
+            tamper_payload.join("ota-manifest.json"),
+            serde_json::to_vec_pretty(&forged).expect("json"),
+        )
+        .expect("write forged");
+        let err_chunk = verify_ota_bundle_dir(&tamper_payload, Some(board), Some(triple))
+            .expect_err("per-chunk CRC-32C must catch chunk[1] tamper");
+        assert!(
+            err_chunk.contains("chunk[1] CRC-32C mismatch"),
+            "{err_chunk}"
+        );
+
+        // 2c) Single-bit tamper in manifest chunk[0] SHA-256 fails closed.
+        let tamper_manifest = root.join(format!("tamper-manifest-{board}"));
+        copy_ota(&tamper_manifest);
+        let mut bad_man = man.clone();
+        let first_char = if bad_man.chunks[0].sha256.starts_with('0') {
+            "1"
+        } else {
+            "0"
+        };
+        bad_man.chunks[0].sha256.replace_range(0..1, first_char);
+        std::fs::write(
+            tamper_manifest.join("ota-manifest.json"),
+            serde_json::to_vec_pretty(&bad_man).expect("json"),
+        )
+        .expect("write bad man");
+        let err_m = verify_ota_bundle_dir(&tamper_manifest, Some(board), Some(triple))
+            .expect_err("manifest chunk SHA-256 tamper must fail closed");
+        assert!(err_m.contains("chunk[0] SHA-256 mismatch"), "{err_m}");
+    }
 }
