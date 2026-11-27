@@ -28,6 +28,7 @@ pub mod elf;
 mod elf_node;
 pub mod fleet_bench;
 pub mod fleet_budget;
+pub mod section_map;
 
 pub use bench_trend::{
     BENCH_TREND_FORMAT, BENCH_TREND_VERSION, BenchTrendReport, BenchTrendSample, BenchTrendSeries,
@@ -58,15 +59,21 @@ pub use fleet_budget::{
     FleetBudgetReport, FleetBudgetTotals, build_fleet_budget, check_budget_caps,
     check_fleet_budget, evaluate_fleet_budget, render_fleet_budget_markdown,
 };
+pub use section_map::{
+    AttributedSymbol, CrateSectionBreakdown, SECTION_MAP_FILE, SECTION_MAP_FORMAT,
+    SECTION_MAP_VERSION, SectionMapReport, build_section_map, firmware_section_map,
+    render_section_map_markdown,
+};
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 6] = [
+pub const NODES: [&NodeRecord; 7] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
     &fleet_budget::CHECK_FLEET_BUDGET_NODE,
     &fleet_bench::CHECK_FLEET_BENCH_NODE,
     &bench_trend::REPORT_BENCH_TREND_NODE,
+    &section_map::FIRMWARE_SECTION_MAP_NODE,
 ];
