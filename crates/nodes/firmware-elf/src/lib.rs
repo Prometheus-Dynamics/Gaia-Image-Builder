@@ -7,6 +7,7 @@
 //! vendor flashing tools.
 
 pub mod convert;
+pub mod elf_repro;
 pub mod esp_merged;
 pub mod ofw1;
 pub mod ota;
@@ -16,6 +17,11 @@ pub use convert::{
     ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
     UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
     to_intel_hex, to_srec, to_uf2,
+};
+pub use elf_repro::{
+    ELF_REPRO_FORMAT, ELF_REPRO_VERSION, ElfReproOptions, ElfReproReport, SectionReproEntry,
+    SectionReproStatus, check_elf_repro, compare_elf_repro, parse_ignore_sections,
+    render_elf_repro_markdown,
 };
 pub use esp_merged::{
     ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION, EspMergedCheckOptions,
@@ -52,9 +58,10 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 6] = [
+pub const NODES: [&NodeRecord; 7] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
+    &elf_repro::CHECK_ELF_REPRO_NODE,
     &esp_merged::CHECK_ESP_MERGED_NODE,
     &ofw1::FIRMWARE_OTA_HEADER_NODE,
     &ota::FIRMWARE_OTA_BUNDLE_NODE,
