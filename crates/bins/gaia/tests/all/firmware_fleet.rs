@@ -25,11 +25,11 @@ use gaia_report::{
     RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
     ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
     SbomPresenceChange, UsbMatch, build_firmware_release, build_firmware_release_full,
-    build_flash_manifest_artifact, build_ota_manifest_artifact, bundle_manifests,
-    check_flash_manifest, check_ota_manifest, check_release_verify, evaluate_fleet_policy,
-    report_cargo_sbom, report_release_diff, report_sbom_diff, size_fleet_diff,
-    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
-    verify_release_dir,
+    build_firmware_release_with_section_map, build_flash_manifest_artifact,
+    build_ota_manifest_artifact, bundle_manifests, check_flash_manifest, check_ota_manifest,
+    check_release_verify, evaluate_fleet_policy, report_cargo_sbom, report_release_diff,
+    report_release_html, report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
+    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -37,7 +37,9 @@ use gaia_size::{
     BENCH_TREND_FORMAT, BENCH_TREND_VERSION, BenchTrendReport, DIFF_FORMAT, DIFF_VERSION, EM_ARM,
     EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION,
     FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport, FleetBudgetCaps,
-    FleetBudgetReport, check_fleet_bench, evaluate_bench_trend, evaluate_fleet_budget, size_diff,
+    FleetBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SectionMapReport,
+    check_fleet_bench, evaluate_bench_trend, evaluate_fleet_budget, firmware_section_map,
+    size_diff,
 };
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -5157,4 +5159,318 @@ fn ota_manifest_and_esp_merged_gate_compose_in_signed_release_fail_closed() {
         .expect_err("tampered ota-manifest OFW1 must fail verify_release_dir");
     assert!(err.contains("OFW1 metadata mismatch"), "{err}");
     assert!(verify_ota_manifest_in_tree(&tamper_dir, &bad_cat_bytes, "00").is_err());
+}
+
+#[test]
+fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    let elf_v1_dir = root.join("elf-v1/bin");
+    let elf_v2_dir = root.join("elf-v2/bin");
+    std::fs::create_dir_all(&elf_v1_dir).expect("mkdir v1");
+    std::fs::create_dir_all(&elf_v2_dir).expect("mkdir v2");
+    let elf_v1 = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 512, 64, 128);
+    let elf_v2 = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1024, 64, 128);
+    std::fs::write(elf_v1_dir.join("app"), &elf_v1).expect("write v1");
+    std::fs::write(elf_v2_dir.join("app"), &elf_v2).expect("write v2");
+
+    let img_v1_path = root.join("fw-v1.bin");
+    let img_v2_path = root.join("fw-v2.bin");
+    std::fs::write(&img_v1_path, vec![0x42u8; 640]).expect("img v1");
+    std::fs::write(&img_v2_path, vec![0x43u8; 1152]).expect("img v2");
+
+    let bench_s1 = root.join("b1.json");
+    let bench_s2 = root.join("b2.json");
+    std::fs::write(
+        &bench_s1,
+        r#"{"rows":[{"device_id":"rv_node","width":160,"height":120,"fps_x10":200,"avg_us":45000,"p50_us":44000,"p90_us":47000,"p99_us":49000,"max_us":52000}]}"#,
+    )
+    .expect("b1");
+    std::fs::write(
+        &bench_s2,
+        r#"{"rows":[{"device_id":"rv_node","width":160,"height":120,"fps_x10":260,"avg_us":35000,"p50_us":34000,"p90_us":37000,"p99_us":39000,"max_us":42000}]}"#,
+    )
+    .expect("b2");
+
+    let run = |store: &Store, sp: &str| {
+        let tree_v1 = Tree {
+            object: store.put_tree(&root.join("elf-v1")).expect("put v1").into(),
+            entries: Vec::new(),
+        };
+        let tree_v2 = Tree {
+            object: store.put_tree(&root.join("elf-v2")).expect("put v2").into(),
+            entries: Vec::new(),
+        };
+        let (smap_v1, _smap_md1) =
+            firmware_section_map(sp, tree_v1.clone(), "", 15, &Ctx::new()).expect("smap v1");
+        let (smap_v2, _smap_md2) =
+            firmware_section_map(sp, tree_v2.clone(), "", 15, &Ctx::new()).expect("smap v2");
+
+        let (sz_v1, _) = gaia_size::size_elf(
+            sp,
+            tree_v1,
+            "",
+            "riscv32imac-unknown-none-elf",
+            "",
+            "",
+            "",
+            0,
+            0,
+            10,
+            &Ctx::new(),
+        )
+        .expect("sz v1");
+        let (sz_v2, _) = gaia_size::size_elf(
+            sp,
+            tree_v2,
+            "",
+            "riscv32imac-unknown-none-elf",
+            "",
+            "",
+            "",
+            0,
+            0,
+            10,
+            &Ctx::new(),
+        )
+        .expect("sz v2");
+
+        let no_caps = FleetBudgetCaps {
+            max_flash_growth_bytes: -1,
+            max_ram_growth_bytes: -1,
+            max_total_flash_growth_bytes: -1,
+            max_total_ram_growth_bytes: -1,
+            max_pct_growth: -1.0,
+        };
+        let (bud_v1, _) = evaluate_fleet_budget(
+            sp,
+            "html-fleet",
+            "rv_node",
+            &[sz_v1],
+            None,
+            no_caps,
+            &Ctx::new(),
+        )
+        .expect("bud v1");
+        let (bud_v2, _) = evaluate_fleet_budget(
+            sp,
+            "html-fleet",
+            "rv_node",
+            &[sz_v2],
+            Some(&bud_v1),
+            no_caps,
+            &Ctx::new(),
+        )
+        .expect("bud v2");
+
+        let make_rel = |img_path: &Path, smap: &Artifact, ver_str: &str, flash_b: u64| {
+            let img_art = Artifact {
+                kind: ArtifactKind::parse("bin"),
+                object: store.put_file(img_path).expect("put img").into(),
+            };
+            let (ofw_img, _) = firmware_ota_header(
+                sp,
+                img_art,
+                "rv_node",
+                1,
+                3,
+                if ver_str == "1.0.0" { 10 } else { 20 },
+                "trailer",
+                &Ctx::new(),
+            )
+            .expect("ofw");
+            let ofw_bytes =
+                std::fs::read(ofw_img.object.path_in(store).expect("in store")).expect("read");
+            let ofw_sha = gaia_store::Digest::of_bytes(&ofw_bytes).hex();
+            let man = gaia_report::FirmwareManifest {
+                format: gaia_report::FIRMWARE_FORMAT.into(),
+                version: gaia_report::FIRMWARE_VERSION,
+                target_triple: Some("riscv32imac-unknown-none-elf".into()),
+                chip: Some("rv32-soc".into()),
+                flash: None,
+                elf: gaia_report::ElfManifestEntry {
+                    path: "bin/app".into(),
+                    sha256: "cc".repeat(32),
+                    size_bytes: 2048,
+                    text_bytes: flash_b - 64,
+                    rodata_bytes: 0,
+                    data_bytes: 64,
+                    bss_bytes: 128,
+                    flash_bytes: flash_b,
+                    ram_bytes: 192,
+                },
+                image: gaia_report::ImageManifestEntry {
+                    kind: "bin".into(),
+                    sha256: ofw_sha,
+                    size_bytes: ofw_bytes.len() as u64,
+                },
+            };
+            let mp = root.join(format!("man-{ver_str}.json"));
+            std::fs::write(&mp, serde_json::to_vec_pretty(&man).expect("json")).expect("write");
+            let man_art = Artifact {
+                kind: ArtifactKind::parse("manifest"),
+                object: store.put_file(&mp).expect("put man").into(),
+            };
+            let (bun, sum) = bundle_manifests(sp, "html-fleet", "rv_node", &[man_art], &Ctx::new())
+                .expect("bundle");
+            let bun_ver = verify_firmware_bundle(
+                sp,
+                &bun,
+                "rv_node",
+                std::slice::from_ref(&ofw_img),
+                0,
+                0,
+                &Ctx::new(),
+            )
+            .expect("verify bun");
+            let flash_man = build_flash_manifest_artifact(
+                sp,
+                &bun,
+                "rv_node",
+                std::slice::from_ref(&ofw_img),
+                r#"{"rv_node":{"usb_match":[{"vid":"0x303a","pid":"0x1001"}]}}"#,
+                &Ctx::new(),
+            )
+            .expect("flash man");
+            let ota_man = build_ota_manifest_artifact(
+                sp,
+                &bun,
+                "rv_node",
+                std::slice::from_ref(&ofw_img),
+                ver_str,
+                256,
+                "",
+                &Ctx::new(),
+            )
+            .expect("ota man");
+            let (rel, _) = build_firmware_release_with_section_map(
+                sp,
+                &bun,
+                &sum,
+                &bun_ver,
+                "rv_node",
+                &[ofw_img],
+                None,
+                Some(&flash_man),
+                Some(&ota_man),
+                Some(smap),
+                &Ctx::new(),
+            )
+            .expect("release");
+            rel
+        };
+
+        let rel_v1 = make_rel(&img_v1_path, &smap_v1, "1.0.0", 576);
+        let rel_v2 = make_rel(&img_v2_path, &smap_v2, "2.0.0", 1088);
+        let rel_ver = check_release_verify(sp, rel_v2.clone(), None, None, &Ctx::new())
+            .expect("release verify");
+        let (rdiff, rdiff_md) =
+            report_release_diff(sp, rel_v1, rel_v2.clone(), &Ctx::new()).expect("release diff");
+
+        let b1_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&bench_s1).expect("put b1").into(),
+        };
+        let b2_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&bench_s2).expect("put b2").into(),
+        };
+        let (trend, _) = evaluate_bench_trend(
+            sp,
+            "html-fleet",
+            &[b1_art, b2_art],
+            "v1,v2",
+            5.0,
+            5.0,
+            &Ctx::new(),
+        )
+        .expect("bench trend");
+
+        let (pol, _) = evaluate_fleet_policy(
+            sp,
+            "html-fleet",
+            &[rel_ver.clone(), bud_v2.clone(), trend.clone()],
+            "gaia.release-verify,gaia.fleet-budget,gaia.bench-trend",
+            true,
+            &Ctx::new(),
+        )
+        .expect("policy");
+
+        let html = report_release_html(
+            sp,
+            rel_v2,
+            Some(&pol),
+            Some(&bud_v2),
+            None, // auto-loaded from release/section-map.json!
+            Some(&trend),
+            &Ctx::new(),
+        )
+        .expect("release html");
+
+        (smap_v2, rel_ver, rdiff, rdiff_md, html)
+    };
+
+    let (sm_a, rv_a, rd_a, rdmd_a, html_a) = run(&store_a, &sa);
+    let (sm_b, rv_b, rd_b, rdmd_b, html_b) = run(&store_b, &sb);
+
+    // Byte-for-byte cross-store reproducibility across section-map, release-diff, and release-report.html!
+    assert_eq!(sm_a.object, sm_b.object);
+    assert_eq!(rv_a.object, rv_b.object);
+    assert_eq!(rd_a.object, rd_b.object);
+    assert_eq!(rdmd_a.object, rdmd_b.object);
+    assert_eq!(html_a.object, html_b.object);
+
+    let sm: SectionMapReport = serde_json::from_slice(
+        &std::fs::read(sm_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("smap json");
+    assert_eq!(sm.format, SECTION_MAP_FORMAT);
+    assert_eq!(sm.version, SECTION_MAP_VERSION);
+    assert_eq!(sm.text_bytes, 1024);
+
+    let rv: ReleaseVerifyReport = serde_json::from_slice(
+        &std::fs::read(rv_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("rv json");
+    assert!(rv.verified);
+    assert!(rv.flash_manifest_verified);
+    assert!(rv.ota_manifest_verified);
+    assert!(rv.section_map_verified);
+
+    let rd: ReleaseDiffReport = serde_json::from_slice(
+        &std::fs::read(rd_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("rd json");
+    assert_eq!(rd.section_map_status, SbomPresenceChange::Compared);
+    assert_eq!(rd.section_map_crates.len(), 1);
+    assert_eq!(rd.section_map_crates[0].text_delta, 512);
+    assert_eq!(rd.section_map_crates[0].flash_delta, 512);
+    let rd_md = std::fs::read_to_string(rdmd_a.object.path_in(&store_a).expect("in store"))
+        .expect("read rd md");
+    assert!(rd_md.contains("## Section Map Crate Deltas"), "{rd_md}");
+
+    let html_text = std::fs::read_to_string(html_a.object.path_in(&store_a).expect("in store"))
+        .expect("read html");
+    assert!(html_text.contains("<!DOCTYPE html>"));
+    assert!(html_text.contains("#0d1117"));
+    assert!(html_text.contains("POLICY PASS (3/3)"));
+    assert!(html_text.contains("ELF Section Map"));
+    assert!(html_text.contains("Flash Manifest"));
+    assert!(html_text.contains("0x303a:0x1001"));
+    assert!(html_text.contains("OTA Manifest"));
+    assert!(html_text.contains("rv_node@v20"));
+    assert!(html_text.contains("Multi-MCU Benchmark Trend (AVG / P50 / P90 / P99 / MAX)"));
+    assert!(!html_text.contains("MIN (us)"));
+    assert!(!html_text.contains("min (us)"));
+    assert!(!html_text.contains("http://"));
+    assert!(!html_text.contains("https://"));
+    assert!(!html_text.contains(&root.display().to_string()));
 }

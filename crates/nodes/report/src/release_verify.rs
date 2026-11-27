@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 3;
+const RECIPE_VERSION: u32 = 4;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -70,6 +70,8 @@ pub struct ReleaseVerifyReport {
     pub ota_manifest_verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ota_manifest_entry_count: Option<usize>,
+    #[serde(default)]
+    pub section_map_verified: bool,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -375,6 +377,24 @@ pub fn verify_release_dir(
             (false, None)
         };
 
+    let section_map_verified = if expected.contains_key("section-map.json") {
+        let raw = std::fs::read(root.join("section-map.json"))
+            .map_err(|e| format!("reading `section-map.json`: {e}"))?;
+        let val: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|e| format!("invalid `section-map.json`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.section-map")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(
+                "`section-map.json` has invalid format/version (expected `gaia.section-map` v1)"
+                    .into(),
+            );
+        }
+        true
+    } else {
+        false
+    };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -390,6 +410,7 @@ pub fn verify_release_dir(
         flash_manifest_image_count,
         ota_manifest_verified,
         ota_manifest_entry_count,
+        section_map_verified,
         files: verified_files,
     })
 }

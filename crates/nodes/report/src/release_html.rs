@@ -1,0 +1,847 @@
+//! `gaia.report.release-html`: pure-Rust, zero-unsafe, zero-external-dependency
+//! self-contained dark-mode HTML report generator (`release-report.html`).
+//!
+//! Combines:
+//! - a produced `gaia.report.firmware-release` tree (`fleet-manifest.json`,
+//!   `SHA256SUMS`, optional `bundle-verify.json`, `flash-manifest.json`,
+//!   `ota-manifest.json`, `section-map.json`, `sbom.json`),
+//! - optional `gaia.fleet-policy` v1 scorecard (`policy_report`),
+//! - optional `gaia.fleet-budget` v1 footprint & bloat attribution (`fleet_budget`),
+//! - optional external `gaia.section-map` v1 per-crate `.text`/`.rodata`/`.data`/`.bss`
+//!   attribution (`section_map`, used when not already inside `release/`),
+//! - optional `gaia.bench-trend` v1 or `gaia.fleet-bench-gate` v1 multi-MCU
+//!   performance metrics (`bench_trend`, rendering `AVG`/`P50`/`P90`/`P99`/`MAX`
+//!   and `FPS` while strictly omitting `min`).
+//!
+//! Emits offline-ready, XSS-escaped, zero-host-path, zero-timestamp HTML that
+//! reproduces byte-for-byte across fresh stores.
+
+use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
+use crate::flash_manifest::{FLASH_MANIFEST_FILE, FlashManifest};
+use crate::fleet_policy::FleetPolicyReport;
+use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
+use crate::release_verify::parse_sha256sums;
+use crate::sbom::CargoSbom;
+use daedalus::prelude::*;
+use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
+use gaia_types::{Artifact, ArtifactKind, Tree};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+const NAME: &str = "gaia.report.release-html";
+const RECIPE_VERSION: u32 = 1;
+const HTML_FILE: &str = "release-report.html";
+const SECTION_MAP_FILE: &str = "section-map.json";
+
+const DARK_CSS: &str = r#":root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--pass:#2ea043;--fail:#f85149;--warn:#d29922;--accent:#58a6ff;--text-seg:#58a6ff;--rodata-seg:#a371f7;--data-seg:#f0883e;--bss-seg:#3fb950}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--text);font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.5}
+.wrap{max-width:1180px;margin:0 auto}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:20px}
+h1{margin:0;font-size:1.6rem}
+h2{margin:0 0 12px 0;font-size:1.15rem;color:var(--accent)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px}
+.kpi,.card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px 16px}
+.card{margin-bottom:18px;overflow-x:auto}
+.kpi .lbl{font-size:.78rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.kpi .val{font-size:1.3rem;font-weight:700;margin-top:4px}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:.76rem;font-weight:700;letter-spacing:.03em}
+.pill.pass{background:rgba(46,160,67,.18);color:#56d364;border:1px solid var(--pass)}
+.pill.fail{background:rgba(248,81,73,.18);color:#ff7b72;border:1px solid var(--fail)}
+.pill.warn{background:rgba(210,153,34,.18);color:#e3b341;border:1px solid var(--warn)}
+.pill.info{background:rgba(88,166,255,.15);color:#79c0ff;border:1px solid var(--accent)}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th,td{padding:8px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle}
+th{color:var(--muted);font-weight:600;white-space:nowrap}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.84em;background:#0b0f14;padding:1px 5px;border-radius:4px;border:1px solid #21262d}
+.bar{display:flex;height:12px;min-width:120px;background:#0b0f14;border:1px solid var(--border);border-radius:4px;overflow:hidden}
+.bar .s-text{background:var(--text-seg)}
+.bar .s-rodata{background:var(--rodata-seg)}
+.bar .s-data{background:var(--data-seg)}
+.bar .s-bss{background:var(--bss-seg)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.8rem;color:var(--muted);margin-bottom:10px}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.note{color:var(--muted);font-size:.84rem;margin:6px 0 0 0}
+footer{margin-top:24px;color:var(--muted);font-size:.78rem;border-top:1px solid var(--border);padding-top:12px}
+"#;
+
+/// Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent markup injection.
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn short_sha(hex: &str) -> &str {
+    hex.get(..12).unwrap_or(hex)
+}
+
+fn fmt_bytes(b: u64) -> String {
+    if b >= 1024 * 1024 {
+        format!("{b} ({:.2} MiB)", (b as f64) / (1024.0 * 1024.0))
+    } else if b >= 1024 {
+        format!("{b} ({:.1} KiB)", (b as f64) / 1024.0)
+    } else {
+        format!("{b} B")
+    }
+}
+
+fn fmt_fps_x10(x10: u64) -> String {
+    format!("{}.{}", x10 / 10, x10 % 10)
+}
+
+fn pct_width(part: u64, max: u64) -> f64 {
+    if max == 0 || part == 0 {
+        0.0
+    } else {
+        ((part as f64) * 100.0 / (max as f64)).clamp(0.5, 100.0)
+    }
+}
+
+/// Optional parsed inputs for [`render_release_html`].
+#[derive(Debug)]
+pub struct ReleaseHtmlInputs<'a> {
+    pub bundle: &'a FirmwareBundle,
+    pub sha256sums: &'a BTreeMap<String, String>,
+    pub flash_manifest: Option<&'a FlashManifest>,
+    pub ota_catalog: Option<&'a OtaCatalog>,
+    pub sbom: Option<&'a CargoSbom>,
+    pub policy: Option<&'a FleetPolicyReport>,
+    pub fleet_budget: Option<&'a Value>,
+    pub section_map: Option<&'a Value>,
+    pub bench: Option<&'a Value>,
+}
+
+/// Renders a zero-dependency, self-contained dark-mode HTML release report
+/// (`release-report.html`).
+pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
+    let mut out = String::with_capacity(8192);
+    let prod = escape_html(&inputs.bundle.product);
+
+    let _ = writeln!(out, "<!DOCTYPE html>");
+    let _ = writeln!(out, "<html lang=\"en\">");
+    let _ = writeln!(out, "<head>");
+    let _ = writeln!(out, "<meta charset=\"utf-8\">");
+    let _ = writeln!(
+        out,
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    );
+    let _ = writeln!(out, "<title>Gaia Release Report: {prod}</title>");
+    let _ = writeln!(out, "<style>\n{DARK_CSS}</style>");
+    let _ = writeln!(out, "</head>");
+    let _ = writeln!(out, "<body>\n<div class=\"wrap\">");
+
+    // Header
+    let _ = write!(
+        out,
+        "<header><div><h1>Gaia Release Report: <code>{prod}</code></h1>"
+    );
+    let _ = write!(
+        out,
+        "<p class=\"note\">Self-contained offline firmware release report</p></div><div>"
+    );
+    if let Some(pol) = inputs.policy {
+        if pol.passed {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">POLICY PASS ({}/{})</span> ",
+                pol.passed_gates, pol.total_gates
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">POLICY FAIL ({}/{})</span> ",
+                pol.passed_gates, pol.total_gates
+            );
+        }
+    }
+    if inputs.flash_manifest.is_some() {
+        out.push_str("<span class=\"pill info\">FLASH-MANIFEST</span> ");
+    }
+    if inputs.ota_catalog.is_some() {
+        out.push_str("<span class=\"pill info\">OTA-MANIFEST</span> ");
+    }
+    if let Some(sbom) = inputs.sbom {
+        let _ = write!(
+            out,
+            "<span class=\"pill info\">SBOM: {} crates</span>",
+            sbom.counts.total
+        );
+    }
+    out.push_str("</div></header>\n");
+
+    // KPI Cards
+    out.push_str("<section class=\"kpis\">\n");
+    let _ = writeln!(
+        out,
+        "<div class=\"kpi\"><div class=\"lbl\">Images</div><div class=\"val\">{}</div></div>",
+        inputs.bundle.totals.image_count
+    );
+    let _ = writeln!(
+        out,
+        "<div class=\"kpi\"><div class=\"lbl\">Total Flash</div><div class=\"val\">{}</div></div>",
+        escape_html(&fmt_bytes(inputs.bundle.totals.flash_bytes))
+    );
+    let _ = writeln!(
+        out,
+        "<div class=\"kpi\"><div class=\"lbl\">Total RAM</div><div class=\"val\">{}</div></div>",
+        escape_html(&fmt_bytes(inputs.bundle.totals.ram_bytes))
+    );
+    let _ = writeln!(
+        out,
+        "<div class=\"kpi\"><div class=\"lbl\">Packed Images</div><div class=\"val\">{}</div></div>",
+        escape_html(&fmt_bytes(inputs.bundle.totals.image_bytes))
+    );
+    let _ = writeln!(
+        out,
+        "<div class=\"kpi\"><div class=\"lbl\">Release Files</div><div class=\"val\">{}</div></div>",
+        inputs.sha256sums.len()
+    );
+    out.push_str("</section>\n");
+
+    // 1) Fleet Policy Scorecard
+    if let Some(pol) = inputs.policy {
+        out.push_str("<section class=\"card\">\n<h2>Fleet Policy Scorecard</h2>\n");
+        out.push_str("<table><thead><tr><th>Gate Format</th><th>Status</th><th>Artifact SHA-256</th><th>Detail</th></tr></thead><tbody>\n");
+        for g in &pol.gates {
+            let (cls, txt) = match g.status {
+                crate::fleet_policy::PolicyGateStatus::Pass => ("pass", "PASS"),
+                crate::fleet_policy::PolicyGateStatus::Fail => ("fail", "FAIL"),
+                crate::fleet_policy::PolicyGateStatus::Missing => ("warn", "MISSING"),
+            };
+            let sha = g.artifact_sha256.as_deref().map(short_sha).unwrap_or("-");
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><span class=\"pill {cls}\">{txt}</span></td><td><code>{}</code></td><td>{}</td></tr>",
+                escape_html(&g.format),
+                escape_html(sha),
+                escape_html(&g.detail)
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
+    // 2) Firmware Images & Fleet Budget
+    out.push_str("<section class=\"card\">\n<h2>Firmware Images &amp; Footprint</h2>\n");
+    let max_flash = inputs
+        .bundle
+        .images
+        .iter()
+        .map(|i| i.elf.flash_bytes)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    out.push_str("<table><thead><tr><th>Image</th><th>Chip</th><th>Target</th><th class=\"num\">Flash (B)</th><th>Flash Share</th><th class=\"num\">RAM (B)</th><th class=\"num\">Image (B)</th><th>Image SHA-256</th></tr></thead><tbody>\n");
+    for img in &inputs.bundle.images {
+        let w = pct_width(img.elf.flash_bytes, max_flash);
+        let _ = writeln!(
+            out,
+            "<tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td class=\"num\">{}</td><td><div class=\"bar\"><div class=\"s-text\" style=\"width:{w:.1}%\"></div></div></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><code>{}</code></td></tr>",
+            escape_html(&img.name),
+            escape_html(img.chip.as_deref().unwrap_or("-")),
+            escape_html(img.target_triple.as_deref().unwrap_or("-")),
+            img.elf.flash_bytes,
+            img.elf.ram_bytes,
+            img.image.size_bytes,
+            escape_html(short_sha(&img.image.sha256))
+        );
+    }
+    out.push_str("</tbody></table>\n");
+
+    // Optional Fleet Budget & Bloat Attribution
+    if let Some(budget) = inputs.fleet_budget
+        && let Some(boards) = budget.get("boards").and_then(Value::as_array)
+    {
+        out.push_str("<h3 style=\"margin:16px 0 8px;font-size:.98rem\">Fleet Budget &amp; Attribution</h3>\n");
+        out.push_str("<table><thead><tr><th>Board</th><th>Arch / ISA</th><th>Float ABI</th><th class=\"num\">Flash Delta</th><th class=\"num\">RAM Delta</th><th>Top Growing Crates</th></tr></thead><tbody>\n");
+        for b in boards {
+            let name = b.get("name").and_then(Value::as_str).unwrap_or("-");
+            let arch = b.get("arch").and_then(Value::as_str).unwrap_or("-");
+            let isa = b.get("isa").and_then(Value::as_str);
+            let arch_col = match isa {
+                Some(i) => format!("{arch} ({i})"),
+                None => arch.to_string(),
+            };
+            let abi = b.get("float_abi").and_then(Value::as_str).unwrap_or("-");
+            let fd = match (
+                b.get("flash_delta").and_then(Value::as_i64),
+                b.get("flash_pct_delta").and_then(Value::as_str),
+            ) {
+                (Some(d), Some(p)) => format!("{d:+} B ({p})"),
+                (Some(d), None) => format!("{d:+} B"),
+                _ => "-".into(),
+            };
+            let rd = match (
+                b.get("ram_delta").and_then(Value::as_i64),
+                b.get("ram_pct_delta").and_then(Value::as_str),
+            ) {
+                (Some(d), Some(p)) => format!("{d:+} B ({p})"),
+                (Some(d), None) => format!("{d:+} B"),
+                _ => "-".into(),
+            };
+            let growers = b
+                .get("top_growing_crates")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .take(3)
+                        .filter_map(|c| {
+                            let cn = c.get("name").and_then(Value::as_str)?;
+                            let df = c
+                                .pointer("/flash/delta")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(0);
+                            Some(format!("{cn} ({df:+} B)"))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "-".into());
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                escape_html(name),
+                escape_html(&arch_col),
+                escape_html(abi),
+                escape_html(&fd),
+                escape_html(&rd),
+                escape_html(&growers)
+            );
+        }
+        out.push_str("</tbody></table>\n");
+    }
+    out.push_str("</section>\n");
+
+    // 3) ELF Section Map & Per-Crate Stacked Bars
+    if let Some(smap) = inputs.section_map
+        && let Some(crates) = smap.get("crates").and_then(Value::as_array)
+    {
+        let elf_name = smap
+            .get("elf")
+            .and_then(Value::as_str)
+            .unwrap_or("firmware");
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ELF Section Map: <code>{}</code></h2>",
+            escape_html(elf_name)
+        );
+        out.push_str("<div class=\"legend\"><span><i class=\"swatch\" style=\"background:var(--text-seg)\"></i>.text</span><span><i class=\"swatch\" style=\"background:var(--rodata-seg)\"></i>.rodata</span><span><i class=\"swatch\" style=\"background:var(--data-seg)\"></i>.data</span><span><i class=\"swatch\" style=\"background:var(--bss-seg)\"></i>.bss</span></div>\n");
+        let max_total = crates
+            .iter()
+            .map(|c| {
+                c.get("text_bytes").and_then(Value::as_u64).unwrap_or(0)
+                    + c.get("rodata_bytes").and_then(Value::as_u64).unwrap_or(0)
+                    + c.get("data_bytes").and_then(Value::as_u64).unwrap_or(0)
+                    + c.get("bss_bytes").and_then(Value::as_u64).unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        out.push_str("<table><thead><tr><th>Crate</th><th>Distribution</th><th class=\"num\">.text</th><th class=\"num\">.rodata</th><th class=\"num\">.data</th><th class=\"num\">.bss</th><th class=\"num\">Flash (B)</th><th class=\"num\">RAM (B)</th></tr></thead><tbody>\n");
+        for c in crates {
+            let name = c.get("name").and_then(Value::as_str).unwrap_or("-");
+            let t = c.get("text_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let ro = c.get("rodata_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let da = c.get("data_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let bs = c.get("bss_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let fl = c.get("flash_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let rm = c.get("ram_bytes").and_then(Value::as_u64).unwrap_or(0);
+            let wt = pct_width(t, max_total);
+            let wro = pct_width(ro, max_total);
+            let wda = pct_width(da, max_total);
+            let wbs = pct_width(bs, max_total);
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><div class=\"bar\"><div class=\"s-text\" style=\"width:{wt:.1}%\"></div><div class=\"s-rodata\" style=\"width:{wro:.1}%\"></div><div class=\"s-data\" style=\"width:{wda:.1}%\"></div><div class=\"s-bss\" style=\"width:{wbs:.1}%\"></div></div></td><td class=\"num\">{t}</td><td class=\"num\">{ro}</td><td class=\"num\">{da}</td><td class=\"num\">{bs}</td><td class=\"num\">{fl}</td><td class=\"num\">{rm}</td></tr>",
+                escape_html(name)
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
+    // 4) Hardware Flash Manifest
+    if let Some(fm) = inputs.flash_manifest {
+        out.push_str("<section class=\"card\">\n<h2>Flash Manifest (<code>gaia.flash-manifest</code> v1)</h2>\n");
+        out.push_str("<table><thead><tr><th>Name</th><th>Chip</th><th>Format</th><th>Offset</th><th>Path</th><th class=\"num\">Size (B)</th><th>CRC-32C</th><th>SHA-256</th><th>USB VID:PID</th></tr></thead><tbody>\n");
+        for e in &fm.images {
+            let usb = if e.usb_match.is_empty() {
+                "-".to_string()
+            } else {
+                e.usb_match
+                    .iter()
+                    .map(|u| format!("{}:{}", u.vid, u.pid))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                escape_html(&e.name),
+                escape_html(e.chip.as_deref().unwrap_or("-")),
+                escape_html(&e.image_format),
+                escape_html(&e.flash_offset_hex),
+                escape_html(&e.image_path),
+                e.size_bytes,
+                escape_html(&e.crc32c),
+                escape_html(short_sha(&e.sha256)),
+                escape_html(&usb)
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
+    // 5) OTA Catalog Manifest
+    if let Some(ota) = inputs.ota_catalog {
+        out.push_str(
+            "<section class=\"card\">\n<h2>OTA Manifest (<code>gaia.ota-manifest</code> v1)</h2>\n",
+        );
+        out.push_str("<table><thead><tr><th>Name</th><th>Version</th><th class=\"num\">Rollback Epoch</th><th class=\"num\">Min Boot Rev</th><th class=\"num\">Chunks</th><th>OFW1</th><th>CRC-32C</th><th>SHA-256</th></tr></thead><tbody>\n");
+        for e in &ota.entries {
+            let ofw = match &e.ofw1 {
+                Some(o) => format!(
+                    "{}@v{} (rev {}..={}, {})",
+                    o.target_id, o.firmware_version, o.hw_rev_min, o.hw_rev_max, o.location
+                ),
+                None => "-".into(),
+            };
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{} x {} B</td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                escape_html(&e.name),
+                escape_html(&e.version),
+                e.rollback_epoch,
+                e.min_bootloader_rev,
+                e.chunk_count,
+                e.chunk_size,
+                escape_html(&ofw),
+                escape_html(&e.crc32c),
+                escape_html(short_sha(&e.sha256))
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
+    // 6) Multi-MCU Performance Trend / Bench Gate (strictly omitting `min` latency!)
+    if let Some(bench) = inputs.bench {
+        let fmt = bench.get("format").and_then(Value::as_str).unwrap_or("");
+        if fmt == "gaia.bench-trend"
+            && let Some(series) = bench.get("series").and_then(Value::as_array)
+        {
+            out.push_str("<section class=\"card\">\n<h2>Multi-MCU Benchmark Trend (AVG / P50 / P90 / P99 / MAX)</h2>\n");
+            out.push_str("<table><thead><tr><th>Board</th><th>Resolution</th><th>FPS (First -&gt; Latest)</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th>Status</th></tr></thead><tbody>\n");
+            for s in series {
+                let board = s.get("board").and_then(Value::as_str).unwrap_or("-");
+                let w = s.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let h = s.get("height").and_then(Value::as_u64).unwrap_or(0);
+                let f1 = s.get("first_fps_x10").and_then(Value::as_u64).unwrap_or(0);
+                let f2 = s.get("latest_fps_x10").and_then(Value::as_u64).unwrap_or(0);
+                let latest = s
+                    .get("samples")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.last());
+                let avg = latest
+                    .and_then(|x| x.get("avg_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let p50 = latest
+                    .and_then(|x| x.get("p50_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let p90 = latest
+                    .and_then(|x| x.get("p90_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let p99 = latest
+                    .and_then(|x| x.get("p99_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = latest
+                    .and_then(|x| x.get("max_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let passed = s.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (cls, st) = if passed {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td>{w}x{h}</td><td>{} -&gt; {}</td><td class=\"num\">{avg}</td><td class=\"num\">{p50}</td><td class=\"num\">{p90}</td><td class=\"num\">{p99}</td><td class=\"num\">{max}</td><td><span class=\"pill {cls}\">{st}</span></td></tr>",
+                    escape_html(board),
+                    fmt_fps_x10(f1),
+                    fmt_fps_x10(f2)
+                );
+            }
+            out.push_str("</tbody></table>\n</section>\n");
+        } else if let Some(rows) = bench.get("rows").and_then(Value::as_array) {
+            out.push_str("<section class=\"card\">\n<h2>Multi-MCU Benchmark Gate (AVG / P50 / P90 / P99 / MAX)</h2>\n");
+            out.push_str("<table><thead><tr><th>Board</th><th>Resolution</th><th class=\"num\">FPS</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th>Status</th></tr></thead><tbody>\n");
+            for r in rows {
+                let board = r
+                    .get("board")
+                    .or_else(|| r.get("device_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let w = r.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let h = r.get("height").and_then(Value::as_u64).unwrap_or(0);
+                let fps = r.get("fps_x10").and_then(Value::as_u64).unwrap_or(0);
+                let avg = r.get("avg_us").and_then(Value::as_u64).unwrap_or(0);
+                let p50 = r.get("p50_us").and_then(Value::as_u64).unwrap_or(0);
+                let p90 = r.get("p90_us").and_then(Value::as_u64).unwrap_or(0);
+                let p99 = r.get("p99_us").and_then(Value::as_u64).unwrap_or(0);
+                let max = r.get("max_us").and_then(Value::as_u64).unwrap_or(0);
+                let passed = r.get("passed").and_then(Value::as_bool).unwrap_or(true);
+                let (cls, st) = if passed {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td>{w}x{h}</td><td class=\"num\">{}</td><td class=\"num\">{avg}</td><td class=\"num\">{p50}</td><td class=\"num\">{p90}</td><td class=\"num\">{p99}</td><td class=\"num\">{max}</td><td><span class=\"pill {cls}\">{st}</span></td></tr>",
+                    escape_html(board),
+                    fmt_fps_x10(fps)
+                );
+            }
+            out.push_str("</tbody></table>\n</section>\n");
+        }
+    }
+
+    // 7) Canonical Release SHA256SUMS
+    out.push_str(
+        "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
+    );
+    out.push_str("<table><thead><tr><th>File</th><th>SHA-256</th></tr></thead><tbody>\n");
+    for (rel, sha) in inputs.sha256sums {
+        let _ = writeln!(
+            out,
+            "<tr><td><code>{}</code></td><td><code>{}</code></td></tr>",
+            escape_html(rel),
+            escape_html(sha)
+        );
+    }
+    out.push_str("</tbody></table>\n</section>\n");
+
+    out.push_str("<footer>Generated deterministically by <code>gaia.report.release-html</code> — zero external assets, zero timestamps, zero host paths.</footer>\n");
+    out.push_str("</div>\n</body>\n</html>\n");
+    out
+}
+
+/// Generates a zero-dependency, self-contained dark-mode `release-report.html`
+/// combining a firmware release tree with optional policy scorecard, fleet
+/// budget, section map, and benchmark trend/gate JSON reports.
+#[node(
+    id = "gaia.report.release-html",
+    inputs(store, release, policy_report, fleet_budget, section_map, bench_trend),
+    outputs(html)
+)]
+#[allow(clippy::too_many_arguments)]
+pub fn report_release_html(
+    store: &str,
+    release: Tree,
+    policy_report: Option<&Artifact>,
+    fleet_budget: Option<&Artifact>,
+    section_map: Option<&Artifact>,
+    bench_trend: Option<&Artifact>,
+    cx: &Ctx,
+) -> Result<Artifact, StepError> {
+    let store = Store::open(store).map_err(StepError::store(NAME))?;
+    let fail = |msg: String| StepError::body(NAME, msg);
+    let rel_obj = release
+        .object
+        .object_ref()
+        .ok_or_else(|| fail("`release` tree is not in the store".into()))?;
+    let opt_obj =
+        |label: &str, art: Option<&Artifact>| -> Result<Option<gaia_store::ObjectRef>, StepError> {
+            match art {
+                Some(a) => Ok(Some(a.object.object_ref().ok_or_else(|| {
+                    fail(format!("`{label}` artifact is not in the store"))
+                })?)),
+                None => Ok(None),
+            }
+        };
+    let pol_obj = opt_obj("policy_report", policy_report)?;
+    let bud_obj = opt_obj("fleet_budget", fleet_budget)?;
+    let map_obj = opt_obj("section_map", section_map)?;
+    let ben_obj = opt_obj("bench_trend", bench_trend)?;
+
+    let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
+    if let Some(o) = pol_obj {
+        key = key.input("policy_report", o.digest);
+    }
+    if let Some(o) = bud_obj {
+        key = key.input("fleet_budget", o.digest);
+    }
+    if let Some(o) = map_obj {
+        key = key.input("section_map", o.digest);
+    }
+    if let Some(o) = ben_obj {
+        key = key.input("bench_trend", o.digest);
+    }
+
+    let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
+        &[("html", Path::new(HTML_FILE))],
+        |work| {
+            let root = store.path(&rel_obj);
+            let bundle_raw = std::fs::read(root.join("fleet-manifest.json"))
+                .map_err(|e| fail(format!("reading fleet-manifest.json: {e}")))?;
+            let bundle: FirmwareBundle = serde_json::from_slice(&bundle_raw)
+                .map_err(|e| fail(format!("parsing fleet-manifest.json: {e}")))?;
+            if bundle.format != BUNDLE_FORMAT || bundle.version != BUNDLE_VERSION {
+                return Err(fail(format!(
+                    "fleet-manifest.json has format `{}` version {}, expected `{BUNDLE_FORMAT}` version {BUNDLE_VERSION}",
+                    bundle.format, bundle.version
+                )));
+            }
+
+            let sums_text = std::fs::read_to_string(root.join("SHA256SUMS"))
+                .map_err(|e| fail(format!("reading SHA256SUMS: {e}")))?;
+            let sha256sums = parse_sha256sums(&sums_text).map_err(fail)?;
+
+            let flash_manifest: Option<FlashManifest> = if root.join(FLASH_MANIFEST_FILE).is_file()
+            {
+                let raw = std::fs::read(root.join(FLASH_MANIFEST_FILE))
+                    .map_err(|e| fail(format!("reading {FLASH_MANIFEST_FILE}: {e}")))?;
+                Some(
+                    serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing {FLASH_MANIFEST_FILE}: {e}")))?,
+                )
+            } else {
+                None
+            };
+
+            let ota_catalog: Option<OtaCatalog> = if root.join(OTA_CATALOG_FILE).is_file() {
+                let raw = std::fs::read(root.join(OTA_CATALOG_FILE))
+                    .map_err(|e| fail(format!("reading {OTA_CATALOG_FILE}: {e}")))?;
+                Some(
+                    serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing {OTA_CATALOG_FILE}: {e}")))?,
+                )
+            } else {
+                None
+            };
+
+            let sbom: Option<CargoSbom> = if root.join("sbom.json").is_file() {
+                let raw = std::fs::read(root.join("sbom.json"))
+                    .map_err(|e| fail(format!("reading sbom.json: {e}")))?;
+                Some(
+                    serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing sbom.json: {e}")))?,
+                )
+            } else {
+                None
+            };
+
+            let policy: Option<FleetPolicyReport> = match pol_obj {
+                Some(o) => {
+                    let raw = std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading policy_report: {e}")))?;
+                    Some(
+                        serde_json::from_slice(&raw)
+                            .map_err(|e| fail(format!("parsing policy_report: {e}")))?,
+                    )
+                }
+                None => None,
+            };
+
+            let budget_val: Option<Value> = match bud_obj {
+                Some(o) => {
+                    let raw = std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading fleet_budget: {e}")))?;
+                    Some(
+                        serde_json::from_slice(&raw)
+                            .map_err(|e| fail(format!("parsing fleet_budget: {e}")))?,
+                    )
+                }
+                None => None,
+            };
+
+            let smap_val: Option<Value> = if let Some(o) = map_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading section_map: {e}")))?;
+                Some(
+                    serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing section_map: {e}")))?,
+                )
+            } else if root.join(SECTION_MAP_FILE).is_file() {
+                let raw = std::fs::read(root.join(SECTION_MAP_FILE))
+                    .map_err(|e| fail(format!("reading {SECTION_MAP_FILE}: {e}")))?;
+                Some(
+                    serde_json::from_slice(&raw)
+                        .map_err(|e| fail(format!("parsing {SECTION_MAP_FILE}: {e}")))?,
+                )
+            } else {
+                None
+            };
+
+            let bench_val: Option<Value> = match ben_obj {
+                Some(o) => {
+                    let raw = std::fs::read(store.path(&o))
+                        .map_err(|e| fail(format!("reading bench_trend: {e}")))?;
+                    Some(
+                        serde_json::from_slice(&raw)
+                            .map_err(|e| fail(format!("parsing bench_trend: {e}")))?,
+                    )
+                }
+                None => None,
+            };
+
+            let html = render_release_html(&ReleaseHtmlInputs {
+                bundle: &bundle,
+                sha256sums: &sha256sums,
+                flash_manifest: flash_manifest.as_ref(),
+                ota_catalog: ota_catalog.as_ref(),
+                sbom: sbom.as_ref(),
+                policy: policy.as_ref(),
+                fleet_budget: budget_val.as_ref(),
+                section_map: smap_val.as_ref(),
+                bench: bench_val.as_ref(),
+            });
+            std::fs::write(work.dir().join(HTML_FILE), html)
+                .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
+        },
+    )?;
+
+    Ok(Artifact {
+        kind: ArtifactKind::parse("html"),
+        object: made.outputs["html"].into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::{FleetImageEntry, FleetTotals};
+    use crate::firmware::{ElfManifestEntry, ImageManifestEntry};
+    use crate::fleet_policy::{
+        FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, PolicyGateResult, PolicyGateStatus,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn renders_dark_mode_self_contained_html_escapes_xss_and_omits_min() {
+        let bundle = FirmwareBundle {
+            format: BUNDLE_FORMAT.into(),
+            version: BUNDLE_VERSION,
+            product: "demo-<script>alert(1)</script>".into(),
+            images: vec![FleetImageEntry {
+                name: "node_a".into(),
+                target_triple: Some("riscv32imac-unknown-none-elf".into()),
+                chip: Some("rv32-soc".into()),
+                flash: None,
+                elf: ElfManifestEntry {
+                    path: "bin/app".into(),
+                    sha256: "aa".repeat(32),
+                    size_bytes: 2048,
+                    text_bytes: 800,
+                    rodata_bytes: 200,
+                    data_bytes: 64,
+                    bss_bytes: 128,
+                    flash_bytes: 1064,
+                    ram_bytes: 192,
+                },
+                image: ImageManifestEntry {
+                    kind: "bin".into(),
+                    sha256: "bb".repeat(32),
+                    size_bytes: 1200,
+                },
+            }],
+            totals: FleetTotals {
+                image_count: 1,
+                elf_bytes: 2048,
+                text_bytes: 800,
+                rodata_bytes: 200,
+                data_bytes: 64,
+                bss_bytes: 128,
+                flash_bytes: 1064,
+                ram_bytes: 192,
+                image_bytes: 1200,
+            },
+        };
+        let mut sums = BTreeMap::new();
+        sums.insert("fleet-manifest.json".into(), "cc".repeat(32));
+        sums.insert("images/node_a.bin".into(), "bb".repeat(32));
+
+        let pol = FleetPolicyReport {
+            format: FLEET_POLICY_FORMAT.into(),
+            version: FLEET_POLICY_VERSION,
+            product: bundle.product.clone(),
+            passed: true,
+            total_gates: 1,
+            passed_gates: 1,
+            failed_gates: 0,
+            missing_formats: Vec::new(),
+            gates: vec![PolicyGateResult {
+                format: "gaia.release-verify".into(),
+                version: Some(1),
+                artifact_sha256: Some("dd".repeat(32)),
+                status: PolicyGateStatus::Pass,
+                detail: "2 files, sig=yes".into(),
+            }],
+        };
+
+        let smap = json!({
+            "format": "gaia.section-map",
+            "version": 1,
+            "elf": "bin/app",
+            "crates": [
+                {"name": "dsp", "text_bytes": 500, "rodata_bytes": 200, "data_bytes": 0, "bss_bytes": 0, "flash_bytes": 700, "ram_bytes": 0}
+            ]
+        });
+        let bench = json!({
+            "format": "gaia.bench-trend",
+            "version": 1,
+            "series": [{
+                "board": "node_a",
+                "width": 160,
+                "height": 120,
+                "first_fps_x10": 200,
+                "latest_fps_x10": 280,
+                "passed": true,
+                "samples": [{"avg_us": 34000, "p50_us": 33000, "p90_us": 36000, "p99_us": 38000, "max_us": 41000}]
+            }]
+        });
+
+        let html = render_release_html(&ReleaseHtmlInputs {
+            bundle: &bundle,
+            sha256sums: &sums,
+            flash_manifest: None,
+            ota_catalog: None,
+            sbom: None,
+            policy: Some(&pol),
+            fleet_budget: None,
+            section_map: Some(&smap),
+            bench: Some(&bench),
+        });
+
+        assert!(html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("#0d1117"));
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("POLICY PASS (1/1)"));
+        assert!(html.contains("<code>dsp</code>"));
+        assert!(html.contains("AVG (us)"));
+        assert!(html.contains("P50 (us)"));
+        assert!(html.contains("P90 (us)"));
+        assert!(html.contains("P99 (us)"));
+        assert!(html.contains("MAX (us)"));
+        assert!(!html.contains("MIN (us)"));
+        assert!(!html.contains("min (us)"));
+        assert!(!html.contains("http://"));
+        assert!(!html.contains("https://"));
+    }
+}

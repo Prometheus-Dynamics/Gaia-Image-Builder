@@ -30,7 +30,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-diff";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const DIFF_FILE: &str = "release-diff.json";
 const SUMMARY_FILE: &str = "release-diff.md";
 
@@ -69,6 +69,21 @@ impl SbomPresenceChange {
     }
 }
 
+/// Per-crate `.text`/`.rodata`/`.data`/`.bss`/`flash`/`ram` delta when both
+/// release trees carry `section-map.json` (`gaia.section-map` v1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionMapCrateDelta {
+    pub name: String,
+    pub text_delta: i64,
+    pub rodata_delta: i64,
+    pub data_delta: i64,
+    pub bss_delta: i64,
+    pub flash_delta: i64,
+    pub ram_delta: i64,
+    pub current_flash_bytes: u64,
+    pub current_ram_bytes: u64,
+}
+
 /// Deterministic firmware release diff report (`release-diff.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseDiffReport {
@@ -84,6 +99,108 @@ pub struct ReleaseDiffReport {
     pub sbom_status: SbomPresenceChange,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sbom: Option<CargoSbomDiff>,
+    #[serde(default = "default_absent")]
+    pub section_map_status: SbomPresenceChange,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section_map_crates: Vec<SectionMapCrateDelta>,
+}
+
+fn default_absent() -> SbomPresenceChange {
+    SbomPresenceChange::Absent
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSectionMapCrate {
+    name: String,
+    text_bytes: u64,
+    rodata_bytes: u64,
+    data_bytes: u64,
+    bss_bytes: u64,
+    flash_bytes: u64,
+    ram_bytes: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSectionMap {
+    format: String,
+    version: u32,
+    crates: Vec<RawSectionMapCrate>,
+}
+
+fn read_optional_section_map(root: &Path, label: &str) -> Result<Option<RawSectionMap>, String> {
+    let path = root.join("section-map.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw =
+        std::fs::read(&path).map_err(|e| format!("reading `{label}` section-map.json: {e}"))?;
+    let parsed: RawSectionMap = serde_json::from_slice(&raw)
+        .map_err(|e| format!("parsing `{label}` section-map.json: {e}"))?;
+    if parsed.format != "gaia.section-map" || parsed.version != 1 {
+        return Err(format!(
+            "`{label}` section-map.json has format `{}` version {}, expected `gaia.section-map` version 1",
+            parsed.format, parsed.version
+        ));
+    }
+    Ok(Some(parsed))
+}
+
+fn signed_delta(a: u64, b: u64) -> i64 {
+    let d = i128::from(b) - i128::from(a);
+    i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
+}
+
+fn diff_section_maps(base: &RawSectionMap, cur: &RawSectionMap) -> Vec<SectionMapCrateDelta> {
+    let mut map: std::collections::BTreeMap<String, ([u64; 6], [u64; 6])> =
+        std::collections::BTreeMap::new();
+    for c in &base.crates {
+        let e = map.entry(c.name.clone()).or_insert(([0; 6], [0; 6]));
+        e.0[0] = e.0[0].saturating_add(c.text_bytes);
+        e.0[1] = e.0[1].saturating_add(c.rodata_bytes);
+        e.0[2] = e.0[2].saturating_add(c.data_bytes);
+        e.0[3] = e.0[3].saturating_add(c.bss_bytes);
+        e.0[4] = e.0[4].saturating_add(c.flash_bytes);
+        e.0[5] = e.0[5].saturating_add(c.ram_bytes);
+    }
+    for c in &cur.crates {
+        let e = map.entry(c.name.clone()).or_insert(([0; 6], [0; 6]));
+        e.1[0] = e.1[0].saturating_add(c.text_bytes);
+        e.1[1] = e.1[1].saturating_add(c.rodata_bytes);
+        e.1[2] = e.1[2].saturating_add(c.data_bytes);
+        e.1[3] = e.1[3].saturating_add(c.bss_bytes);
+        e.1[4] = e.1[4].saturating_add(c.flash_bytes);
+        e.1[5] = e.1[5].saturating_add(c.ram_bytes);
+    }
+    let mut deltas: Vec<SectionMapCrateDelta> = map
+        .into_iter()
+        .map(|(name, (b, c))| SectionMapCrateDelta {
+            name,
+            text_delta: signed_delta(b[0], c[0]),
+            rodata_delta: signed_delta(b[1], c[1]),
+            data_delta: signed_delta(b[2], c[2]),
+            bss_delta: signed_delta(b[3], c[3]),
+            flash_delta: signed_delta(b[4], c[4]),
+            ram_delta: signed_delta(b[5], c[5]),
+            current_flash_bytes: c[4],
+            current_ram_bytes: c[5],
+        })
+        .filter(|d| {
+            d.text_delta != 0
+                || d.rodata_delta != 0
+                || d.data_delta != 0
+                || d.bss_delta != 0
+                || d.flash_delta != 0
+                || d.ram_delta != 0
+        })
+        .collect();
+    deltas.sort_by(|a, b| {
+        b.flash_delta
+            .unsigned_abs()
+            .cmp(&a.flash_delta.unsigned_abs())
+            .then_with(|| b.ram_delta.unsigned_abs().cmp(&a.ram_delta.unsigned_abs()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    deltas
 }
 
 fn read_release_bundle(root: &Path, label: &str) -> Result<(FirmwareBundle, String), String> {
@@ -189,6 +306,15 @@ pub fn diff_release_dirs(baseline: &Path, current: &Path) -> Result<ReleaseDiffR
         (None, None) => (SbomPresenceChange::Absent, None),
     };
 
+    let base_smap = read_optional_section_map(baseline, "baseline")?;
+    let cur_smap = read_optional_section_map(current, "current")?;
+    let (section_map_status, section_map_crates) = match (base_smap, cur_smap) {
+        (Some(bs), Some(cs)) => (SbomPresenceChange::Compared, diff_section_maps(&bs, &cs)),
+        (None, Some(_)) => (SbomPresenceChange::Added, Vec::new()),
+        (Some(_), None) => (SbomPresenceChange::Removed, Vec::new()),
+        (None, None) => (SbomPresenceChange::Absent, Vec::new()),
+    };
+
     Ok(ReleaseDiffReport {
         format: RELEASE_DIFF_FORMAT.into(),
         version: RELEASE_DIFF_VERSION,
@@ -201,6 +327,8 @@ pub fn diff_release_dirs(baseline: &Path, current: &Path) -> Result<ReleaseDiffR
         fleet,
         sbom_status,
         sbom,
+        section_map_status,
+        section_map_crates,
     })
 }
 
@@ -302,6 +430,27 @@ pub fn render_release_diff_markdown(diff: &ReleaseDiffReport) -> String {
                 c.path,
                 short_sha(&c.baseline_sha256),
                 short_sha(&c.current_sha256)
+            );
+        }
+    }
+
+    if !diff.section_map_crates.is_empty() {
+        out.push_str("\n## Section Map Crate Deltas\n\n");
+        out.push_str(
+            "| Crate | .text Delta | .rodata Delta | .data Delta | .bss Delta | Flash Delta | RAM Delta |\n",
+        );
+        out.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
+        for c in &diff.section_map_crates {
+            let _ = writeln!(
+                out,
+                "| `{}` | {} | {} | {} | {} | {} | {} |",
+                c.name,
+                fmt_signed(c.text_delta),
+                fmt_signed(c.rodata_delta),
+                fmt_signed(c.data_delta),
+                fmt_signed(c.bss_delta),
+                fmt_signed(c.flash_delta),
+                fmt_signed(c.ram_delta)
             );
         }
     }

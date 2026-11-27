@@ -30,6 +30,7 @@ mod model;
 mod ota_manifest;
 mod release;
 mod release_diff;
+mod release_html;
 mod release_verify;
 mod render;
 mod sbom;
@@ -78,12 +79,14 @@ pub use ota_manifest::{
 };
 pub use release::{
     build_firmware_release, build_firmware_release_full, build_firmware_release_with_flash,
-    report_firmware_release,
+    build_firmware_release_with_section_map, report_firmware_release,
 };
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,
-    SbomPresenceChange, diff_release_dirs, render_release_diff_markdown, report_release_diff,
+    SbomPresenceChange, SectionMapCrateDelta, diff_release_dirs, render_release_diff_markdown,
+    report_release_diff,
 };
+pub use release_html::{ReleaseHtmlInputs, escape_html, render_release_html, report_release_html};
 pub use release_verify::{
     RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseVerifyReport, VerifiedReleaseFile,
     check_release_verify, verify_release_dir,
@@ -130,7 +133,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 15] = [
+pub const NODES: [&NodeRecord; 16] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
@@ -141,6 +144,7 @@ pub const NODES: [&NodeRecord; 15] = [
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
     &release_diff::REPORT_RELEASE_DIFF_NODE,
+    &release_html::REPORT_RELEASE_HTML_NODE,
     &release_verify::CHECK_RELEASE_VERIFY_NODE,
     &fleet_diff::SIZE_FLEET_DIFF_NODE,
     &fleet_policy::CHECK_FLEET_POLICY_NODE,

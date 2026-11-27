@@ -37,9 +37,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 5;
+const RECIPE_VERSION: u32 = 6;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
+const SECTION_MAP_FILE: &str = "section-map.json";
+const SECTION_MAP_FORMAT: &str = "gaia.section-map";
+const SECTION_MAP_VERSION: u32 = 1;
 
 fn parse_names(text: &str) -> Vec<String> {
     text.split(|c: char| c.is_ascii_whitespace() || c == ',')
@@ -93,7 +96,8 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         images,
         sbom,
         flash_manifest,
-        ota_manifest
+        ota_manifest,
+        section_map
     ),
     outputs(release, sha256sums)
 )]
@@ -108,10 +112,11 @@ pub fn report_firmware_release(
     sbom: Option<&Artifact>,
     flash_manifest: Option<&Artifact>,
     ota_manifest: Option<&Artifact>,
+    section_map: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
-    build_firmware_release_full(
+    build_firmware_release_with_section_map(
         store,
         &bundle,
         &summary,
@@ -121,6 +126,7 @@ pub fn report_firmware_release(
         sbom,
         flash_manifest,
         ota_manifest,
+        section_map,
         cx,
     )
 }
@@ -186,6 +192,37 @@ pub fn build_firmware_release_full(
     sbom: Option<&Artifact>,
     flash_manifest: Option<&Artifact>,
     ota_manifest: Option<&Artifact>,
+    cx: &Ctx,
+) -> Result<(Tree, Artifact), StepError> {
+    build_firmware_release_with_section_map(
+        store,
+        bundle,
+        summary,
+        verify,
+        names,
+        images,
+        sbom,
+        flash_manifest,
+        ota_manifest,
+        None,
+        cx,
+    )
+}
+
+/// [`report_firmware_release`] with optional `sbom.json`, `flash-manifest.json`,
+/// `ota-manifest.json`, and `section-map.json` (`gaia.section-map` v1).
+#[allow(clippy::too_many_arguments)]
+pub fn build_firmware_release_with_section_map(
+    store: &str,
+    bundle: &Artifact,
+    summary: &Artifact,
+    verify: &Artifact,
+    names: &str,
+    images: &[Artifact],
+    sbom: Option<&Artifact>,
+    flash_manifest: Option<&Artifact>,
+    ota_manifest: Option<&Artifact>,
+    section_map: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -356,6 +393,27 @@ pub fn build_firmware_release_full(
         None
     };
 
+    let smap_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(sm_art) = section_map {
+        let obj = sm_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`section_map` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading section_map: {e}")))?;
+        let val: serde_json::Value =
+            serde_json::from_slice(&raw).map_err(|e| fail(format!("parsing section_map: {e}")))?;
+        let fmt = val.get("format").and_then(serde_json::Value::as_str);
+        let ver = val.get("version").and_then(serde_json::Value::as_u64);
+        if fmt != Some(SECTION_MAP_FORMAT) || ver != Some(u64::from(SECTION_MAP_VERSION)) {
+            return Err(fail(format!(
+                "section_map has format {fmt:?} version {ver:?}, expected `{SECTION_MAP_FORMAT}` version {SECTION_MAP_VERSION}"
+            )));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -368,6 +426,9 @@ pub fn build_firmware_release_full(
     }
     if let Some((ota_obj, _)) = &ota_checked {
         key = key.input("ota_manifest", ota_obj.digest);
+    }
+    if let Some((sm_obj, _)) = &smap_checked {
+        key = key.input("section_map", sm_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -467,6 +528,10 @@ pub fn build_firmware_release_full(
                 verify_ota_manifest_in_tree(&root, ota_raw, &ota_sha).map_err(fail)?;
                 write_file_0644(&root.join(OTA_CATALOG_FILE), ota_raw).map_err(fail)?;
                 checksums.insert(OTA_CATALOG_FILE.into(), ota_sha);
+            }
+            if let Some((sm_obj, sm_raw)) = &smap_checked {
+                write_file_0644(&root.join(SECTION_MAP_FILE), sm_raw).map_err(fail)?;
+                checksums.insert(SECTION_MAP_FILE.into(), sm_obj.digest.hex());
             }
 
             let mut sums = String::new();
