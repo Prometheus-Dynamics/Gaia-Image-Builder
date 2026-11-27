@@ -9143,3 +9143,366 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
         "{err_down}"
     );
 }
+
+#[test]
+fn proof_archive_ingest_to_fleet_html_closed_loop_reproduces_under_empty_path() {
+    use gaia_report::{FleetMatrixReport, build_ustar_archive};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    // Build a deterministic POSIX ustar `.tar` proof archive in pure Rust matching
+    // the hardware proof-archive layout (proof-summary.json, soak-gate.json,
+    // bench-table.json, captures/*.jsonl, proof-report.html, gaia-hardware-proof.json).
+    let cap_a = b"seq=1 ts=1000 fps=50.0\nseq=2 ts=2000 fps=51.0\n".to_vec();
+    let cap_b = b"seq=1 ts=1000 fps=25.0\nseq=2 ts=2000 fps=24.8\n".to_vec();
+    let soak_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "capture_dir": "/var/synthetic-capture-must-not-leak",
+        "board_count": 2,
+        "total_lines": 72,
+        "pass": true,
+        "boards": [
+            {
+                "serial": "11:22:33:44:55:01",
+                "port": "/dev/ttyACM0",
+                "path": "11-01.jsonl",
+                "lines": 50,
+                "reconnects": 0,
+                "duration_ms": 30040,
+                "max_gap_ms": 610,
+                "pass": true,
+                "telemetry": {
+                    "samples": 50,
+                    "fps_avg": 51.5,
+                    "fps_latest": 50.2,
+                    "avg_ms": 20.1,
+                    "p50_ms": 15.0,
+                    "p90_ms": 34.5,
+                    "p99_ms": 34.8,
+                    "max_ms": 35.0
+                }
+            },
+            {
+                "serial": "11:22:33:44:55:02",
+                "port": "/dev/ttyACM1",
+                "path": "11-02.jsonl",
+                "lines": 22,
+                "reconnects": 0,
+                "duration_ms": 30020,
+                "max_gap_ms": 1350,
+                "pass": true,
+                "telemetry": {
+                    "samples": 22,
+                    "fps_avg": 24.7,
+                    "fps_latest": 24.8,
+                    "avg_ms": 37.5,
+                    "p50_ms": 30.0,
+                    "p90_ms": 58.0,
+                    "p99_ms": 59.0,
+                    "max_ms": 59.5
+                }
+            }
+        ]
+    }))
+    .expect("soak json");
+    let bench_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "format": "esp-bench-table",
+        "version": 1,
+        "capture_dir": "/var/synthetic-capture-must-not-leak",
+        "board_count": 2,
+        "total_lines": 72,
+        "rows": [
+            {
+                "serial": "11:22:33:44:55:01",
+                "port": "/dev/ttyACM0",
+                "source": "heartbeat",
+                "lines": 50,
+                "fps_avg": 51.5,
+                "fps_latest": 50.2,
+                "avg_ms": 20.1,
+                "p50_ms": 15.0,
+                "p90_ms": 34.5,
+                "p99_ms": 34.8,
+                "max_ms": 35.0,
+                "heap_bytes": 57344
+            },
+            {
+                "serial": "11:22:33:44:55:02",
+                "port": "/dev/ttyACM1",
+                "source": "heartbeat",
+                "lines": 22,
+                "fps_avg": 24.7,
+                "fps_latest": 24.8,
+                "avg_ms": 37.5,
+                "p50_ms": 30.0,
+                "p90_ms": 58.0,
+                "p99_ms": 59.0,
+                "max_ms": 59.5
+            }
+        ]
+    }))
+    .expect("bench json");
+
+    let h_cap_a = gaia_store::Digest::of_bytes(&cap_a).hex();
+    let h_cap_b = gaia_store::Digest::of_bytes(&cap_b).hex();
+    let h_soak = gaia_store::Digest::of_bytes(&soak_bytes).hex();
+    let h_bench = gaia_store::Digest::of_bytes(&bench_bytes).hex();
+
+    let summary_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "format": "esp-proof-bundle",
+        "version": 1,
+        "pass": true,
+        "board_count": 2,
+        "total_lines": 72,
+        "total_resets": 0,
+        "max_resets_limit": 0,
+        "files": [
+            {"path": "bench-table.json", "size_bytes": bench_bytes.len(), "sha256": h_bench},
+            {"path": "captures/11-01.jsonl", "size_bytes": cap_a.len(), "sha256": h_cap_a},
+            {"path": "captures/11-02.jsonl", "size_bytes": cap_b.len(), "sha256": h_cap_b},
+            {"path": "soak-gate.json", "size_bytes": soak_bytes.len(), "sha256": h_soak}
+        ]
+    }))
+    .expect("summary json");
+    let h_sum = gaia_store::Digest::of_bytes(&summary_bytes).hex();
+    let companion_hw = serde_json::to_vec_pretty(&serde_json::json!({
+        "format": "gaia.hardware-proof",
+        "version": 1,
+        "pass": true,
+        "verified": true,
+        "bundle_dir": "/var/synthetic-bundle-must-not-leak",
+        "proof_summary_sha256": h_sum,
+        "total_resets": 0,
+        "sha256_checksums": {
+            "bench-table.json": h_bench,
+            "captures/11-01.jsonl": h_cap_a,
+            "captures/11-02.jsonl": h_cap_b,
+            "soak-gate.json": h_soak
+        }
+    }))
+    .expect("companion hw");
+
+    let mut entries = BTreeMap::new();
+    entries.insert("bench-table.json".into(), bench_bytes);
+    entries.insert("captures/11-01.jsonl".into(), cap_a);
+    entries.insert("captures/11-02.jsonl".into(), cap_b);
+    entries.insert("gaia-hardware-proof.json".into(), companion_hw);
+    entries.insert(
+        "proof-report.html".into(),
+        b"<!DOCTYPE html><html><body>OK</body></html>".to_vec(),
+    );
+    entries.insert("proof-summary.json".into(), summary_bytes);
+    entries.insert("soak-gate.json".into(), soak_bytes);
+    let tar_bytes = build_ustar_archive(&entries).expect("build ustar archive");
+
+    // Create a minimal board + component holding `live-proof.tar` + `fleet-matrix.json`
+    // and a recipe wiring `proof-archive-ingest -> fleet-policy -> fleet-html`.
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+
+    let matrix = FleetMatrixReport {
+        format: "gaia.fleet-matrix".into(),
+        version: 1,
+        product: "closed-loop-proof".into(),
+        target_count: 2,
+        total_text_bytes: 2048,
+        total_rodata_bytes: 256,
+        total_data_bytes: 128,
+        total_bss_bytes: 256,
+        total_flash_bytes: 2432,
+        total_ram_bytes: 384,
+        total_image_bytes: 4096,
+        flash_manifest_present: true,
+        ota_manifest_present: true,
+        sbom_present: true,
+        clip_manifest_present: false,
+        elf_repro_reproducible: Some(true),
+        fleet_budget_passed: Some(true),
+        bench_passed: Some(true),
+        targets: Vec::new(),
+    };
+    std::fs::create_dir_all(root.join("components/proof-src/files")).expect("mkdir comp");
+    std::fs::write(
+        root.join("components/proof-src/files/live-proof.tar"),
+        &tar_bytes,
+    )
+    .expect("w tar");
+    std::fs::write(
+        root.join("components/proof-src/files/fleet-matrix.json"),
+        serde_json::to_vec_pretty(&matrix).expect("mat json"),
+    )
+    .expect("w mat");
+    std::fs::write(
+        root.join("components/proof-src/component.toml"),
+        "version = 1\nname = \"proof-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/proof-archive-dossier.toml"),
+        r#"version = 1
+name = "proof-archive-dossier"
+description = "Closed-loop proof-archive-ingest -> fleet-policy -> fleet-html pipeline."
+
+[stages]
+pick_tar = "gaia.tree.pick"
+art_tar = "gaia.tree.artifact"
+pick_mat = "gaia.tree.pick"
+art_mat = "gaia.tree.artifact"
+ingest = "gaia.firmware.proof-archive-ingest"
+policy = "gaia.check.fleet-policy"
+fleet_html = "gaia.report.fleet-html"
+
+[consts]
+"pick_tar.path" = "live-proof.tar"
+"art_tar.kind" = "archive"
+"pick_mat.path" = "fleet-matrix.json"
+"art_mat.kind" = "report"
+"ingest.product" = "closed-loop-proof"
+"ingest.strict_manifest" = true
+"policy.product" = "closed-loop-proof"
+"policy.required_formats" = "gaia.hardware-proof,gaia.soak-summary,gaia.bench-compare"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_tar.tree"
+to = "art_tar.tree"
+
+[[connects]]
+from = "pick_mat.tree"
+to = "art_mat.tree"
+
+[[connects]]
+from = "art_tar.artifact"
+to = "ingest.archive"
+
+[[connects]]
+from = "ingest.hardware_proof"
+to = "policy.gates0"
+
+[[connects]]
+from = "ingest.soak_summary"
+to = "policy.gates1"
+
+[[connects]]
+from = "ingest.bench_rows"
+to = "policy.gates2"
+
+[[connects]]
+from = "art_mat.artifact"
+to = "fleet_html.fleet_matrix"
+
+[[connects]]
+from = "policy.report"
+to = "fleet_html.policy_report"
+
+[[connects]]
+from = "ingest.hardware_proof"
+to = "fleet_html.hardware_proof"
+
+[[connects]]
+from = "ingest.soak_summary"
+to = "fleet_html.soak_summary"
+
+[[connects]]
+from = "ingest.bench_rows"
+to = "fleet_html.bench_compare"
+
+[inputs]
+source = ["pick_tar.tree", "pick_mat.tree"]
+
+[outputs]
+hardware_proof = "ingest.hardware_proof"
+soak_summary = "ingest.soak_summary"
+bench_rows = "ingest.bench_rows"
+policy_report = "policy.report"
+fleet_html = "fleet_html.html"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "closed-loop-proof"
+
+[components]
+proof_src = "components/proof-src/component.toml"
+
+[[images]]
+name = "dossier"
+board = "boards/mcu/board.toml"
+components = ["proof_src"]
+recipe = "proof-archive-dossier"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed with PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+
+    for key in [
+        "dossier.hardware_proof",
+        "dossier.soak_summary",
+        "dossier.bench_rows",
+        "dossier.policy_report",
+        "dossier.fleet_html",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let html = std::fs::read_to_string(&out_a["dossier.fleet_html"]).expect("read html");
+    assert!(html.contains("POLICY: PASS (3/3)"), "{html}");
+    assert!(html.contains("HW-PROOF: PASS"));
+    assert!(html.contains("SOAK: PASS (30020 ms, 0 faults)"));
+    assert!(html.contains("11:22:33:44:55:01"));
+    assert!(html.contains("11:22:33:44:55:02"));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("MIN (us)"));
+    assert!(!html.contains("min (us)"));
+    assert!(!html.contains("min_us"));
+    assert!(!html.contains("/var/synthetic-capture-must-not-leak"));
+    assert!(!html.contains("/var/synthetic-bundle-must-not-leak"));
+    assert!(!html.contains(&root.display().to_string()));
+}
