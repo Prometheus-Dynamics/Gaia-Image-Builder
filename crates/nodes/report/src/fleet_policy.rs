@@ -59,6 +59,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
+    "gaia.ota-verify-chain",
     "gaia.partition-plan-verify",
     "gaia.release-verify",
     "gaia.sbom",
@@ -724,6 +725,49 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.ota-verify-chain" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let blocks = val
+                    .get("crc32c_verified_blocks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total = val.get("total_blocks").and_then(Value::as_u64).unwrap_or(0);
+                let bv = val
+                    .get("base_version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let tv = val
+                    .get("target_version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let pct = val
+                    .get("savings_pct_x10")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{bv} -> {tv}, {blocks}/{total} CRC-32C blocks, bit-for-bit match ({}.{}% saved)",
+                        pct / 10,
+                        pct.unsigned_abs() % 10
+                    ),
+                )
+            }
+            Some(false) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("verified=false ({viols} violation(s))"),
+                )
+            }
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),

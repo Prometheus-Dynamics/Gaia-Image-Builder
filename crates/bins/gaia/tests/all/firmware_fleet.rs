@@ -8543,3 +8543,448 @@ target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
     assert!(!eh_txt.contains("min (us)"));
     assert!(!eh_txt.contains(&root.display().to_string()));
 }
+
+#[test]
+fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
+    use gaia_firmware_elf::{
+        OTA_VERIFY_CHAIN_FORMAT, OTA_VERIFY_CHAIN_VERSION, Ofw1Location, OtaVerifyChainReport,
+        VersionComparison, check_ota_verify_chain, firmware_ota_bundle, firmware_ota_delta,
+        stamp_ofw1_image,
+    };
+    use gaia_report::{
+        FleetHtmlArtifacts, FleetMatrixReport, ReleaseExtras, ReleaseVerifyReport,
+        build_firmware_release_with_extras, build_fleet_html, bundle_manifests,
+        check_release_verify, evaluate_fleet_policy, report_release_html, verify_firmware_bundle,
+    };
+    use gaia_size::{
+        STACK_BUDGET_FORMAT, STACK_BUDGET_VERSION, StackBudgetReport, StackBudgetStatus,
+        check_stack_budget,
+    };
+
+    // Build a minimal valid ELF32 LE RISC-V binary with .text, .symtab, .strtab, .stack_sizes.
+    let encode_uleb128 = |mut v: u64| -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+        out
+    };
+    let build_stack_elf32 = |frames: &[(&str, u32, u64)]| -> Vec<u8> {
+        let mut shstrtab = vec![0u8];
+        let add_str = |buf: &mut Vec<u8>, s: &str| -> u32 {
+            let off = buf.len() as u32;
+            buf.extend_from_slice(s.as_bytes());
+            buf.push(0);
+            off
+        };
+        let n_text = add_str(&mut shstrtab, ".text");
+        let n_stack = add_str(&mut shstrtab, ".stack_sizes");
+        let n_symtab = add_str(&mut shstrtab, ".symtab");
+        let n_strtab = add_str(&mut shstrtab, ".strtab");
+        let n_shstr = add_str(&mut shstrtab, ".shstrtab");
+
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 16]; // STN_UNDEF
+        let mut stack_sec = Vec::new();
+        for &(name, addr, bytes) in frames {
+            let off = add_str(&mut strtab, name);
+            symtab.extend_from_slice(&off.to_le_bytes());
+            symtab.extend_from_slice(&addr.to_le_bytes());
+            symtab.extend_from_slice(&64u32.to_le_bytes());
+            symtab.push((1u8 << 4) | 2u8); // STB_GLOBAL | STT_FUNC
+            symtab.push(0);
+            symtab.extend_from_slice(&1u16.to_le_bytes());
+
+            stack_sec.extend_from_slice(&addr.to_le_bytes());
+            stack_sec.extend_from_slice(&encode_uleb128(bytes));
+        }
+        let text = vec![0x13u8; 512];
+
+        let mut buf = vec![0u8; 52];
+        buf[0..4].copy_from_slice(b"\x7fELF");
+        buf[4] = 1; // ELF32
+        buf[5] = 1; // LE
+        buf[6] = 1;
+        buf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        buf[18..20].copy_from_slice(&243u16.to_le_bytes()); // EM_RISCV
+        buf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        buf[40..42].copy_from_slice(&52u16.to_le_bytes());
+        buf[46..48].copy_from_slice(&40u16.to_le_bytes());
+        buf[48..50].copy_from_slice(&6u16.to_le_bytes());
+        buf[50..52].copy_from_slice(&5u16.to_le_bytes());
+
+        let append = |b: &mut Vec<u8>, d: &[u8]| -> (u32, u32) {
+            while !b.len().is_multiple_of(4) {
+                b.push(0);
+            }
+            let off = b.len() as u32;
+            b.extend_from_slice(d);
+            (off, d.len() as u32)
+        };
+        let (o_text, l_text) = append(&mut buf, &text);
+        let (o_stack, l_stack) = append(&mut buf, &stack_sec);
+        let (o_sym, l_sym) = append(&mut buf, &symtab);
+        let (o_str, l_str) = append(&mut buf, &strtab);
+        let (o_shstr, l_shstr) = append(&mut buf, &shstrtab);
+
+        while !buf.len().is_multiple_of(4) {
+            buf.push(0);
+        }
+        let shoff = buf.len() as u32;
+        buf[32..36].copy_from_slice(&shoff.to_le_bytes());
+
+        let push_sh = |b: &mut Vec<u8>,
+                       name: u32,
+                       ty: u32,
+                       flags: u32,
+                       addr: u32,
+                       off: u32,
+                       size: u32,
+                       link: u32,
+                       entsize: u32| {
+            b.extend_from_slice(&name.to_le_bytes());
+            b.extend_from_slice(&ty.to_le_bytes());
+            b.extend_from_slice(&flags.to_le_bytes());
+            b.extend_from_slice(&addr.to_le_bytes());
+            b.extend_from_slice(&off.to_le_bytes());
+            b.extend_from_slice(&size.to_le_bytes());
+            b.extend_from_slice(&link.to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&4u32.to_le_bytes());
+            b.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_sh(&mut buf, 0, 0, 0, 0, 0, 0, 0, 0);
+        push_sh(&mut buf, n_text, 1, 0x6, 0x4000_0000, o_text, l_text, 0, 0);
+        push_sh(&mut buf, n_stack, 1, 0, 0, o_stack, l_stack, 0, 0);
+        push_sh(&mut buf, n_symtab, 2, 0, 0, o_sym, l_sym, 4, 16);
+        push_sh(&mut buf, n_strtab, 3, 0, 0, o_str, l_str, 0, 0);
+        push_sh(&mut buf, n_shstr, 3, 0, 0, o_shstr, l_shstr, 0, 0);
+        buf
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let elf_bytes = build_stack_elf32(&[
+        (
+            "_ZN6vision10decode_tag17h1111111111111111E",
+            0x4000_0000,
+            1536,
+        ),
+        ("_RNvCs1234_3dsp9fft_frame", 0x4000_0100, 768),
+        ("isr_tick", 0x4000_0200, 96),
+    ]);
+    let elf_dir = root.join("elf-tree");
+    std::fs::create_dir_all(elf_dir.join("bin")).expect("mkdir elf");
+    let elf_path = elf_dir.join("bin/fw.elf");
+    std::fs::write(&elf_path, &elf_bytes).expect("write elf");
+
+    let raw_v1: Vec<u8> = (0..(20 * 1024 - 40))
+        .map(|i| ((i * 19 + 5) & 0xFF) as u8)
+        .collect();
+    let mut raw_v2 = raw_v1.clone();
+    for b in &mut raw_v2[4096..4160] {
+        *b ^= 0xA5;
+    }
+    let (v1_bytes, _) =
+        stamp_ofw1_image(&raw_v1, "mcu-rv32", 1, 2, 1, Ofw1Location::Trailer).expect("v1");
+    let (v2_bytes, _) =
+        stamp_ofw1_image(&raw_v2, "mcu-rv32", 1, 2, 2, Ofw1Location::Trailer).expect("v2");
+    let v1_path = root.join("fw-v1.bin");
+    let v2_path = root.join("fw-v2.bin");
+    std::fs::write(&v1_path, &v1_bytes).expect("write v1");
+    std::fs::write(&v2_path, &v2_bytes).expect("write v2");
+
+    let run_pipeline = |store_dir: &Path| {
+        let store = Store::open(store_dir).expect("store");
+        let sp = store_dir.display().to_string();
+        let elf_art = Artifact {
+            kind: ArtifactKind::parse("elf"),
+            object: store.put_file(&elf_path).expect("put elf").into(),
+        };
+        let a_v1 = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&v1_path).expect("put v1").into(),
+        };
+        let a_v2 = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&v2_path).expect("put v2").into(),
+        };
+
+        // 1) Stack budget gate
+        let (sb_json, sb_md, sb_svg) =
+            check_stack_budget(&sp, elf_art, 2048, 1024, true, 10, &Ctx::new())
+                .expect("check stack budget");
+
+        // 2) OTA delta + bundle + verify chain gate
+        let (delta_tree, _) =
+            firmware_ota_delta(&sp, a_v1.clone(), a_v2.clone(), 4096, &Ctx::new())
+                .expect("ota delta");
+        let (_, ota_bundle_man) = firmware_ota_bundle(
+            &sp,
+            a_v2.clone(),
+            "mcu_rv",
+            "riscv32imac-unknown-none-elf",
+            "1.1.0",
+            4096,
+            &Ctx::new(),
+        )
+        .expect("ota bundle");
+        let (chain_json, chain_md) = check_ota_verify_chain(
+            &sp,
+            a_v1,
+            delta_tree,
+            a_v2.clone(),
+            Some(&ota_bundle_man),
+            "1.0.0",
+            "",
+            true,
+            &Ctx::new(),
+        )
+        .expect("ota verify chain");
+
+        // 3) Release + verify + release-html + fleet-policy + fleet-html
+        let fw_man_path = store_dir.join("fw-man.json");
+        let elf_sha = gaia_store::Digest::of_bytes(&elf_bytes).hex();
+        let img_sha = gaia_store::Digest::of_bytes(&v2_bytes).hex();
+        std::fs::write(
+            &fw_man_path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.firmware-manifest",
+                "version": 1,
+                "target_triple": "riscv32imac-unknown-none-elf",
+                "chip": "rv32-soc",
+                "elf": {
+                    "path": "bin/fw.elf",
+                    "size_bytes": elf_bytes.len() as u64,
+                    "sha256": elf_sha,
+                    "text_bytes": 512,
+                    "rodata_bytes": 0,
+                    "data_bytes": 0,
+                    "bss_bytes": 0,
+                    "flash_bytes": 512,
+                    "ram_bytes": 0
+                },
+                "image": {
+                    "kind": "bin",
+                    "size_bytes": v2_bytes.len() as u64,
+                    "sha256": img_sha
+                }
+            }))
+            .expect("man json"),
+        )
+        .expect("w man");
+        let fw_man = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&fw_man_path).expect("put fw man").into(),
+        };
+        let (bun, sum) = bundle_manifests(&sp, "stack-ota-demo", "mcu_rv", &[fw_man], &Ctx::new())
+            .expect("bundle");
+        let bun_ver = verify_firmware_bundle(
+            &sp,
+            &bun,
+            "mcu_rv",
+            std::slice::from_ref(&a_v2),
+            0,
+            0,
+            &Ctx::new(),
+        )
+        .expect("bun ver");
+        let (rel, sums_art) = build_firmware_release_with_extras(
+            &sp,
+            &bun,
+            &sum,
+            &bun_ver,
+            "mcu_rv",
+            &[a_v2],
+            &ReleaseExtras {
+                stack_budget: Some(&sb_json),
+                stack_budget_svg: Some(&sb_svg),
+                ..Default::default()
+            },
+            &Ctx::new(),
+        )
+        .expect("release");
+        let rel_ver =
+            check_release_verify(&sp, rel.clone(), None, None, &Ctx::new()).expect("rel ver");
+        let (pol, _) = evaluate_fleet_policy(
+            &sp,
+            "stack-ota-demo",
+            &[rel_ver.clone(), sb_json.clone(), chain_json.clone()],
+            "gaia.release-verify,gaia.stack-budget,gaia.ota-verify-chain",
+            true,
+            &Ctx::new(),
+        )
+        .expect("policy");
+        let rel_html = report_release_html(
+            &sp,
+            rel,
+            Some(&pol),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &Ctx::new(),
+        )
+        .expect("release html");
+
+        let matrix = FleetMatrixReport {
+            format: "gaia.fleet-matrix".into(),
+            version: 1,
+            product: "stack-ota-demo".into(),
+            target_count: 1,
+            total_text_bytes: 512,
+            total_rodata_bytes: 0,
+            total_data_bytes: 0,
+            total_bss_bytes: 0,
+            total_flash_bytes: 512,
+            total_ram_bytes: 0,
+            total_image_bytes: v2_bytes.len() as u64,
+            flash_manifest_present: false,
+            ota_manifest_present: true,
+            sbom_present: false,
+            clip_manifest_present: false,
+            elf_repro_reproducible: None,
+            fleet_budget_passed: None,
+            bench_passed: None,
+            targets: Vec::new(),
+        };
+        let mat_path = store_dir.join("mat.json");
+        std::fs::write(&mat_path, serde_json::to_vec(&matrix).expect("mat json")).expect("w mat");
+        let mat_art = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&mat_path).expect("put mat").into(),
+        };
+        let fleet_html = build_fleet_html(
+            &sp,
+            &mat_art,
+            &FleetHtmlArtifacts {
+                policy_report: Some(&pol),
+                target_reports: &[rel_ver.clone(), sb_json.clone(), sb_svg.clone()],
+                sha256sums: Some(&sums_art),
+                ..Default::default()
+            },
+            &Ctx::new(),
+        )
+        .expect("fleet html");
+
+        (
+            sb_json, sb_md, sb_svg, chain_json, chain_md, rel_ver, pol, rel_html, fleet_html,
+        )
+    };
+
+    let a = run_pipeline(&root.join("store-a"));
+    let b = run_pipeline(&root.join("store-b"));
+    assert_eq!(a.0.object, b.0.object, "stack-budget JSON reproducible");
+    assert_eq!(a.1.object, b.1.object, "stack-budget MD reproducible");
+    assert_eq!(a.2.object, b.2.object, "stack-budget SVG reproducible");
+    assert_eq!(a.3.object, b.3.object, "ota-verify-chain JSON reproducible");
+    assert_eq!(a.4.object, b.4.object, "ota-verify-chain MD reproducible");
+    assert_eq!(a.5.object, b.5.object, "release-verify reproducible");
+    assert_eq!(a.6.object, b.6.object, "fleet-policy reproducible");
+    assert_eq!(a.7.object, b.7.object, "release-html reproducible");
+    assert_eq!(a.8.object, b.8.object, "fleet-html reproducible");
+
+    let sa = Store::open(root.join("store-a")).expect("open a");
+    let sb_rep: StackBudgetReport = serde_json::from_slice(
+        &std::fs::read(a.0.object.path_in(&sa).expect("sb")).expect("read sb"),
+    )
+    .expect("parse sb");
+    assert_eq!(sb_rep.format, STACK_BUDGET_FORMAT);
+    assert_eq!(sb_rep.version, STACK_BUDGET_VERSION);
+    assert!(sb_rep.passed);
+    assert_eq!(sb_rep.status, StackBudgetStatus::Ok);
+    assert_eq!(sb_rep.max_stack_bytes, 1536);
+    assert_eq!(sb_rep.top_functions[0].crate_name, "vision");
+
+    let ch_rep: OtaVerifyChainReport = serde_json::from_slice(
+        &std::fs::read(a.3.object.path_in(&sa).expect("ch")).expect("read ch"),
+    )
+    .expect("parse ch");
+    assert_eq!(ch_rep.format, OTA_VERIFY_CHAIN_FORMAT);
+    assert_eq!(ch_rep.version, OTA_VERIFY_CHAIN_VERSION);
+    assert!(ch_rep.verified);
+    assert!(ch_rep.bit_for_bit_match);
+    assert!(ch_rep.crc32c_all_blocks_verified);
+    assert_eq!(ch_rep.version_comparison, VersionComparison::Upgrade);
+
+    let rv_rep: ReleaseVerifyReport = serde_json::from_slice(
+        &std::fs::read(a.5.object.path_in(&sa).expect("rv")).expect("read rv"),
+    )
+    .expect("parse rv");
+    assert!(rv_rep.stack_budget_verified);
+    assert!(rv_rep.stack_budget_svg_verified);
+
+    let rhtml =
+        std::fs::read_to_string(a.7.object.path_in(&sa).expect("rh")).expect("read rel html");
+    assert!(rhtml.contains("STACK: PASS (max 1536 B)"));
+    assert!(rhtml.contains("ELF Stack Frame Budget"));
+    assert!(rhtml.contains("Gaia ELF Stack Frame Budget"));
+    assert!(!rhtml.contains("<script"));
+    assert!(!rhtml.contains("http://"));
+    assert!(!rhtml.contains("https://"));
+
+    let fhtml =
+        std::fs::read_to_string(a.8.object.path_in(&sa).expect("fh")).expect("read fleet html");
+    assert!(fhtml.contains("STACK: PASS (1/1)"));
+    assert!(fhtml.contains("stack-budget"));
+    assert!(fhtml.contains("ELF Stack Frame Budget Rollup"));
+    assert!(fhtml.contains("gaia.ota-verify-chain"));
+    assert!(!fhtml.contains("<script"));
+    assert!(!fhtml.contains("http://"));
+    assert!(!fhtml.contains("https://"));
+
+    // Fail-closed checks: stack overrun & OTA anti-downgrade.
+    let sp_a = root.join("store-a").display().to_string();
+    let elf_art = Artifact {
+        kind: ArtifactKind::parse("elf"),
+        object: sa.put_file(&elf_path).expect("put elf").into(),
+    };
+    let err_stack = check_stack_budget(&sp_a, elf_art, 1024, 512, true, 10, &Ctx::new())
+        .expect_err("1536 B frame > 1024 B cap must fail closed");
+    assert!(err_stack.to_string().contains("1536 B"), "{err_stack}");
+
+    let a_v1 = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: sa.put_file(&v1_path).expect("put v1").into(),
+    };
+    let a_v2 = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: sa.put_file(&v2_path).expect("put v2").into(),
+    };
+    let (delta_tree, _) =
+        firmware_ota_delta(&sp_a, a_v1.clone(), a_v2.clone(), 4096, &Ctx::new()).expect("delta");
+    let err_down = check_ota_verify_chain(
+        &sp_a,
+        a_v1,
+        delta_tree,
+        a_v2,
+        None,
+        "2.0.0",
+        "1.9.9",
+        true,
+        &Ctx::new(),
+    )
+    .expect_err("downgrade must fail closed");
+    assert!(
+        err_down.to_string().contains("older than baseline"),
+        "{err_down}"
+    );
+}
