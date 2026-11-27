@@ -9,6 +9,7 @@
 //! - `fleet-manifest.json` (`gaia.firmware-bundle` v1)
 //! - `fleet-summary.md` (fleet Markdown summary table)
 //! - `images/<name>.<kind>` (every verified packed image, sorted by name)
+//! - `sbom.json` (optional `gaia.cargo-sbom` v1, when `sbom` input is wired)
 //!
 //! Zero host paths, zero timestamps, fixed file permissions (`0o644` files,
 //! `0o755` directories), fan-in order independent, and byte-identical across
@@ -16,6 +17,7 @@
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
 use crate::bundle_check::{BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport};
+use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -27,7 +29,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 2;
+const RECIPE_VERSION: u32 = 3;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 
@@ -68,14 +70,16 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
 }
 
 /// Assembles `fleet-manifest.json`, `fleet-summary.md`, `bundle-verify.json`,
-/// verified packed `images/<name>.<kind>`, and a canonical sorted `SHA256SUMS`
-/// into one content-addressed release `Tree`, plus the standalone `sha256sums`
+/// verified packed `images/<name>.<kind>`, optional `sbom.json`
+/// (`gaia.cargo-sbom` v1), and a canonical sorted `SHA256SUMS` into one
+/// content-addressed release `Tree`, plus the standalone `sha256sums`
 /// `Artifact` for direct signing with `gaia.sign`.
 #[node(
     id = "gaia.report.firmware-release",
-    inputs(store, bundle, summary, verify, names, images),
+    inputs(store, bundle, summary, verify, names, images, sbom),
     outputs(release, sha256sums)
 )]
+#[allow(clippy::too_many_arguments)]
 pub fn report_firmware_release(
     store: &str,
     bundle: Artifact,
@@ -83,13 +87,16 @@ pub fn report_firmware_release(
     verify: Artifact,
     names: &str,
     images: FanIn<'_, Artifact>,
+    sbom: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
-    build_firmware_release(store, &bundle, &summary, &verify, names, &list, cx)
+    build_firmware_release(store, &bundle, &summary, &verify, names, &list, sbom, cx)
 }
 
-/// [`report_firmware_release`] on a slice of packed image artifacts.
+/// [`report_firmware_release`] on a slice of packed image artifacts and an
+/// optional Cargo SBOM artifact.
+#[allow(clippy::too_many_arguments)]
 pub fn build_firmware_release(
     store: &str,
     bundle: &Artifact,
@@ -97,6 +104,7 @@ pub fn build_firmware_release(
     verify: &Artifact,
     names: &str,
     images: &[Artifact],
+    sbom: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -192,10 +200,33 @@ pub fn build_firmware_release(
         }
     }
 
+    let sbom_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(sbom_art) = sbom {
+        let obj = sbom_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`sbom` artifact is not in the store".into()))?;
+        let raw =
+            std::fs::read(store.path(&obj)).map_err(|e| fail(format!("reading sbom: {e}")))?;
+        let parsed: CargoSbom =
+            serde_json::from_slice(&raw).map_err(|e| fail(format!("parsing sbom: {e}")))?;
+        if parsed.format != SBOM_FORMAT || parsed.version != SBOM_VERSION {
+            return Err(fail(format!(
+                "sbom has format `{}` version {}, expected `{SBOM_FORMAT}` version {SBOM_VERSION}",
+                parsed.format, parsed.version
+            )));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
         .input("verify", verify_obj.digest);
+    if let Some((sbom_obj, _)) = &sbom_checked {
+        key = key.input("sbom", sbom_obj.digest);
+    }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
             .config(&format!("image.{idx}.name"), name)
@@ -244,6 +275,11 @@ pub fn build_firmware_release(
 
             write_file_0644(&root.join("bundle-verify.json"), &verify_raw).map_err(fail)?;
             checksums.insert("bundle-verify.json".into(), verify_obj.digest.hex());
+
+            if let Some((sbom_obj, sbom_raw)) = &sbom_checked {
+                write_file_0644(&root.join("sbom.json"), sbom_raw).map_err(fail)?;
+                checksums.insert("sbom.json".into(), sbom_obj.digest.hex());
+            }
 
             let mut sorted_entries: Vec<&_> = parsed_bundle.images.iter().collect();
             sorted_entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -426,6 +462,7 @@ mod tests {
             &ver_a,
             "alpha,beta",
             &[img1_a.clone(), img2_a.clone()],
+            None,
             &Ctx::new(),
         )
         .expect("release a1");
@@ -436,6 +473,7 @@ mod tests {
             &ver_a,
             "beta,alpha",
             &[img2_a.clone(), img1_a.clone()],
+            None,
             &Ctx::new(),
         )
         .expect("release a2 reversed");
@@ -450,6 +488,7 @@ mod tests {
             &ver_b,
             "alpha beta",
             &[img1_b, img2_b],
+            None,
             &Ctx::new(),
         )
         .expect("release b");
@@ -519,13 +558,61 @@ mod tests {
             &sum_a,
             &stale_art,
             "alpha,beta",
-            &[img1_a, img2_a],
+            &[img1_a.clone(), img2_a.clone()],
+            None,
             &Ctx::new(),
         )
         .expect_err("stale verify must fail");
         assert!(
             err.to_string().contains("verify report is for bundle"),
             "{err}"
+        );
+
+        // Optional SBOM artifact is included as sbom.json inside release/ and covered by SHA256SUMS.
+        let lock_dir = work.path().join("lock-src");
+        std::fs::create_dir_all(&lock_dir).expect("mkdir");
+        std::fs::write(
+            lock_dir.join("Cargo.lock"),
+            "version = 4\n[[package]]\nname = \"fw\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write lock");
+        let lock_tree = Tree {
+            object: store_a.put_tree(&lock_dir).expect("put tree").into(),
+            entries: Vec::new(),
+        };
+        let (sbom_art, _) =
+            crate::sbom::report_cargo_sbom(&sa, lock_tree, "", &Ctx::new()).expect("sbom");
+        let (rel_sbom, sums_sbom) = build_firmware_release(
+            &sa,
+            &bun_a,
+            &sum_a,
+            &ver_a,
+            "alpha,beta",
+            &[img1_a.clone(), img2_a.clone()],
+            Some(&sbom_art),
+            &Ctx::new(),
+        )
+        .expect("release with sbom");
+        let sbom_root = rel_sbom.object.path_in(&store_a).expect("in store");
+        assert!(sbom_root.join("sbom.json").is_file());
+        let sbom_sums = std::fs::read_to_string(sums_sbom.object.path_in(&store_a).expect("sums"))
+            .expect("read");
+        assert!(sbom_sums.contains("  sbom.json\n"), "{sbom_sums}");
+        assert_eq!(sbom_sums.lines().count(), 6, "{sbom_sums}");
+
+        // Passing a non-SBOM JSON as `sbom` fails cleanly.
+        assert!(
+            build_firmware_release(
+                &sa,
+                &bun_a,
+                &sum_a,
+                &ver_a,
+                "alpha,beta",
+                &[img1_a, img2_a],
+                Some(&bun_a),
+                &Ctx::new(),
+            )
+            .is_err()
         );
     }
 }

@@ -12,12 +12,13 @@ use gaia_firmware_elf::{
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
-    BundleVerifyReport, CargoSbom, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FirmwareBundle,
-    FleetSizeDiff, PackageSourceKind, SBOM_FORMAT, SBOM_VERSION, build_firmware_release,
-    bundle_manifests, report_cargo_sbom, size_fleet_diff, verify_firmware_bundle,
+    BundleVerifyReport, CargoSbom, CargoSbomDiff, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
+    FirmwareBundle, FleetSizeDiff, PackageSourceKind, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION,
+    SBOM_FORMAT, SBOM_VERSION, build_firmware_release, bundle_manifests, report_cargo_sbom,
+    report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
-use gaia_sign::{sign, verify};
+use gaia_sign::{sign, verify, verify_key};
 use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -1102,6 +1103,7 @@ uf2_family_id = 0
         &verify_art,
         "cortex_node,riscv_node",
         &[img_arm.clone(), img_rv.clone()],
+        None,
         &Ctx::new(),
     )
     .expect("gaia.report.firmware-release store a");
@@ -1137,6 +1139,7 @@ uf2_family_id = 0
         &ver_b,
         "riscv_node,cortex_node",
         &[img_rv_b, img_arm_b],
+        None,
         &Ctx::new(),
     )
     .expect("gaia.report.firmware-release store b");
@@ -1571,6 +1574,7 @@ target_triple = "riscv32imac-unknown-none-elf"
             &ver,
             "cortex_node,riscv_node",
             &[img_arm, img_rv],
+            None,
             &Ctx::new(),
         )
         .expect("release v1");
@@ -2324,4 +2328,230 @@ trusted = "{trusted_key}"
     let untrusted =
         run_build(&root.join("d/store"), true).expect_err("untrusted key must fail gaia.verify");
     assert!(untrusted.contains("is not trusted"), "{untrusted}");
+}
+
+#[test]
+fn firmware_release_with_cargo_sbom_and_sbom_diff_gates() {
+    let secret = SecretKey::from_seed(&[55; 32], [5, 4, 3, 2, 1, 0, 9, 8]);
+    if in_signing_child(
+        "firmware_fleet::firmware_release_with_cargo_sbom_and_sbom_diff_gates",
+        &secret.to_file(),
+    ) {
+        return;
+    }
+
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    // Build a real firmware image via mcu-firmware-prebuilt (empty PATH, zero external tools).
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board");
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 128, 32, 256),
+    )
+    .expect("elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "sbom-release-e2e"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+"#,
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "build failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = build(&store_a_path);
+    let out_b = build(&store_b_path);
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    // Generate v1 SBOM from the real workspace Cargo.lock and v2 SBOM with an added git crate.
+    let real_lock = std::fs::read_to_string(repo().join("Cargo.lock")).expect("read Cargo.lock");
+    let v2_lock = format!(
+        "{real_lock}\n[[package]]\nname = \"extra-git-driver\"\nversion = \"0.1.0\"\nsource = \"git+https://example.com/org/driver.git?rev=deadbeef#deadbeef\"\n"
+    );
+    let lock_v1_dir = root.join("lock-v1");
+    let lock_v2_dir = root.join("lock-v2");
+    std::fs::create_dir_all(&lock_v1_dir).expect("mkdir v1");
+    std::fs::create_dir_all(&lock_v2_dir).expect("mkdir v2");
+    std::fs::write(lock_v1_dir.join("Cargo.lock"), &real_lock).expect("write v1");
+    std::fs::write(lock_v2_dir.join("Cargo.lock"), &v2_lock).expect("write v2");
+
+    let make_sbom_in = |store: &Store, sp: &str, dir: &Path| {
+        let tree = Tree {
+            object: store.put_tree(dir).expect("put tree").into(),
+            entries: Vec::new(),
+        };
+        report_cargo_sbom(sp, tree, "", &Ctx::new())
+            .expect("sbom")
+            .0
+    };
+    let sbom_v1_a = make_sbom_in(&store_a, &sa, &lock_v1_dir);
+    let sbom_v2_a = make_sbom_in(&store_a, &sa, &lock_v2_dir);
+    let sbom_v1_b = make_sbom_in(&store_b, &sb, &lock_v1_dir);
+    let sbom_v2_b = make_sbom_in(&store_b, &sb, &lock_v2_dir);
+
+    // 1) gaia.report.sbom-diff: cross-store reproducibility + CI policy gate refusal.
+    let (diff_a, md_a) = report_sbom_diff(
+        &sa,
+        sbom_v1_a.clone(),
+        sbom_v2_a.clone(),
+        false,
+        false,
+        &Ctx::new(),
+    )
+    .expect("sbom diff a");
+    let (diff_b, md_b) =
+        report_sbom_diff(&sb, sbom_v1_b.clone(), sbom_v2_b, false, false, &Ctx::new())
+            .expect("sbom diff b");
+    assert_eq!(diff_a.object, diff_b.object);
+    assert_eq!(md_a.object, md_b.object);
+
+    let parsed_diff: CargoSbomDiff = serde_json::from_slice(
+        &std::fs::read(diff_a.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("diff json");
+    assert_eq!(parsed_diff.format, SBOM_DIFF_FORMAT);
+    assert_eq!(parsed_diff.version, SBOM_DIFF_VERSION);
+    assert_eq!(parsed_diff.added.len(), 1);
+    assert_eq!(parsed_diff.added[0].name, "extra-git-driver");
+    assert_eq!(parsed_diff.added[0].source_kind, PackageSourceKind::Git);
+    assert!(parsed_diff.removed.is_empty());
+
+    let gate_err = report_sbom_diff(&sa, sbom_v1_a.clone(), sbom_v2_a, true, true, &Ctx::new())
+        .expect_err("new git dep + added crate must fail strict SBOM policy");
+    let gate_msg = gate_err.to_string();
+    assert!(
+        gate_msg.contains("fail_on_added_crates")
+            && gate_msg.contains("fail_on_new_git_deps")
+            && gate_msg.contains("extra-git-driver@0.1.0"),
+        "{gate_msg}"
+    );
+
+    // 2) Wire optional sbom into gaia.report.firmware-release across fresh stores -> sbom.json
+    //    is included in release/ and covered by canonical SHA256SUMS + gaia.sign / gaia.verify.key!
+    let make_release =
+        |store: &Store, sp: &str, out: &BTreeMap<String, PathBuf>, sbom: &Artifact| {
+            let m = artifact_from_store_file(store, "manifest", &out["cortex_node.manifest"]);
+            let img = artifact_from_store_file(store, "bin", &out["cortex_node.image"]);
+            let (bun, sum) =
+                bundle_manifests(sp, "sbom-release-e2e", "cortex_node", &[m], &Ctx::new())
+                    .expect("bundle");
+            let ver = verify_firmware_bundle(
+                sp,
+                &bun,
+                "cortex_node",
+                std::slice::from_ref(&img),
+                0,
+                0,
+                &Ctx::new(),
+            )
+            .expect("verify");
+            build_firmware_release(
+                sp,
+                &bun,
+                &sum,
+                &ver,
+                "cortex_node",
+                &[img],
+                Some(sbom),
+                &Ctx::new(),
+            )
+            .expect("release with sbom")
+        };
+
+    let (rel_a, sums_a) = make_release(&store_a, &sa, &out_a, &sbom_v1_a);
+    let (rel_b, sums_b) = make_release(&store_b, &sb, &out_b, &sbom_v1_b);
+    assert_eq!(rel_a.object, rel_b.object);
+    assert_eq!(sums_a.object, sums_b.object);
+
+    let rel_root = rel_a.object.path_in(&store_a).expect("release in store");
+    let rel_sbom_bytes = std::fs::read(rel_root.join("sbom.json")).expect("release/sbom.json");
+    let orig_sbom_bytes =
+        std::fs::read(sbom_v1_a.object.path_in(&store_a).expect("sbom in store")).expect("orig");
+    assert_eq!(rel_sbom_bytes, orig_sbom_bytes);
+    let sums_text =
+        std::fs::read_to_string(sums_a.object.path_in(&store_a).expect("sums in store"))
+            .expect("sums");
+    assert!(sums_text.contains("  sbom.json\n"), "{sums_text}");
+
+    let pub_line = secret.public().to_line();
+    let sig_a = sign(
+        &sa,
+        sums_a.clone(),
+        &pub_line,
+        "GAIA_TEST_FLEET_SIGNING_KEY",
+        &Ctx::new(),
+    )
+    .expect("sign SHA256SUMS covering sbom.json");
+    let sig_b = sign(
+        &sb,
+        sums_b,
+        &pub_line,
+        "GAIA_TEST_FLEET_SIGNING_KEY",
+        &Ctx::new(),
+    )
+    .expect("sign store b");
+    assert_eq!(sig_a.object, sig_b.object);
+    let checked = verify_key(&sa, sums_a.clone(), sig_a, &pub_line, &Ctx::new())
+        .expect("verify SHA256SUMS signature");
+    assert_eq!(checked.object, sums_a.object);
 }
