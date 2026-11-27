@@ -1788,3 +1788,239 @@ target_triple = "riscv32imac-unknown-none-elf"
         "{zero_err}"
     );
 }
+
+#[test]
+fn firmware_fleet_recipe_plans_builds_reproduces_and_gates_budgets() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 128, 32, 256),
+    )
+    .expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 192, 16, 128),
+    )
+    .expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "fleet-recipe-e2e"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-generic"
+target_triple = "riscv32imac-unknown-none-elf"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+recipe = "firmware-fleet"
+
+[images.settings]
+max_total_flash_bytes = 1024
+max_total_ram_bytes = 1024
+"#,
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    // 1) `gaia plan` wires fan-in edges from prior images into fleet::bundle/verify/release.
+    let plan = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "plan",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("plan-store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia plan");
+    assert!(
+        plan.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan_stdout = String::from_utf8_lossy(&plan.stdout);
+    assert!(plan_stdout.contains("fleet::bundle"), "{plan_stdout}");
+    assert!(plan_stdout.contains("fleet::verify"), "{plan_stdout}");
+    assert!(plan_stdout.contains("fleet::release"), "{plan_stdout}");
+    assert!(
+        plan_stdout.contains("cortex_node::manifest.manifest -> fleet::bundle.manifests0"),
+        "{plan_stdout}"
+    );
+    assert!(
+        plan_stdout.contains("riscv_node::manifest.manifest -> fleet::bundle.manifests1"),
+        "{plan_stdout}"
+    );
+    assert!(!root.join("plan-store").exists(), "plan touched store");
+
+    // 2) `gaia build` with empty PATH builds the entire multi-board fleet + release tree reproducibly.
+    let run_build = |store: &Path, extra: &[&str]| -> Result<BTreeMap<String, PathBuf>, String> {
+        let mut args = vec![
+            "build".to_string(),
+            "product.toml".to_string(),
+            "--recipes".to_string(),
+            recipes_dir.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|s| (*s).to_string()));
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(&args)
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        if !out.status.success() {
+            return Err(format!(
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        Ok(map)
+    };
+
+    let out_a = run_build(&root.join("a/store"), &[]).expect("build a");
+    let out_b = run_build(&root.join("b/store"), &[]).expect("build b");
+
+    let bundle_a = std::fs::read(&out_a["fleet.bundle"]).expect("bundle a");
+    let bundle_b = std::fs::read(&out_b["fleet.bundle"]).expect("bundle b");
+    assert_eq!(bundle_a, bundle_b);
+    let parsed: FirmwareBundle = serde_json::from_slice(&bundle_a).expect("bundle json");
+    assert_eq!(parsed.format, BUNDLE_FORMAT);
+    assert_eq!(parsed.version, BUNDLE_VERSION);
+    assert_eq!(parsed.product, "fleet-recipe-e2e");
+    assert_eq!(parsed.totals.image_count, 2);
+    assert_eq!(parsed.totals.flash_bytes, 160 + 208);
+    assert_eq!(parsed.totals.ram_bytes, 288 + 144);
+
+    let sum_a = std::fs::read_to_string(&out_a["fleet.summary"]).expect("summary a");
+    let sum_b = std::fs::read_to_string(&out_b["fleet.summary"]).expect("summary b");
+    assert_eq!(sum_a, sum_b);
+    assert!(sum_a.contains("# Firmware Fleet Manifest: fleet-recipe-e2e"));
+    assert!(!sum_a.contains(&root.display().to_string()));
+
+    let ver_a: BundleVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.verify"]).expect("verify a"))
+            .expect("verify json");
+    assert!(ver_a.verified);
+    assert_eq!(ver_a.image_count, 2);
+
+    let sums_a = std::fs::read_to_string(&out_a["fleet.sha256sums"]).expect("sums a");
+    let sums_b = std::fs::read_to_string(&out_b["fleet.sha256sums"]).expect("sums b");
+    assert_eq!(sums_a, sums_b);
+    let rel_sums = std::fs::read_to_string(out_a["fleet.release"].join("SHA256SUMS"))
+        .expect("release/SHA256SUMS");
+    assert_eq!(sums_a, rel_sums);
+    assert!(
+        out_a["fleet.release"]
+            .join("images/cortex_node.bin")
+            .is_file()
+    );
+    assert!(
+        out_a["fleet.release"]
+            .join("images/riscv_node.bin")
+            .is_file()
+    );
+
+    // 3) Tightening fleet flash budget fails cleanly at build time.
+    let tight_product = std::fs::read_to_string(root.join("product.toml"))
+        .expect("read product")
+        .replace(
+            "max_total_flash_bytes = 1024",
+            "max_total_flash_bytes = 200",
+        );
+    std::fs::write(root.join("product.toml"), tight_product).expect("write tight product");
+    let err = run_build(&root.join("c/store"), &[]).expect_err("over fleet flash cap must fail");
+    assert!(
+        err.contains("fleet total flash is 368 bytes, over max_total_flash_bytes (200)"),
+        "{err}"
+    );
+
+    // 4) A product with only `firmware-fleet` (no prior firmware images) fails cleanly at plan time.
+    std::fs::write(
+        root.join("empty-fleet.toml"),
+        "version = 1\nname = \"empty-fleet\"\n[[images]]\nname = \"fleet\"\nboard = \"boards/arm-mcu/board.toml\"\nrecipe = \"firmware-fleet\"\n",
+    )
+    .expect("empty fleet");
+    let bad_plan = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "plan",
+            "empty-fleet.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("d/store"))
+        .env("PATH", "")
+        .output()
+        .expect("plan empty fleet");
+    assert!(!bad_plan.status.success(), "empty fleet must fail plan");
+    let bad_stderr = String::from_utf8_lossy(&bad_plan.stderr);
+    assert!(
+        bad_stderr.contains("aggregates outputs")
+            && bad_stderr.contains("none of the 0 prior image(s)"),
+        "{bad_stderr}"
+    );
+}

@@ -1,0 +1,59 @@
+# Aggregates prior firmware images in a multi-board product into one
+# deterministic fleet manifest (`fleet-manifest.json`), Markdown summary
+# (`fleet-summary.md`), bundle integrity and budget check
+# (`bundle-verify.json`), content-addressed release tree (`release/`), and
+# standalone `SHA256SUMS` artifact ready for `gaia.sign`.
+#
+# Place this image after the board firmware images (`esp-flash`,
+# `esp-flash-prebuilt`, `mcu-firmware`, or `mcu-firmware-prebuilt`) in
+# `product.toml`; `fleet.manifest` and `fleet.image` fan in every prior image
+# that emits both `manifest` and `image`, in declaration order.
+version = 1
+name = "firmware-fleet"
+description = "Aggregates prior firmware images' manifests and packed images into a verified fleet manifest, Markdown summary, and content-addressed release tree with SHA256SUMS."
+
+[stages]
+bundle = "gaia.report.firmware-bundle"
+verify = "gaia.check.firmware-bundle"
+release = "gaia.report.firmware-release"
+
+[[connects]]
+from = "bundle.bundle"
+to = "verify.bundle"
+
+[[connects]]
+from = "bundle.bundle"
+to = "release.bundle"
+
+[[connects]]
+from = "bundle.summary"
+to = "release.summary"
+
+[[connects]]
+from = "verify.report"
+to = "release.verify"
+
+[inputs]
+"fleet.manifest" = ["bundle.manifests"]
+"fleet.image" = ["verify.images", "release.images"]
+"fleet-names" = ["bundle.names", "verify.names", "release.names"]
+"fleet-product" = ["bundle.product"]
+
+[outputs]
+bundle = "bundle.bundle"
+summary = "bundle.summary"
+verify = "verify.report"
+release = "release.release"
+sha256sums = "release.sha256sums"
+
+[parameters.max_total_flash_bytes]
+type = "int"
+default = 0
+description = "Optional fleet-wide static flash ceiling in bytes across all images; 0 disables the check."
+sets = ["verify.max_total_flash_bytes"]
+
+[parameters.max_total_ram_bytes]
+type = "int"
+default = 0
+description = "Optional fleet-wide static RAM ceiling in bytes across all images; 0 disables the check."
+sets = ["verify.max_total_ram_bytes"]

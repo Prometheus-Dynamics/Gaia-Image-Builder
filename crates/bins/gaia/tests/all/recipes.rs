@@ -162,6 +162,11 @@ fn every_recipe_plans_for_the_generic_test_board() {
         if recipe.inputs.contains_key("device-trees") {
             continue;
         }
+        // A fleet aggregation recipe fans in outputs from prior images in a
+        // multi-image product: planned and built end-to-end in `firmware_fleet.rs`.
+        if recipe.inputs.keys().any(|k| k.starts_with("fleet.")) {
+            continue;
+        }
         let dir = tempfile::tempdir().expect("tempdir");
         product(dir.path(), &examples, name, recipe);
         let mut args = vec![

@@ -267,6 +267,8 @@ pub(crate) fn wire(
     // The Rust builds that one cargo run can make together, by board.
     let candidates = rust_candidates(loaded, lock, &boards_of);
     let (grouped, mut rust_groups) = rust_groups(&candidates);
+    // Outputs emitted by earlier images, so fleet recipes can fan them in.
+    let mut prior_images: Vec<PriorImage> = Vec::new();
     for (i, image) in loaded.product.images.iter().enumerate() {
         let board = &loaded.boards[image.board.path()];
         let mut builds = Vec::new();
@@ -388,9 +390,11 @@ pub(crate) fn wire(
             lock,
             board,
             product_file: &product_file,
+            product_name: &loaded.product.name,
+            prior_images: &prior_images,
             os,
         };
-        image_recipe(
+        let emitted = image_recipe(
             &mut g,
             &image_in,
             recipes,
@@ -398,6 +402,7 @@ pub(crate) fn wire(
             &mut host_ports,
             &mut inputs,
         )?;
+        prior_images.push((image.name.clone(), emitted));
     }
     for name in setup.inputs.keys() {
         if !g.used_inputs.contains(name) {
@@ -1116,6 +1121,9 @@ fn source_node(
     Ok(node)
 }
 
+type ImageOutputs = BTreeMap<String, (u32, String)>;
+type PriorImage = (String, ImageOutputs);
+
 /// One image and what its recipe's inputs come from.
 struct ImageIn<'a> {
     index: usize,
@@ -1129,6 +1137,9 @@ struct ImageIn<'a> {
     lock: &'a Lock,
     board: &'a gaia_describe::Board,
     product_file: &'a Path,
+    product_name: &'a str,
+    /// Outputs emitted by prior images in declaration order.
+    prior_images: &'a [PriorImage],
     /// Its OS's steps and its merged root filesystem, when it has an OS.
     os: Option<OsNodes>,
 }
@@ -1141,7 +1152,7 @@ fn image_recipe(
     setup: &Setup,
     host_ports: &mut BTreeMap<String, String>,
     inputs: &mut BTreeMap<String, HostInput>,
-) -> Result<(), Error> {
+) -> Result<ImageOutputs, Error> {
     let (i, image, builds, product_file) = (at.index, at.image, at.builds, at.product_file);
     let recipe = recipes
         .get(&image.recipe, product_file)
@@ -1220,8 +1231,52 @@ fn image_recipe(
             (stages[&to.stage], &to.port),
         );
     }
+    let fleet_ports: Vec<&str> = group
+        .inputs
+        .keys()
+        .filter_map(|k| k.strip_prefix("fleet."))
+        .collect();
+    let fleet_matched: Vec<&PriorImage> = if !fleet_ports.is_empty()
+        || group.inputs.contains_key("fleet-names")
+    {
+        let matched: Vec<_> = at
+            .prior_images
+            .iter()
+            .filter(|(_, outs)| fleet_ports.iter().all(|p| outs.contains_key(*p)))
+            .collect();
+        if matched.is_empty() {
+            return Err(Error::at(
+                product_file,
+                format!("images[{i}]"),
+                format!(
+                    "recipe {} aggregates outputs ({}) from prior images in the product, and none of the {} prior image(s) emit all of them",
+                    recipe.name,
+                    fleet_ports.join(", "),
+                    at.prior_images.len()
+                ),
+            ));
+        }
+        matched
+    } else {
+        Vec::new()
+    };
     for (input, ports) in &group.inputs {
-        if input == "build"
+        if let Some(output_name) = input.strip_prefix("fleet.") {
+            for p in ports {
+                for (n, (_, outs)) in fleet_matched.iter().enumerate() {
+                    let (producer, producer_port) = &outs[output_name];
+                    g.edge(
+                        (*producer, producer_port),
+                        (stages[&p.stage], &format!("{}{n}", p.port)),
+                    );
+                }
+            }
+        } else if input == "fleet-names" {
+            let names: Vec<&str> = fleet_matched.iter().map(|(n, _)| n.as_str()).collect();
+            stated(g, &stages, ports, &recipe.file, input, &names.join(","))?;
+        } else if input == "fleet-product" {
+            stated(g, &stages, ports, &recipe.file, input, at.product_name)?;
+        } else if input == "build"
             && let Some(os) = at.os
         {
             for p in ports {
@@ -1574,6 +1629,7 @@ fn image_recipe(
             ));
         }
     }
+    let mut emitted = BTreeMap::new();
     for (output, at) in &group.outputs {
         let node = stages[&at.stage];
         let id = g.nodes[node as usize].id.clone();
@@ -1604,8 +1660,9 @@ fn image_recipe(
         }
         host_ports.insert(port.clone(), ty);
         g.edge((node, &at.port), (0, &port));
+        emitted.insert(output.clone(), (node, at.port.clone()));
     }
-    Ok(())
+    Ok(emitted)
 }
 
 /// The tool that makes each EROFS stage of the image, and the plan's words
