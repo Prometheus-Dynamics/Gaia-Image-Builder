@@ -21,8 +21,11 @@ use crate::clip_bundle::{
 };
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
 use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
-use crate::release::{CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE};
+use crate::release::{
+    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+};
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
+use crate::web_bundle::{WebBundleManifest, validate_web_bundle_manifest};
 use daedalus::prelude::*;
 use gaia_sign::minisign::{self, PublicKey};
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -33,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 5;
+const RECIPE_VERSION: u32 = 6;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -84,6 +87,12 @@ pub struct ReleaseVerifyReport {
     pub elf_repro_verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elf_repro_reproducible: Option<bool>,
+    #[serde(default)]
+    pub web_bundle_manifest_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_bundle_asset_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_bundle_total_bytes: Option<u64>,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -471,6 +480,19 @@ pub fn verify_release_dir(
         (false, None)
     };
 
+    let (web_bundle_manifest_verified, web_bundle_asset_count, web_bundle_total_bytes) =
+        if expected.contains_key(WEB_BUNDLE_MANIFEST_RELEASE_FILE) {
+            let raw = std::fs::read(root.join(WEB_BUNDLE_MANIFEST_RELEASE_FILE))
+                .map_err(|e| format!("reading `{WEB_BUNDLE_MANIFEST_RELEASE_FILE}`: {e}"))?;
+            let web: WebBundleManifest = serde_json::from_slice(&raw)
+                .map_err(|e| format!("invalid `{WEB_BUNDLE_MANIFEST_RELEASE_FILE}`: {e}"))?;
+            validate_web_bundle_manifest(&web)
+                .map_err(|e| format!("`{WEB_BUNDLE_MANIFEST_RELEASE_FILE}` invalid: {e}"))?;
+            (true, Some(web.asset_count), Some(web.total_bytes))
+        } else {
+            (false, None, None)
+        };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -491,6 +513,9 @@ pub fn verify_release_dir(
         clip_manifest_frame_count,
         elf_repro_verified,
         elf_repro_reproducible,
+        web_bundle_manifest_verified,
+        web_bundle_asset_count,
+        web_bundle_total_bytes,
         files: verified_files,
     })
 }

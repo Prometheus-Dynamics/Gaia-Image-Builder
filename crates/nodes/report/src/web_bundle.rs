@@ -30,7 +30,7 @@ use std::path::{Component, Path};
 
 const MAKE_NAME: &str = "gaia.firmware.web-bundle";
 const CHECK_NAME: &str = "gaia.check.web-bundle";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const BUNDLE_DIR: &str = "web-bundle";
 const ASSETS_FILE: &str = "assets.bin";
 const MANIFEST_FILE: &str = "web-bundle.json";
@@ -69,9 +69,81 @@ pub struct WebBundleManifest {
     pub index_rs_file: String,
     pub asset_count: usize,
     pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_bytes: Option<u64>,
     pub assets_sha256: String,
     pub assets_crc32c: String,
     pub assets: Vec<WebAssetRecord>,
+}
+
+/// Validates a parsed [`WebBundleManifest`] for schema, asset count, contiguous
+/// offsets, SHA-256 format, and optional flash budget compliance.
+pub fn validate_web_bundle_manifest(manifest: &WebBundleManifest) -> Result<(), String> {
+    if manifest.format != WEB_BUNDLE_FORMAT || manifest.version != WEB_BUNDLE_VERSION {
+        return Err(format!(
+            "web bundle manifest has format `{}` version {}, expected `{WEB_BUNDLE_FORMAT}` version {WEB_BUNDLE_VERSION}",
+            manifest.format, manifest.version
+        ));
+    }
+    if manifest.asset_count == 0 || manifest.assets.len() != manifest.asset_count {
+        return Err(format!(
+            "web bundle manifest declares {} asset(s), but lists {}",
+            manifest.asset_count,
+            manifest.assets.len()
+        ));
+    }
+    if manifest.assets_sha256.len() != 64
+        || !manifest
+            .assets_sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(format!(
+            "web bundle manifest has invalid assets_sha256 `{}`",
+            manifest.assets_sha256
+        ));
+    }
+    let mut cursor = 0u64;
+    let mut prev_route: Option<&str> = None;
+    for a in &manifest.assets {
+        if !a.route.starts_with('/') {
+            return Err(format!("web asset route `{}` must start with `/`", a.route));
+        }
+        if let Some(prev) = prev_route
+            && a.route.as_str() <= prev
+        {
+            return Err(format!(
+                "web asset routes are not strictly sorted (`{}` after `{prev}`)",
+                a.route
+            ));
+        }
+        prev_route = Some(&a.route);
+        if a.offset != cursor {
+            return Err(format!(
+                "web asset `{}` offset {} does not match contiguous cursor {cursor}",
+                a.route, a.offset
+            ));
+        }
+        cursor = cursor
+            .checked_add(a.size_bytes)
+            .ok_or_else(|| format!("web asset `{}` size overflow", a.route))?;
+    }
+    if cursor != manifest.total_bytes {
+        return Err(format!(
+            "web bundle manifest total_bytes={} does not match sum of asset sizes ({cursor})",
+            manifest.total_bytes
+        ));
+    }
+    if let Some(budget) = manifest.max_total_bytes
+        && budget > 0
+        && manifest.total_bytes > budget
+    {
+        return Err(format!(
+            "web bundle total_bytes={} exceeds manifest max_total_bytes={budget}",
+            manifest.total_bytes
+        ));
+    }
+    Ok(())
 }
 
 /// Deterministic fail-closed offline web bundle verification report (`web-bundle-verify.json`).
@@ -328,6 +400,7 @@ pub fn build_web_bundle_from_dir(
         index_rs_file: INDEX_RS_FILE.into(),
         asset_count: assets.len(),
         total_bytes,
+        max_total_bytes: (max_total_bytes > 0).then_some(max_total_bytes),
         assets_sha256,
         assets_crc32c,
         assets,

@@ -21,10 +21,13 @@ use crate::clip_bundle::{CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest};
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, FlashManifest};
 use crate::fleet_policy::FleetPolicyReport;
 use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
-use crate::release::{CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE};
+use crate::release::{
+    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+};
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
 use crate::soak_summary::{SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SoakSummaryReport};
+use crate::web_bundle::{WebBundleManifest, validate_web_bundle_manifest};
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_types::{Artifact, ArtifactKind, Tree};
@@ -34,7 +37,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 4;
+const RECIPE_VERSION: u32 = 5;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -161,6 +164,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub bench_compare_svg: Option<&'a str>,
     pub hardware_proof: Option<&'a Value>,
     pub soak_summary: Option<&'a SoakSummaryReport>,
+    pub web_bundle_manifest: Option<&'a WebBundleManifest>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -280,6 +284,21 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&clip.fourcc),
             clip.frame_count
         );
+    }
+    if let Some(web) = inputs.web_bundle_manifest {
+        if let Some(budget) = web.max_total_bytes.filter(|&b| b > 0) {
+            let _ = write!(
+                out,
+                "<span class=\"pill info\">WEB-UI: {} assets ({} / {} B)</span> ",
+                web.asset_count, web.total_bytes, budget
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill info\">WEB-UI: {} assets ({} B)</span> ",
+                web.asset_count, web.total_bytes
+            );
+        }
     }
     if let Some(sbom) = inputs.sbom {
         let _ = write!(
@@ -907,6 +926,49 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6e) Embedded Web UI Bundle (`gaia.web-bundle` v1)
+    if let Some(web) = inputs.web_bundle_manifest {
+        out.push_str("<section class=\"card\">\n<h2>Embedded Web UI Bundle (<code>gaia.web-bundle</code> v1)</h2>\n");
+        let budget_note = if let Some(budget) = web.max_total_bytes.filter(|&b| b > 0) {
+            let headroom = budget.saturating_sub(web.total_bytes);
+            let headroom_pct_x10 =
+                (u128::from(headroom) * 1000 + u128::from(budget) / 2) / u128::from(budget);
+            format!(
+                " | Budget: {} | Headroom: {} ({}.{}% free)",
+                escape_html(&fmt_bytes(budget)),
+                escape_html(&fmt_bytes(headroom)),
+                headroom_pct_x10 / 10,
+                headroom_pct_x10 % 10
+            )
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Assets: {} | Total Flash: {}{} | <code>{}</code> SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
+            web.asset_count,
+            escape_html(&fmt_bytes(web.total_bytes)),
+            budget_note,
+            escape_html(&web.assets_file),
+            escape_html(&web.assets_sha256),
+            escape_html(&web.assets_crc32c)
+        );
+        out.push_str("<table><thead><tr><th>Route</th><th>MIME Type</th><th class=\"num\">Offset</th><th class=\"num\">Size (B)</th><th>ETag</th><th>SHA-256</th></tr></thead><tbody>\n");
+        for a in &web.assets {
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                escape_html(&a.route),
+                escape_html(&a.mime_type),
+                a.offset,
+                a.size_bytes,
+                escape_html(&a.etag),
+                escape_html(short_sha(&a.sha256))
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -945,7 +1007,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         elf_repro,
         bench_compare_svg,
         hardware_proof,
-        soak_summary
+        soak_summary,
+        web_bundle_manifest
     ),
     outputs(html)
 )]
@@ -962,6 +1025,7 @@ pub fn report_release_html(
     bench_compare_svg: Option<&Artifact>,
     hardware_proof: Option<&Artifact>,
     soak_summary: Option<&Artifact>,
+    web_bundle_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -988,6 +1052,7 @@ pub fn report_release_html(
     let svg_obj = opt_obj("bench_compare_svg", bench_compare_svg)?;
     let hw_obj = opt_obj("hardware_proof", hardware_proof)?;
     let soak_obj = opt_obj("soak_summary", soak_summary)?;
+    let web_obj = opt_obj("web_bundle_manifest", web_bundle_manifest)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -1016,6 +1081,9 @@ pub fn report_release_html(
     }
     if let Some(o) = soak_obj {
         key = key.input("soak_summary", o.digest);
+    }
+    if let Some(o) = web_obj {
+        key = key.input("web_bundle_manifest", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -1234,6 +1302,29 @@ pub fn report_release_html(
                 None => None,
             };
 
+            let web_manifest: Option<WebBundleManifest> = if let Some(o) = web_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading web_bundle_manifest: {e}")))?;
+                let parsed: WebBundleManifest = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing web_bundle_manifest: {e}")))?;
+                validate_web_bundle_manifest(&parsed)
+                    .map_err(|e| fail(format!("web_bundle_manifest invalid: {e}")))?;
+                Some(parsed)
+            } else if root.join(WEB_BUNDLE_MANIFEST_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(WEB_BUNDLE_MANIFEST_RELEASE_FILE)).map_err(
+                    |e| fail(format!("reading {WEB_BUNDLE_MANIFEST_RELEASE_FILE}: {e}")),
+                )?;
+                let parsed: WebBundleManifest = serde_json::from_slice(&raw).map_err(|e| {
+                    fail(format!("parsing {WEB_BUNDLE_MANIFEST_RELEASE_FILE}: {e}"))
+                })?;
+                validate_web_bundle_manifest(&parsed).map_err(|e| {
+                    fail(format!("{WEB_BUNDLE_MANIFEST_RELEASE_FILE} invalid: {e}"))
+                })?;
+                Some(parsed)
+            } else {
+                None
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -1249,6 +1340,7 @@ pub fn report_release_html(
                 bench_compare_svg: svg_text.as_deref(),
                 hardware_proof: hw_val.as_ref(),
                 soak_summary: soak_val.as_ref(),
+                web_bundle_manifest: web_manifest.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -1409,6 +1501,28 @@ mod tests {
         });
         let svg_chart = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"40\"><rect width=\"200\" height=\"40\" fill=\"#0d1117\"/></svg>";
 
+        let web_man = WebBundleManifest {
+            format: crate::web_bundle::WEB_BUNDLE_FORMAT.into(),
+            version: crate::web_bundle::WEB_BUNDLE_VERSION,
+            assets_file: "assets.bin".into(),
+            index_rs_file: "web_bundle_index.rs".into(),
+            asset_count: 1,
+            total_bytes: 512,
+            max_total_bytes: Some(4096),
+            assets_sha256: "ef".repeat(32),
+            assets_crc32c: "87654321".into(),
+            assets: vec![crate::web_bundle::WebAssetRecord {
+                route: "/index.html".into(),
+                path: "index.html".into(),
+                mime_type: "text/html; charset=utf-8".into(),
+                etag: "\"efefefefefefefef\"".into(),
+                offset: 0,
+                size_bytes: 512,
+                sha256: "ef".repeat(32),
+                crc32c: "87654321".into(),
+            }],
+        };
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -1424,6 +1538,7 @@ mod tests {
             bench_compare_svg: Some(svg_chart),
             hardware_proof: Some(&hw_ver),
             soak_summary: None,
+            web_bundle_manifest: Some(&web_man),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -1433,6 +1548,10 @@ mod tests {
         assert!(html.contains("POLICY PASS (1/1)"));
         assert!(html.contains("HW-PROOF: PASS (abababababab)"));
         assert!(html.contains("DOSSIER SIGNED"));
+        assert!(html.contains("WEB-UI: 1 assets (512 / 4096 B)"));
+        assert!(html.contains("Embedded Web UI Bundle"));
+        assert!(html.contains("87.5% free"));
+        assert!(html.contains(&"ef".repeat(32)));
         assert!(html.contains("Hardware Verification Proof"));
         assert!(html.contains("Multi-MCU Benchmark Comparison Chart"));
         assert!(html.contains("<svg width=\"200\" height=\"40\">"));

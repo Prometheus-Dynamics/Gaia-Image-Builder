@@ -13,10 +13,12 @@ use gaia_firmware_elf::{
     IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION,
     OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION,
     OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport,
-    OtaManifest, OtaVerifyReport, SectionReproStatus, apply_and_verify_ota_delta_dir,
-    check_elf_repro, check_esp_merged, check_firmware_image, check_ota_bundle, check_ota_delta,
-    crc32c, firmware_ota_bundle, firmware_ota_delta, firmware_ota_header, md5_digest,
-    verify_ota_bundle_dir,
+    OtaManifest, OtaVerifyReport, PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT,
+    PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION, PartitionPlanManifest,
+    PartitionPlanVerifyReport, SectionReproStatus, apply_and_verify_ota_delta_dir, check_elf_repro,
+    check_esp_merged, check_firmware_image, check_ota_bundle, check_ota_delta,
+    check_partition_plan, crc32c, firmware_ota_bundle, firmware_ota_delta, firmware_ota_header,
+    firmware_partition_plan, md5_digest, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -5451,6 +5453,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6155,6 +6158,21 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         )
         .expect("ota man");
 
+        let web_src_dir = root.join("matrix-web-ui");
+        std::fs::create_dir_all(&web_src_dir).expect("mkdir matrix web");
+        std::fs::write(
+            web_src_dir.join("index.html"),
+            b"<!doctype html><html><body>OK</body></html>",
+        )
+        .expect("w matrix index");
+        std::fs::write(web_src_dir.join("app.js"), b"export const v=1;\n").expect("w matrix js");
+        let web_src_tree = Tree {
+            object: store.put_tree(&web_src_dir).expect("put matrix web").into(),
+            entries: Vec::new(),
+        };
+        let (_, web_man, _) =
+            firmware_web_bundle(sp, web_src_tree, 4096, &Ctx::new()).expect("matrix web bundle");
+
         let (rel, _) = build_firmware_release_with_extras(
             sp,
             &bun,
@@ -6169,6 +6187,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
                 section_map: Some(&smap_rv),
                 clip_bundle_manifest: Some(&clip_man),
                 elf_repro: Some(&repro_rep),
+                web_bundle_manifest: Some(&web_man),
             },
             &Ctx::new(),
         )
@@ -6226,6 +6245,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None,
             None,
             None,
+            None, // auto-loaded from release/web-bundle.json
             &Ctx::new(),
         )
         .expect("release html");
@@ -6270,6 +6290,9 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert_eq!(rv.clip_manifest_frame_count, Some(2));
     assert!(rv.elf_repro_verified);
     assert_eq!(rv.elf_repro_reproducible, Some(true));
+    assert!(rv.web_bundle_manifest_verified);
+    assert_eq!(rv.web_bundle_asset_count, Some(2));
+    assert_eq!(rv.web_bundle_total_bytes, Some(61));
 
     let html_text =
         std::fs::read_to_string(html_a.object.path_in(&store_a).expect("html")).expect("read html");
@@ -6283,6 +6306,13 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         html_text.contains("Verified Vision Clip Fixture"),
         "{html_text}"
     );
+    assert!(
+        html_text.contains("WEB-UI: 2 assets (61 / 4096 B)"),
+        "{html_text}"
+    );
+    assert!(html_text.contains("Embedded Web UI Bundle"), "{html_text}");
+    assert!(html_text.contains("98.5% free"), "{html_text}");
+    assert!(html_text.contains("/index.html"), "{html_text}");
     assert!(!html_text.contains("MIN (us)"));
     assert!(!html_text.contains("min (us)"));
     assert!(!html_text.contains(&root.display().to_string()));
@@ -6991,6 +7021,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         &Ctx::new(),
     )
     .expect("unified dark release html");
@@ -7156,4 +7187,67 @@ trusted = "{pub_line}"
     assert!(wmd.contains("gaia.web-bundle-verify"), "{wmd}");
     assert!(wmd.contains("3 asset(s)"), "{wmd}");
     assert!(wmd.contains("index_rs verified"), "{wmd}");
+
+    // 8) Declarative board-agnostic Espressif partition-table compiler &
+    //    fail-closed MD5 binary verifier (`gaia.firmware.partition-plan` ->
+    //    `gaia.check.partition-plan` -> `gaia.check.fleet-policy`)!
+    let part_spec = r#"[
+      {"name":"nvs",          "type":"data", "subtype":"nvs",      "offset":"0x9000", "size":"24K"},
+      {"name":"otadata",      "type":"data", "subtype":"ota",      "size":"8K"},
+      {"name":"ota_0",        "type":"app",  "subtype":"ota_0",    "size":"1536K"},
+      {"name":"ota_1",        "type":"app",  "subtype":"ota_1",    "size":"1536K"},
+      {"name":"web_assets",   "type":"data", "subtype":"spiffs",   "size":"512K", "flags":["readonly"]},
+      {"name":"clip_fixture", "type":"data", "subtype":"0x40",     "size":"256K", "flags":["readonly"]},
+      {"name":"coredump",     "type":"data", "subtype":"coredump", "size":"64K"}
+    ]"#;
+    let flash_4m = 4 * 1024 * 1024u64;
+    let run_parts = |sp: &str| {
+        let (ptree, pbin, pcsv, pman) =
+            firmware_partition_plan(sp, part_spec, flash_4m, 0, &Ctx::new())
+                .expect("partition plan");
+        let pver =
+            check_partition_plan(sp, ptree, flash_4m, &Ctx::new()).expect("check partition plan");
+        let (ppol, ppol_md) = evaluate_fleet_policy(
+            sp,
+            "full-modern-fleet",
+            std::slice::from_ref(&pver),
+            "gaia.partition-plan-verify",
+            true,
+            &Ctx::new(),
+        )
+        .expect("partition plan policy");
+        (pbin, pcsv, pman, pver, ppol, ppol_md)
+    };
+    let (pb_a, pc_a, pm_a, pv_a, pp_a, ppm_a) = run_parts(&ps_a.display().to_string());
+    let (pb_b, pc_b, pm_b, pv_b, pp_b, _) = run_parts(&ps_b.display().to_string());
+    assert_eq!(pb_a.object, pb_b.object);
+    assert_eq!(pc_a.object, pc_b.object);
+    assert_eq!(pm_a.object, pm_b.object);
+    assert_eq!(pv_a.object, pv_b.object);
+    assert_eq!(pp_a.object, pp_b.object);
+
+    let pm_parsed: PartitionPlanManifest = serde_json::from_slice(
+        &std::fs::read(pm_a.object.path_in(&store_pa).expect("pm")).expect("read pm"),
+    )
+    .expect("parse pm");
+    assert_eq!(pm_parsed.format, PARTITION_PLAN_FORMAT);
+    assert_eq!(pm_parsed.version, PARTITION_PLAN_VERSION);
+    assert_eq!(pm_parsed.partition_count, 7);
+    assert_eq!(pm_parsed.ota_slot_count, 2);
+    assert!(pm_parsed.has_otadata);
+
+    let pv_parsed: PartitionPlanVerifyReport = serde_json::from_slice(
+        &std::fs::read(pv_a.object.path_in(&store_pa).expect("pv")).expect("read pv"),
+    )
+    .expect("parse pv");
+    assert_eq!(pv_parsed.format, PARTITION_PLAN_VERIFY_FORMAT);
+    assert_eq!(pv_parsed.version, PARTITION_PLAN_VERIFY_VERSION);
+    assert!(pv_parsed.verified);
+    assert!(pv_parsed.md5_verified);
+    assert!(pv_parsed.csv_verified);
+
+    let ppmd = std::fs::read_to_string(ppm_a.object.path_in(&store_pa).expect("ppm")).expect("ppm");
+    assert!(ppmd.contains("gaia.partition-plan-verify"), "{ppmd}");
+    assert!(ppmd.contains("7 partitions (2 OTA slots)"), "{ppmd}");
+    assert!(ppmd.contains("md5=ok"), "{ppmd}");
 }

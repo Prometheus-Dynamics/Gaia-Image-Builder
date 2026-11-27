@@ -101,10 +101,10 @@ pub use ota_manifest::{
     check_ota_manifest, firmware_ota_manifest, verify_ota_manifest_in_tree,
 };
 pub use release::{
-    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, ReleaseExtras, build_firmware_release,
-    build_firmware_release_full, build_firmware_release_with_extras,
-    build_firmware_release_with_flash, build_firmware_release_with_section_map,
-    report_firmware_release,
+    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, ReleaseExtras,
+    WEB_BUNDLE_MANIFEST_RELEASE_FILE, build_firmware_release, build_firmware_release_full,
+    build_firmware_release_with_extras, build_firmware_release_with_flash,
+    build_firmware_release_with_section_map, report_firmware_release,
 };
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,
@@ -136,7 +136,7 @@ pub use web_bundle::{
     WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
     WebAssetRecord, WebBundleManifest, WebBundleVerifyReport, build_web_bundle_from_dir,
     canonical_mime_type, check_web_bundle, firmware_web_bundle, render_web_bundle_index_rs,
-    strong_etag_from_sha256, verify_web_bundle_dir,
+    strong_etag_from_sha256, validate_web_bundle_manifest, verify_web_bundle_dir,
 };
 
 use daedalus::prelude::*;

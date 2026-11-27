@@ -29,6 +29,7 @@ use crate::ota_manifest::{
     verify_ota_manifest_in_tree,
 };
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
+use crate::web_bundle::{WebBundleManifest, validate_web_bundle_manifest};
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -40,7 +41,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 7;
+const RECIPE_VERSION: u32 = 8;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
@@ -50,6 +51,8 @@ const SECTION_MAP_VERSION: u32 = 1;
 pub const CLIP_MANIFEST_RELEASE_FILE: &str = "clip-manifest.json";
 /// Canonical filename of an embedded `gaia.elf-repro` v1 report inside a release tree.
 pub const ELF_REPRO_RELEASE_FILE: &str = "elf-repro.json";
+/// Canonical filename of an embedded `gaia.web-bundle` v1 manifest inside a release tree.
+pub const WEB_BUNDLE_MANIFEST_RELEASE_FILE: &str = "web-bundle.json";
 const ELF_REPRO_FORMAT: &str = "gaia.elf-repro";
 const ELF_REPRO_VERSION: u32 = 1;
 
@@ -63,6 +66,7 @@ pub struct ReleaseExtras<'a> {
     pub section_map: Option<&'a Artifact>,
     pub clip_bundle_manifest: Option<&'a Artifact>,
     pub elf_repro: Option<&'a Artifact>,
+    pub web_bundle_manifest: Option<&'a Artifact>,
 }
 
 fn parse_names(text: &str) -> Vec<String> {
@@ -120,7 +124,8 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         ota_manifest,
         section_map,
         clip_bundle_manifest,
-        elf_repro
+        elf_repro,
+        web_bundle_manifest
     ),
     outputs(release, sha256sums)
 )]
@@ -138,6 +143,7 @@ pub fn report_firmware_release(
     section_map: Option<&Artifact>,
     clip_bundle_manifest: Option<&Artifact>,
     elf_repro: Option<&Artifact>,
+    web_bundle_manifest: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
@@ -155,6 +161,7 @@ pub fn report_firmware_release(
             section_map,
             clip_bundle_manifest,
             elf_repro,
+            web_bundle_manifest,
         },
         cx,
     )
@@ -308,6 +315,7 @@ pub fn build_firmware_release_with_extras(
         section_map,
         clip_bundle_manifest,
         elf_repro,
+        web_bundle_manifest,
     } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
@@ -574,6 +582,23 @@ pub fn build_firmware_release_with_extras(
         None
     };
 
+    let web_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> =
+        if let Some(web_art) = web_bundle_manifest {
+            let obj = web_art
+                .object
+                .object_ref()
+                .ok_or_else(|| fail("`web_bundle_manifest` artifact is not in the store".into()))?;
+            let raw = std::fs::read(store.path(&obj))
+                .map_err(|e| fail(format!("reading web_bundle_manifest: {e}")))?;
+            let parsed: WebBundleManifest = serde_json::from_slice(&raw)
+                .map_err(|e| fail(format!("parsing web_bundle_manifest: {e}")))?;
+            validate_web_bundle_manifest(&parsed)
+                .map_err(|e| fail(format!("web_bundle_manifest invalid: {e}")))?;
+            Some((obj, raw))
+        } else {
+            None
+        };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -595,6 +620,9 @@ pub fn build_firmware_release_with_extras(
     }
     if let Some((repro_obj, _)) = &repro_checked {
         key = key.input("elf_repro", repro_obj.digest);
+    }
+    if let Some((web_obj, _)) = &web_checked {
+        key = key.input("web_bundle_manifest", web_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -706,6 +734,14 @@ pub fn build_firmware_release_with_extras(
             if let Some((repro_obj, repro_raw)) = &repro_checked {
                 write_file_0644(&root.join(ELF_REPRO_RELEASE_FILE), repro_raw).map_err(fail)?;
                 checksums.insert(ELF_REPRO_RELEASE_FILE.into(), repro_obj.digest.hex());
+            }
+            if let Some((web_obj, web_raw)) = &web_checked {
+                write_file_0644(&root.join(WEB_BUNDLE_MANIFEST_RELEASE_FILE), web_raw)
+                    .map_err(fail)?;
+                checksums.insert(
+                    WEB_BUNDLE_MANIFEST_RELEASE_FILE.into(),
+                    web_obj.digest.hex(),
+                );
             }
 
             let mut sums = String::new();
