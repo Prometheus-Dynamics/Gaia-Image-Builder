@@ -427,7 +427,16 @@ pub fn check_section_caps(
 
 const SHT_SYMTAB: u32 = 2;
 const SHT_NOBITS: u32 = 8;
+const SHT_RISCV_ATTRIBUTES: u32 = 0x7000_0003;
 const PT_LOAD: u32 = 1;
+
+const EF_RISCV_FLOAT_ABI_MASK: u32 = 0x0006;
+const EF_RISCV_FLOAT_ABI_SOFT: u32 = 0x0000;
+const EF_RISCV_FLOAT_ABI_SINGLE: u32 = 0x0002;
+const EF_RISCV_FLOAT_ABI_DOUBLE: u32 = 0x0004;
+const EF_RISCV_FLOAT_ABI_QUAD: u32 = 0x0006;
+const EF_ARM_ABI_FLOAT_SOFT: u32 = 0x0200;
+const EF_ARM_ABI_FLOAT_HARD: u32 = 0x0400;
 
 const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
@@ -494,6 +503,10 @@ pub struct ElfReport {
     pub class: String,
     pub endian: String,
     pub machine: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isa: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub float_abi: Option<String>,
     pub text_bytes: u64,
     pub rodata_bytes: u64,
     pub data_bytes: u64,
@@ -510,6 +523,7 @@ struct ElfHeader {
     is64: bool,
     big: bool,
     machine: u16,
+    flags: u32,
     phoff: u64,
     shoff: u64,
     phentsize: u64,
@@ -535,8 +549,9 @@ fn parse_header(elf_rel: &str, bytes: &[u8]) -> Result<ElfHeader, String> {
     };
     let r = Reader { bytes, big };
     let machine = r.u16(18)?;
-    let (phoff, shoff, phentsize, phnum, shentsize, shnum, shstrndx) = if is64 {
+    let (flags, phoff, shoff, phentsize, phnum, shentsize, shnum, shstrndx) = if is64 {
         (
+            r.u32(48)?,
             r.u64(32)?,
             r.u64(40)?,
             u64::from(r.u16(54)?),
@@ -547,6 +562,7 @@ fn parse_header(elf_rel: &str, bytes: &[u8]) -> Result<ElfHeader, String> {
         )
     } else {
         (
+            r.u32(36)?,
             u64::from(r.u32(28)?),
             u64::from(r.u32(32)?),
             u64::from(r.u16(42)?),
@@ -560,6 +576,7 @@ fn parse_header(elf_rel: &str, bytes: &[u8]) -> Result<ElfHeader, String> {
         is64,
         big,
         machine,
+        flags,
         phoff,
         shoff,
         phentsize,
@@ -568,6 +585,129 @@ fn parse_header(elf_rel: &str, bytes: &[u8]) -> Result<ElfHeader, String> {
         shnum,
         shstrndx,
     })
+}
+
+fn extract_float_abi(machine: u16, flags: u32) -> Option<String> {
+    match machine {
+        EM_RISCV => {
+            let abi = match flags & EF_RISCV_FLOAT_ABI_MASK {
+                EF_RISCV_FLOAT_ABI_SOFT => "soft",
+                EF_RISCV_FLOAT_ABI_SINGLE => "single",
+                EF_RISCV_FLOAT_ABI_DOUBLE => "double",
+                EF_RISCV_FLOAT_ABI_QUAD => "quad",
+                _ => return None,
+            };
+            Some(abi.to_string())
+        }
+        EM_ARM => {
+            if flags & EF_ARM_ABI_FLOAT_HARD != 0 {
+                Some("hard".to_string())
+            } else if flags & EF_ARM_ABI_FLOAT_SOFT != 0 {
+                Some("soft".to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn read_uleb128(bytes: &[u8], cursor: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *bytes.get(*cursor)?;
+        *cursor += 1;
+        if shift < 64 {
+            result |= u64::from(byte & 0x7f) << shift;
+        }
+        if byte & 0x80 == 0 {
+            return Some(result);
+        }
+        shift = shift.saturating_add(7);
+        if shift >= 70 {
+            return None;
+        }
+    }
+}
+
+fn read_ntbs<'a>(bytes: &'a [u8], cursor: &mut usize) -> Option<&'a str> {
+    let tail = bytes.get(*cursor..)?;
+    let nul = tail.iter().position(|&b| b == 0)?;
+    let s = std::str::from_utf8(&tail[..nul]).ok()?;
+    *cursor += nul + 1;
+    Some(s)
+}
+
+/// Parses `Tag_RISCV_arch` (tag 5) from a RISC-V `.riscv.attributes`
+/// (`SHT_RISCV_ATTRIBUTES = 0x70000003`) section payload.
+pub fn parse_riscv_arch_attr(section_bytes: &[u8], big: bool) -> Option<String> {
+    if section_bytes.first() != Some(&b'A') {
+        return None;
+    }
+    let read_u32 = |slice: &[u8]| -> Option<u32> {
+        let arr: [u8; 4] = slice.try_into().ok()?;
+        Some(if big {
+            u32::from_be_bytes(arr)
+        } else {
+            u32::from_le_bytes(arr)
+        })
+    };
+
+    let mut pos = 1usize;
+    while pos + 4 <= section_bytes.len() {
+        let sub_len = usize::try_from(read_u32(section_bytes.get(pos..pos + 4)?)?).ok()?;
+        if sub_len < 5 {
+            break;
+        }
+        let sub_end = pos.checked_add(sub_len)?;
+        if sub_end > section_bytes.len() {
+            break;
+        }
+        let sub = &section_bytes[pos..sub_end];
+        pos = sub_end;
+
+        let mut c = 4usize;
+        let Some(vendor) = read_ntbs(sub, &mut c) else {
+            continue;
+        };
+        if vendor != "riscv" {
+            continue;
+        }
+        while c + 5 <= sub.len() {
+            let scope_tag = sub[c];
+            let scope_len = usize::try_from(read_u32(sub.get(c + 1..c + 5)?)?).ok()?;
+            if scope_len < 5 {
+                break;
+            }
+            let scope_end = c.checked_add(scope_len)?;
+            if scope_end > sub.len() {
+                break;
+            }
+            if scope_tag == 1 {
+                // Tag_File: whole-file RISC-V attributes.
+                let mut ac = c + 5;
+                while ac < scope_end {
+                    let Some(attr_tag) = read_uleb128(&sub[..scope_end], &mut ac) else {
+                        break;
+                    };
+                    if attr_tag % 2 == 1 {
+                        // Odd tags carry NUL-terminated string values (tag 5 = Tag_RISCV_arch).
+                        let Some(val) = read_ntbs(&sub[..scope_end], &mut ac) else {
+                            break;
+                        };
+                        if attr_tag == 5 && !val.is_empty() {
+                            return Some(val.to_string());
+                        }
+                    } else if read_uleb128(&sub[..scope_end], &mut ac).is_none() {
+                        break;
+                    }
+                }
+            }
+            c = scope_end;
+        }
+    }
+    None
 }
 
 /// Analyzes an ELF binary's sections and (when present) symbol table.
@@ -583,7 +723,7 @@ pub fn analyze(
         big: hdr.big,
     };
 
-    let (sections, symbols, crates) = if hdr.shnum > 0 {
+    let (sections, symbols, crates, isa) = if hdr.shnum > 0 {
         let (raw, names, categories, summaries) = parse_section_table(
             &r,
             hdr.is64,
@@ -592,6 +732,21 @@ pub fn analyze(
             hdr.shnum,
             hdr.shstrndx,
         )?;
+        let isa = if hdr.machine == EM_RISCV {
+            raw.iter()
+                .enumerate()
+                .find(|(idx, sec)| {
+                    sec.kind == SHT_RISCV_ATTRIBUTES
+                        || names.get(*idx).map(String::as_str) == Some(".riscv.attributes")
+                })
+                .and_then(|(_, sec)| {
+                    let len = usize::try_from(sec.size).ok()?;
+                    let slice = r.slice(sec.offset, len).ok()?;
+                    parse_riscv_arch_attr(slice, hdr.big)
+                })
+        } else {
+            None
+        };
         let mut syms =
             parse_symtab(&r, hdr.is64, &raw, &names, &categories, false)?.unwrap_or_default();
         let crates = aggregate_crates(&syms);
@@ -606,14 +761,16 @@ pub fn analyze(
         } else {
             syms.clear();
         }
-        (summaries, syms, crates)
+        (summaries, syms, crates, isa)
     } else {
         (
             parse_program_headers(&r, hdr.is64, hdr.phoff, hdr.phentsize, hdr.phnum)?,
             Vec::new(),
             Vec::new(),
+            None,
         )
     };
+    let float_abi = extract_float_abi(hdr.machine, hdr.flags);
 
     let mut text_bytes = 0u64;
     let mut rodata_bytes = 0u64;
@@ -642,6 +799,8 @@ pub fn analyze(
         class: if hdr.is64 { "elf64" } else { "elf32" }.into(),
         endian: if hdr.big { "be" } else { "le" }.into(),
         machine: hdr.machine,
+        isa,
+        float_abi,
         text_bytes,
         rodata_bytes,
         data_bytes,
@@ -713,6 +872,12 @@ pub fn render_text(report: &ElfReport) -> String {
         "format: {} {} machine={}",
         report.class, report.endian, report.machine
     );
+    if let Some(isa) = &report.isa {
+        let _ = writeln!(out, "isa:    {isa}");
+    }
+    if let Some(abi) = &report.float_abi {
+        let _ = writeln!(out, "float:  {abi}");
+    }
     let _ = writeln!(
         out,
         "flash:  {} bytes (text {} + rodata {} + data {})",

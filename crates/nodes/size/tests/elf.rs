@@ -7,7 +7,7 @@ use gaia_size::{
     C_ASM_CRATE, CrateSummary, EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA,
     ElfReport, ExpectedElfTarget, SectionCap, SectionCategory, SymbolSummary, aggregate_crates,
     check_forbidden_symbols, check_section_caps, check_target, expected_elf_target,
-    extract_crate_name, parse_forbid_patterns, parse_section_caps, size_elf,
+    extract_crate_name, parse_forbid_patterns, parse_riscv_arch_attr, parse_section_caps, size_elf,
     symbol_matches_pattern,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
@@ -807,4 +807,151 @@ fn section_caps_supports_wildcards_suffixes_and_refuses_bad_specs() {
             && err.contains("FRAMEBUFFER (8192 B in .bss)"),
         "{err}"
     );
+}
+
+fn build_riscv_attributes_section(isa: &str, big: bool) -> Vec<u8> {
+    let u32_b = |v: u32| {
+        if big {
+            v.to_be_bytes()
+        } else {
+            v.to_le_bytes()
+        }
+    };
+    // Tag_File (1) containing: tag 4 (stack_align = 16), tag 5 (arch = isa), tag 6 (unaligned = 0)
+    let mut file_attrs = Vec::new();
+    file_attrs.push(4); // Tag_RISCV_stack_align (even -> ULEB128)
+    file_attrs.push(16);
+    file_attrs.push(5); // Tag_RISCV_arch (odd -> NTBS)
+    file_attrs.extend_from_slice(isa.as_bytes());
+    file_attrs.push(0);
+    file_attrs.push(6); // Tag_RISCV_unaligned_access
+    file_attrs.push(0);
+
+    let mut scope = Vec::new();
+    scope.push(1); // Tag_File
+    scope.extend_from_slice(&u32_b((5 + file_attrs.len()) as u32));
+    scope.extend_from_slice(&file_attrs);
+
+    // Prepend an unrelated vendor subsection ("other") to ensure vendor skipping works.
+    let mut other_sub = Vec::new();
+    let other_vendor = b"other\0";
+    other_sub.extend_from_slice(&u32_b((4 + other_vendor.len()) as u32));
+    other_sub.extend_from_slice(other_vendor);
+
+    let mut rv_sub = Vec::new();
+    let rv_vendor = b"riscv\0";
+    rv_sub.extend_from_slice(&u32_b((4 + rv_vendor.len() + scope.len()) as u32));
+    rv_sub.extend_from_slice(rv_vendor);
+    rv_sub.extend_from_slice(&scope);
+
+    let mut sec = vec![b'A'];
+    sec.extend_from_slice(&other_sub);
+    sec.extend_from_slice(&rv_sub);
+    sec
+}
+
+#[test]
+fn extracts_riscv_attributes_isa_and_float_abi() {
+    let isa = "rv32i2p1_m2p0_a2p1_f2p2_c2p0";
+    for big in [false, true] {
+        let sec = build_riscv_attributes_section(isa, big);
+        assert_eq!(parse_riscv_arch_attr(&sec, big).as_deref(), Some(isa));
+    }
+    // Truncated / non-'A' attribute payloads return None without panicking.
+    assert_eq!(parse_riscv_arch_attr(b"", false), None);
+    assert_eq!(parse_riscv_arch_attr(b"B\x00\x00\x00\x00", false), None);
+    assert_eq!(parse_riscv_arch_attr(b"A\xff\xff\xff\xff", false), None);
+
+    // Embed SHT_RISCV_ATTRIBUTES into a real ELF32 LE and test e_flags float ABI decoding.
+    let attr_data = build_riscv_attributes_section(isa, false);
+    let mut shstrtab = vec![0u8];
+    let n_text = push_strtab(&mut shstrtab, ".text");
+    let n_attr = push_strtab(&mut shstrtab, ".riscv.attributes");
+    let n_shstr = push_strtab(&mut shstrtab, ".shstrtab");
+
+    let mut elf = vec![0u8; 52];
+    let off_text = elf.len() as u32;
+    elf.extend_from_slice(&[0x13; 64]);
+    let off_attr = elf.len() as u32;
+    elf.extend_from_slice(&attr_data);
+    let off_shstr = elf.len() as u32;
+    elf.extend_from_slice(&shstrtab);
+    let shoff = elf.len() as u32;
+
+    let shdrs: [[u32; 10]; 4] = [
+        [0; 10],
+        [n_text, 1, 0x6, 0x1000, off_text, 64, 0, 0, 4, 0],
+        [
+            n_attr,
+            0x7000_0003,
+            0,
+            0,
+            off_attr,
+            attr_data.len() as u32,
+            0,
+            0,
+            1,
+            0,
+        ],
+        [
+            n_shstr,
+            3,
+            0,
+            0,
+            off_shstr,
+            shstrtab.len() as u32,
+            0,
+            0,
+            1,
+            0,
+        ],
+    ];
+    for sh in shdrs {
+        for word in sh {
+            elf.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    elf[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1]);
+    elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+    elf[18..20].copy_from_slice(&EM_RISCV.to_le_bytes());
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    elf[32..36].copy_from_slice(&shoff.to_le_bytes());
+    elf[36..40].copy_from_slice(&0x0003u32.to_le_bytes()); // RVC (1) | FLOAT_ABI_SINGLE (2)
+    elf[40..42].copy_from_slice(&52u16.to_le_bytes());
+    elf[46..48].copy_from_slice(&40u16.to_le_bytes());
+    elf[48..50].copy_from_slice(&4u16.to_le_bytes());
+    elf[50..52].copy_from_slice(&3u16.to_le_bytes());
+
+    let rep = gaia_size::elf::analyze("bin/rv", "00", &elf, 5).expect("analyze rv");
+    assert_eq!(rep.isa.as_deref(), Some(isa));
+    assert_eq!(rep.float_abi.as_deref(), Some("single"));
+    let txt = gaia_size::render_text(&rep);
+    assert!(
+        txt.contains("isa:    rv32i2p1_m2p0_a2p1_f2p2_c2p0"),
+        "{txt}"
+    );
+    assert!(txt.contains("float:  single"), "{txt}");
+
+    // Switch e_flags to double-float (4), soft-float (0), and ARM hard-float (0x0400).
+    elf[36..40].copy_from_slice(&0x0005u32.to_le_bytes());
+    assert_eq!(
+        gaia_size::elf::analyze("bin/rv", "00", &elf, 5)
+            .expect("double")
+            .float_abi
+            .as_deref(),
+        Some("double")
+    );
+    elf[36..40].copy_from_slice(&0x0001u32.to_le_bytes());
+    assert_eq!(
+        gaia_size::elf::analyze("bin/rv", "00", &elf, 5)
+            .expect("soft")
+            .float_abi
+            .as_deref(),
+        Some("soft")
+    );
+    elf[18..20].copy_from_slice(&EM_ARM.to_le_bytes());
+    elf[36..40].copy_from_slice(&0x0400u32.to_le_bytes());
+    let rep_arm = gaia_size::elf::analyze("bin/arm", "00", &elf, 5).expect("arm");
+    assert_eq!(rep_arm.isa, None);
+    assert_eq!(rep_arm.float_abi.as_deref(), Some("hard"));
 }

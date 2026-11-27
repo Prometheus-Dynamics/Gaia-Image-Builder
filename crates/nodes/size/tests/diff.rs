@@ -31,6 +31,8 @@ fn sample_report(
         class: "elf32".into(),
         endian: "little".into(),
         machine: 243,
+        isa: None,
+        float_abi: None,
         text_bytes: text,
         rodata_bytes: rodata,
         data_bytes: data,
