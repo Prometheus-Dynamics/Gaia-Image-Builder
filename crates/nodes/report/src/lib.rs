@@ -26,6 +26,7 @@ mod delta;
 mod firmware;
 mod flash_manifest;
 mod fleet_diff;
+mod fleet_html;
 mod fleet_matrix;
 mod fleet_policy;
 mod hardware_proof;
@@ -80,6 +81,10 @@ pub use fleet_diff::{
     BoardChangeKind, BoardSizeDelta, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FleetMetricDelta,
     FleetSizeDiff, check_fleet_regression, diff_bundles, render_fleet_diff_markdown,
     size_fleet_diff,
+};
+pub use fleet_html::{
+    DigestedJsonSummary, DigestedReleaseVerify, FleetHtmlArtifacts, FleetHtmlInputs,
+    FleetProvenanceEntry, build_fleet_html, render_fleet_html, report_fleet_html,
 };
 pub use fleet_matrix::{
     FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FleetMatrixBench, FleetMatrixInputs,
@@ -183,7 +188,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 26] = [
+pub const NODES: [&NodeRecord; 27] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
@@ -201,6 +206,7 @@ pub const NODES: [&NodeRecord; 26] = [
     &release_html::REPORT_RELEASE_HTML_NODE,
     &release_verify::CHECK_RELEASE_VERIFY_NODE,
     &fleet_diff::SIZE_FLEET_DIFF_NODE,
+    &fleet_html::REPORT_FLEET_HTML_NODE,
     &fleet_matrix::REPORT_FLEET_MATRIX_NODE,
     &fleet_policy::CHECK_FLEET_POLICY_NODE,
     &hardware_proof::REPORT_HARDWARE_PROOF_NODE,
