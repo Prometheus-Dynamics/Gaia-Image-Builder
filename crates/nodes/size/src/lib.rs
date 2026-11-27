@@ -25,6 +25,7 @@ mod budget;
 pub mod diff;
 pub mod elf;
 mod elf_node;
+pub mod fleet_budget;
 
 pub use bloat::{C_ASM_CRATE, CrateSummary, aggregate_crates, extract_crate_name};
 pub use budget::{Budget, size_budget};
@@ -40,12 +41,18 @@ pub use elf::{
     section_matches_pattern, symbol_matches_pattern,
 };
 pub use elf_node::size_elf;
+pub use fleet_budget::{
+    FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBudgetBoard, FleetBudgetCaps,
+    FleetBudgetReport, FleetBudgetTotals, build_fleet_budget, check_budget_caps,
+    check_fleet_budget, evaluate_fleet_budget, render_fleet_budget_markdown,
+};
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 3] = [
+pub const NODES: [&NodeRecord; 4] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
+    &fleet_budget::CHECK_FLEET_BUDGET_NODE,
 ];
