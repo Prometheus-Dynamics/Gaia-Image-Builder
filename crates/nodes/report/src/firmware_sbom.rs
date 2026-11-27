@@ -259,27 +259,38 @@ fn resolve_artifact_file(path: &Path) -> Result<PathBuf, String> {
     if path.is_file() {
         return Ok(path.to_path_buf());
     }
-    if path.is_dir() {
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(path)
-            .map_err(|e| format!("reading directory {}: {e}", path.display()))?
-        {
-            let entry = entry.map_err(|e| format!("reading dir entry: {e}"))?;
+    if !path.is_dir() {
+        return Err("artifact path does not exist".into());
+    }
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("reading directory: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("iterating directory: {e}"))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
             let p = entry.path();
-            if p.is_file() {
-                files.push(p);
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("stat: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("symlink inside artifact tree is forbidden".into());
+            }
+            if meta.is_dir() {
+                walk(&p, found)?;
+            } else if meta.is_file() {
+                found.push(p);
             }
         }
-        files.sort();
-        if files.len() == 1 {
-            return Ok(files.remove(0));
-        }
-        return Err(format!(
-            "artifact directory has {} files; expected a single ELF file",
-            files.len()
-        ));
+        Ok(())
     }
-    Err("artifact path does not exist".into())
+    let mut files = Vec::new();
+    walk(path, &mut files)?;
+    if files.len() == 1 {
+        return Ok(files.remove(0));
+    }
+    Err(format!(
+        "artifact directory has {} files; expected a single ELF file",
+        files.len()
+    ))
 }
 
 fn deterministic_serial_number(

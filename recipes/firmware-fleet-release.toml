@@ -1,0 +1,653 @@
+# Complete zero-external-tool multi-board firmware fleet release recipe.
+#
+# Aggregates prior board firmware images (`esp-flash`, `esp-flash-prebuilt`,
+# `mcu-firmware`, `mcu-firmware-prebuilt`, `firmware-composed-device`, etc.)
+# and one release fixture source component (holding `Cargo.lock`, candidate and
+# baseline ELFs, bootloader + app binaries for flash composition, and OTA
+# base/target binaries) into:
+#  1. `gaia.firmware.partition-plan` + `gaia.check.partition-plan` (canonical 3072 B MD5 `partitions.bin` + CSV + JSON)
+#  2. `gaia.firmware.image-compose` + `gaia.check.esp-merged` (pure-Rust multi-partition merged flash image + deep verify)
+#  3. `gaia.firmware.image-inspect` (`image-inspect.json` + `image-inspect.md` + dark-mode `image-inspect.svg`)
+#  4. `gaia.check.memory-budget` (`memory-budget.json` + `memory-budget.md` + dark-mode `memory-budget.svg`)
+#  5. `gaia.check.symbol-audit` (`symbol-audit.json` + `symbol-audit.md`, hot-path invariant enforcement)
+#  6. `gaia.firmware.bloat-diff` (`bloat-diff.json` + `bloat-diff.md` + dark-mode `bloat-diff.svg` waterfall)
+#  7. `gaia.firmware.sbom` + `gaia.check.sbom` (CycloneDX 1.5 `firmware-sbom.cdx.json` + MD + fail-closed verify)
+#  8. `gaia.firmware.ota-delta` + `gaia.check.ota-delta` (verified 4 KiB block-diff OTA patch)
+#  9. `gaia.report.firmware-bundle` + `gaia.check.firmware-bundle` + `gaia.check.fleet-budget`
+# 10. `gaia.firmware.flash-manifest` + `gaia.firmware.ota-manifest`
+# 11. `gaia.report.firmware-release` + `gaia.check.release-verify` (content-addressed `release/` + `SHA256SUMS` embedding every artifact)
+# 12. `gaia.report.release-html` (standalone dark-mode `release-report.html`)
+# 13. `gaia.report.fleet-matrix` (cross-target footprint/headroom/ABI/manifest matrix)
+# 14. `gaia.check.fleet-policy` (unified 11-gate compliance scorecard)
+# 15. `gaia.report.fleet-html` (standalone dark-mode multi-board executive dossier `fleet-dossier.html`)
+#
+# Runs completely offline with zero external tools (`PATH=""`) and reproduces
+# byte-for-byte across fresh stores.
+version = 1
+name = "firmware-fleet-release"
+description = "Complete zero-external-tool multi-board firmware fleet release pipeline uniting partition-plan, image-compose, image-inspect, memory-budget, symbol-audit, bloat-diff, CycloneDX firmware-sbom, ota-delta, firmware-release, release-verify, release-html, fleet-matrix, fleet-policy, and dark-mode fleet-html."
+
+[stages]
+partition_plan = "gaia.firmware.partition-plan"
+partition_verify = "gaia.check.partition-plan"
+pick_boot = "gaia.tree.pick"
+art_boot = "gaia.tree.artifact"
+pick_app = "gaia.tree.pick"
+art_app = "gaia.tree.artifact"
+image_compose = "gaia.firmware.image-compose"
+esp_merged_verify = "gaia.check.esp-merged"
+image_inspect = "gaia.firmware.image-inspect"
+pick_elf_base = "gaia.tree.pick"
+art_elf_base = "gaia.tree.artifact"
+pick_elf_cand = "gaia.tree.pick"
+art_elf_cand = "gaia.tree.artifact"
+memory_budget = "gaia.check.memory-budget"
+symbol_audit = "gaia.check.symbol-audit"
+bloat_diff = "gaia.firmware.bloat-diff"
+fw_sbom = "gaia.firmware.sbom"
+sbom_verify = "gaia.check.sbom"
+pick_ota_base = "gaia.tree.pick"
+art_ota_base = "gaia.tree.artifact"
+pick_ota_target = "gaia.tree.pick"
+art_ota_target = "gaia.tree.artifact"
+ota_delta = "gaia.firmware.ota-delta"
+ota_delta_verify = "gaia.check.ota-delta"
+bundle = "gaia.report.firmware-bundle"
+bundle_verify = "gaia.check.firmware-bundle"
+fleet_budget = "gaia.check.fleet-budget"
+flash_manifest = "gaia.firmware.flash-manifest"
+ota_manifest = "gaia.firmware.ota-manifest"
+release = "gaia.report.firmware-release"
+release_verify = "gaia.check.release-verify"
+policy = "gaia.check.fleet-policy"
+release_html = "gaia.report.release-html"
+matrix = "gaia.report.fleet-matrix"
+fleet_html = "gaia.report.fleet-html"
+
+[consts]
+"art_boot.kind" = "bin"
+"art_app.kind" = "bin"
+"art_elf_base.kind" = "elf"
+"art_elf_cand.kind" = "elf"
+"art_ota_base.kind" = "bin"
+"art_ota_target.kind" = "bin"
+"image_compose.data_names" = ""
+"bundle_verify.max_total_flash_bytes" = 0
+"bundle_verify.max_total_ram_bytes" = 0
+"fleet_budget.max_flash_growth_bytes" = -1
+"fleet_budget.max_ram_growth_bytes" = -1
+"fleet_budget.max_total_flash_growth_bytes" = -1
+"fleet_budget.max_total_ram_growth_bytes" = -1
+"fleet_budget.max_pct_growth" = -1.0
+
+[[connects]]
+from = "partition_plan.plan"
+to = "partition_verify.plan"
+
+[[connects]]
+from = "pick_boot.tree"
+to = "art_boot.tree"
+
+[[connects]]
+from = "pick_app.tree"
+to = "art_app.tree"
+
+[[connects]]
+from = "art_boot.artifact"
+to = "image_compose.bootloader"
+
+[[connects]]
+from = "partition_plan.bin"
+to = "image_compose.partition_table"
+
+[[connects]]
+from = "art_app.artifact"
+to = "image_compose.app"
+
+[[connects]]
+from = "image_compose.image"
+to = "esp_merged_verify.image"
+
+[[connects]]
+from = "image_compose.image"
+to = "image_inspect.image"
+
+[[connects]]
+from = "pick_elf_base.tree"
+to = "art_elf_base.tree"
+
+[[connects]]
+from = "pick_elf_cand.tree"
+to = "art_elf_cand.tree"
+
+[[connects]]
+from = "art_elf_cand.artifact"
+to = "memory_budget.elf"
+
+[[connects]]
+from = "art_elf_cand.artifact"
+to = "symbol_audit.elf"
+
+[[connects]]
+from = "art_elf_base.artifact"
+to = "bloat_diff.baseline"
+
+[[connects]]
+from = "art_elf_cand.artifact"
+to = "bloat_diff.candidate"
+
+[[connects]]
+from = "art_elf_cand.artifact"
+to = "fw_sbom.elf"
+
+[[connects]]
+from = "flash_manifest.manifest"
+to = "fw_sbom.flash_manifest"
+
+[[connects]]
+from = "symbol_audit.report"
+to = "fw_sbom.symbol_audit"
+
+[[connects]]
+from = "fw_sbom.sbom"
+to = "sbom_verify.sbom"
+
+[[connects]]
+from = "art_elf_cand.artifact"
+to = "sbom_verify.elf"
+
+[[connects]]
+from = "pick_ota_base.tree"
+to = "art_ota_base.tree"
+
+[[connects]]
+from = "pick_ota_target.tree"
+to = "art_ota_target.tree"
+
+[[connects]]
+from = "art_ota_base.artifact"
+to = "ota_delta.base"
+
+[[connects]]
+from = "art_ota_target.artifact"
+to = "ota_delta.target"
+
+[[connects]]
+from = "art_ota_base.artifact"
+to = "ota_delta_verify.base"
+
+[[connects]]
+from = "ota_delta.delta"
+to = "ota_delta_verify.delta"
+
+[[connects]]
+from = "art_ota_target.artifact"
+to = "ota_delta_verify.expected_target"
+
+[[connects]]
+from = "bundle.bundle"
+to = "bundle_verify.bundle"
+
+[[connects]]
+from = "bundle.bundle"
+to = "flash_manifest.bundle"
+
+[[connects]]
+from = "bundle.bundle"
+to = "ota_manifest.bundle"
+
+[[connects]]
+from = "bundle.bundle"
+to = "release.bundle"
+
+[[connects]]
+from = "bundle.summary"
+to = "release.summary"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "release.verify"
+
+[[connects]]
+from = "flash_manifest.manifest"
+to = "release.flash_manifest"
+
+[[connects]]
+from = "ota_manifest.manifest"
+to = "release.ota_manifest"
+
+[[connects]]
+from = "image_inspect.report"
+to = "release.image_inspect"
+
+[[connects]]
+from = "image_inspect.svg"
+to = "release.image_inspect_svg"
+
+[[connects]]
+from = "bloat_diff.report"
+to = "release.bloat_diff"
+
+[[connects]]
+from = "bloat_diff.svg"
+to = "release.bloat_diff_svg"
+
+[[connects]]
+from = "symbol_audit.report"
+to = "release.symbol_audit"
+
+[[connects]]
+from = "fw_sbom.sbom"
+to = "release.firmware_sbom"
+
+[[connects]]
+from = "memory_budget.report"
+to = "release.memory_budget"
+
+[[connects]]
+from = "memory_budget.svg"
+to = "release.memory_budget_svg"
+
+[[connects]]
+from = "release.release"
+to = "release_verify.release"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "fleet_budget.report"
+to = "policy.gates1"
+
+[[connects]]
+from = "partition_verify.report"
+to = "policy.gates2"
+
+[[connects]]
+from = "image_compose.manifest"
+to = "policy.gates3"
+
+[[connects]]
+from = "esp_merged_verify.report"
+to = "policy.gates4"
+
+[[connects]]
+from = "image_inspect.report"
+to = "policy.gates5"
+
+[[connects]]
+from = "memory_budget.report"
+to = "policy.gates6"
+
+[[connects]]
+from = "symbol_audit.report"
+to = "policy.gates7"
+
+[[connects]]
+from = "bloat_diff.report"
+to = "policy.gates8"
+
+[[connects]]
+from = "sbom_verify.report"
+to = "policy.gates9"
+
+[[connects]]
+from = "ota_delta_verify.report"
+to = "policy.gates10"
+
+[[connects]]
+from = "release_verify.report"
+to = "policy.gates11"
+
+[[connects]]
+from = "release.release"
+to = "release_html.release"
+
+[[connects]]
+from = "policy.report"
+to = "release_html.policy_report"
+
+[[connects]]
+from = "fleet_budget.report"
+to = "release_html.fleet_budget"
+
+[[connects]]
+from = "release.release"
+to = "matrix.release"
+
+[[connects]]
+from = "fleet_budget.report"
+to = "matrix.fleet_budget"
+
+[[connects]]
+from = "matrix.report"
+to = "fleet_html.fleet_matrix"
+
+[[connects]]
+from = "policy.report"
+to = "fleet_html.policy_report"
+
+[[connects]]
+from = "release.sha256sums"
+to = "fleet_html.sha256sums"
+
+[[connects]]
+from = "release_verify.report"
+to = "fleet_html.target_reports0"
+
+[[connects]]
+from = "symbol_audit.report"
+to = "fleet_html.target_reports1"
+
+[[connects]]
+from = "bloat_diff.report"
+to = "fleet_html.target_reports2"
+
+[[connects]]
+from = "bloat_diff.svg"
+to = "fleet_html.target_reports3"
+
+[[connects]]
+from = "image_inspect.report"
+to = "fleet_html.target_reports4"
+
+[[connects]]
+from = "image_inspect.svg"
+to = "fleet_html.target_reports5"
+
+[[connects]]
+from = "memory_budget.report"
+to = "fleet_html.target_reports6"
+
+[[connects]]
+from = "memory_budget.svg"
+to = "fleet_html.target_reports7"
+
+[inputs]
+source = ["pick_boot.tree", "pick_app.tree", "pick_elf_base.tree", "pick_elf_cand.tree", "fw_sbom.source", "sbom_verify.source", "pick_ota_base.tree", "pick_ota_target.tree"]
+"fleet.manifest" = ["bundle.manifests"]
+"fleet.image" = ["bundle_verify.images", "flash_manifest.images", "ota_manifest.images", "release.images"]
+"fleet.size_report" = ["fleet_budget.reports"]
+"fleet-names" = ["bundle.names", "bundle_verify.names", "fleet_budget.names", "flash_manifest.names", "ota_manifest.names", "release.names"]
+"fleet-product" = ["bundle.product", "fleet_budget.product", "fw_sbom.product", "policy.product"]
+
+[outputs]
+composed_image = "image_compose.image"
+compose_manifest = "image_compose.manifest"
+partitions_bin = "partition_plan.bin"
+partitions_csv = "partition_plan.csv"
+partition_plan = "partition_plan.manifest"
+partition_verify = "partition_verify.report"
+esp_merged_verify = "esp_merged_verify.report"
+image_inspect = "image_inspect.report"
+image_inspect_md = "image_inspect.summary"
+image_inspect_svg = "image_inspect.svg"
+memory_budget = "memory_budget.report"
+memory_budget_md = "memory_budget.summary"
+memory_budget_svg = "memory_budget.svg"
+symbol_audit = "symbol_audit.report"
+symbol_audit_md = "symbol_audit.summary"
+bloat_diff = "bloat_diff.report"
+bloat_diff_md = "bloat_diff.summary"
+bloat_diff_svg = "bloat_diff.svg"
+firmware_sbom = "fw_sbom.sbom"
+firmware_sbom_md = "fw_sbom.summary"
+sbom_verify = "sbom_verify.report"
+ota_delta = "ota_delta.delta"
+ota_delta_manifest = "ota_delta.manifest"
+ota_delta_verify = "ota_delta_verify.report"
+bundle = "bundle.bundle"
+summary = "bundle.summary"
+bundle_verify = "bundle_verify.report"
+fleet_budget = "fleet_budget.report"
+fleet_budget_md = "fleet_budget.summary"
+flash_manifest = "flash_manifest.manifest"
+ota_manifest = "ota_manifest.manifest"
+release = "release.release"
+sha256sums = "release.sha256sums"
+release_verify = "release_verify.report"
+policy_report = "policy.report"
+policy_summary = "policy.summary"
+fleet_matrix = "matrix.report"
+fleet_matrix_md = "matrix.summary"
+release_html = "release_html.html"
+fleet_html = "fleet_html.html"
+
+[parameters.firmware_version]
+type = "string"
+default = "1.0.0"
+description = "Semantic firmware release version recorded in ota-manifest.json and firmware-sbom.cdx.json."
+sets = ["ota_manifest.default_version", "fw_sbom.firmware_version"]
+
+[parameters.lockfile_path]
+type = "string"
+default = "Cargo.lock"
+description = "Relative path to Cargo.lock inside the release fixture source component."
+sets = ["fw_sbom.lockfile_path", "sbom_verify.lockfile_path"]
+
+[parameters.sbom_target_triple]
+type = "string"
+default = ""
+description = "Optional target triple recorded in firmware-sbom.cdx.json."
+sets = ["fw_sbom.target_triple"]
+
+[parameters.sbom_chip]
+type = "string"
+default = ""
+description = "Optional chip identifier recorded in firmware-sbom.cdx.json."
+sets = ["fw_sbom.chip"]
+
+[parameters.sbom_forbid_git_sources]
+type = "bool"
+default = false
+description = "When true, gaia.check.sbom fails if any Cargo.lock package comes from a git source."
+sets = ["sbom_verify.forbid_git_sources"]
+
+[parameters.sbom_require_registry_checksums]
+type = "bool"
+default = true
+description = "When true, gaia.check.sbom requires SHA-256 checksums on every registry crate."
+sets = ["sbom_verify.require_registry_checksums"]
+
+[parameters.sbom_require_symbol_audit_pass]
+type = "bool"
+default = true
+description = "When true, gaia.check.sbom requires a passing symbol-audit with 0 offending symbols."
+sets = ["sbom_verify.require_symbol_audit_pass"]
+
+[parameters.flash_size_bytes]
+type = "int"
+default = 524288
+description = "Target flash size in bytes for partition-plan, image-compose, esp-merged, and image-inspect."
+sets = ["partition_plan.flash_size_bytes", "partition_verify.expected_flash_size_bytes", "image_compose.flash_size_bytes", "esp_merged_verify.flash_size_bytes", "image_inspect.flash_size_bytes"]
+
+[parameters.table_offset]
+type = "int"
+default = 32768
+description = "Partition table offset in flash (default 0x8000 / 32768)."
+sets = ["partition_plan.table_offset"]
+
+[parameters.partition_spec]
+type = "string"
+description = "Declarative JSON or CSV partition-table spec compiled by gaia.firmware.partition-plan."
+sets = ["partition_plan.spec"]
+
+[parameters.bootloader_path]
+type = "string"
+default = "boot.bin"
+description = "Relative path to the 2nd-stage bootloader binary inside the release fixture component."
+sets = ["pick_boot.path"]
+
+[parameters.bootloader_offset]
+type = "int"
+default = 0
+description = "Numeric bootloader offset in flash (0, 4096, or 8192)."
+sets = ["image_compose.bootloader_offset"]
+
+[parameters.expected_bootloader_offset]
+type = "string"
+default = "0x0"
+description = "Hex bootloader offset verified by gaia.check.esp-merged."
+sets = ["esp_merged_verify.expected_bootloader_offset"]
+
+[parameters.expected_chip_id]
+type = "int"
+default = 0
+description = "Optional expected Espressif numeric chip_id verified by gaia.check.esp-merged (0 disables)."
+sets = ["esp_merged_verify.expected_chip_id"]
+
+[parameters.require_app_desc]
+type = "bool"
+default = true
+description = "When true, gaia.check.esp-merged requires a valid esp_app_desc_t in the composed app image."
+sets = ["esp_merged_verify.require_app_desc"]
+
+[parameters.require_app_sha256]
+type = "bool"
+default = true
+description = "When true, gaia.check.esp-merged requires a verified appended SHA-256 footer on the composed app image."
+sets = ["esp_merged_verify.require_app_sha256"]
+
+[parameters.require_partition_table_md5]
+type = "bool"
+default = true
+description = "When true, gaia.check.esp-merged requires a verified 0xEB 0xEB MD5 terminator on the partition table."
+sets = ["esp_merged_verify.require_partition_table_md5"]
+
+[parameters.app_path]
+type = "string"
+default = "app.bin"
+description = "Relative path to the standalone app binary inside the release fixture component."
+sets = ["pick_app.path"]
+
+[parameters.app_partition]
+type = "string"
+default = "ota_0"
+description = "Partition label where app.bin is placed by gaia.firmware.image-compose."
+sets = ["image_compose.app_partition"]
+
+[parameters.pad_to_flash_size]
+type = "bool"
+default = false
+description = "When true, pads merged.bin with 0xFF up to flash_size_bytes."
+sets = ["image_compose.pad_to_flash_size"]
+
+[parameters.elf_baseline_path]
+type = "string"
+default = "elf/baseline.elf"
+description = "Relative path to the baseline ELF for gaia.firmware.bloat-diff."
+sets = ["pick_elf_base.path"]
+
+[parameters.elf_candidate_path]
+type = "string"
+default = "elf/candidate.elf"
+description = "Relative path to the candidate ELF for memory-budget, symbol-audit, bloat-diff, and firmware-sbom."
+sets = ["pick_elf_cand.path"]
+
+[parameters.memory_regions_json]
+type = "string"
+description = "JSON array/object defining ELF memory regions (limit_bytes, warn_pct, fail_pct, optional sections) for gaia.check.memory-budget."
+sets = ["memory_budget.regions_json"]
+
+[parameters.symbol_audit_profiles]
+type = "string"
+default = "no-soft-f64,no-u64-div,no-i128-mul,no-core-fmt"
+description = "Comma-separated hot-path invariant profiles enforced by gaia.check.symbol-audit."
+sets = ["symbol_audit.profiles"]
+
+[parameters.symbol_audit_forbidden_prefixes]
+type = "string"
+default = ""
+description = "Optional custom forbidden symbol prefixes for gaia.check.symbol-audit."
+sets = ["symbol_audit.forbidden_prefixes"]
+
+[parameters.symbol_audit_forbidden_exact]
+type = "string"
+default = ""
+description = "Optional custom exact forbidden symbols for gaia.check.symbol-audit."
+sets = ["symbol_audit.forbidden_exact"]
+
+[parameters.symbol_audit_allowlist]
+type = "string"
+default = ""
+description = "Optional allowlist patterns for gaia.check.symbol-audit."
+sets = ["symbol_audit.allowlist"]
+
+[parameters.bloat_max_flash_growth_bytes]
+type = "int"
+default = -1
+description = "Maximum allowed flash growth in bytes for gaia.firmware.bloat-diff (-1 disables)."
+sets = ["bloat_diff.max_flash_growth_bytes"]
+
+[parameters.bloat_max_ram_growth_bytes]
+type = "int"
+default = -1
+description = "Maximum allowed RAM growth in bytes for gaia.firmware.bloat-diff (-1 disables)."
+sets = ["bloat_diff.max_ram_growth_bytes"]
+
+[parameters.bloat_fail_on_regression]
+type = "bool"
+default = true
+description = "When true, gaia.firmware.bloat-diff fails on flash or RAM growth cap overruns."
+sets = ["bloat_diff.fail_on_regression"]
+
+[parameters.bloat_top_n]
+type = "int"
+default = 20
+description = "Number of top symbol changes recorded in bloat-diff.json and bloat-diff.md."
+sets = ["bloat_diff.top_n"]
+
+[parameters.ota_base_path]
+type = "string"
+default = "ota/base.bin"
+description = "Relative path to the baseline firmware binary for gaia.firmware.ota-delta."
+sets = ["pick_ota_base.path"]
+
+[parameters.ota_target_path]
+type = "string"
+default = "ota/target.bin"
+description = "Relative path to the target firmware binary for gaia.firmware.ota-delta."
+sets = ["pick_ota_target.path"]
+
+[parameters.ota_delta_block_size]
+type = "int"
+default = 4096
+description = "Block size in bytes for gaia.firmware.ota-delta."
+sets = ["ota_delta.block_size"]
+
+[parameters.ota_chunk_size]
+type = "int"
+default = 4096
+description = "Chunk size in bytes recorded in ota-manifest.json."
+sets = ["ota_manifest.default_chunk_size"]
+
+[parameters.flash_hints]
+type = "string"
+default = ""
+description = "Optional JSON map of flash-manifest.json hints."
+sets = ["flash_manifest.hints"]
+
+[parameters.ota_hints]
+type = "string"
+default = ""
+description = "Optional JSON map of ota-manifest.json hints."
+sets = ["ota_manifest.hints"]
+
+[parameters.target_caps]
+type = "string"
+default = ""
+description = "Optional per-target flash/RAM budget caps for fleet-matrix headroom."
+sets = ["matrix.target_caps"]
+
+[parameters.required_formats]
+type = "string"
+default = "gaia.firmware-bundle-verify,gaia.fleet-budget,gaia.partition-plan-verify,gaia.image-compose,gaia.esp-merged-verify,gaia.image-inspect,gaia.memory-budget,gaia.symbol-audit,gaia.bloat-diff,gaia.sbom-verify,gaia.ota-delta-verify,gaia.release-verify"
+description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
+sets = ["policy.required_formats"]
+
+[parameters.fail_on_policy_violation]
+type = "bool"
+default = true
+description = "When true, any failed or missing required gate fails the build."
+sets = ["policy.fail_on_policy_violation"]

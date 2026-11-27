@@ -62,11 +62,11 @@ use gaia_size::{
     BLOAT_DIFF_FORMAT, BLOAT_DIFF_VERSION, BenchCompareReport, BenchTrendReport, BloatDiffReport,
     DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, FLEET_BENCH_FORMAT,
     FLEET_BENCH_VERSION, FLEET_BUDGET_FORMAT, FLEET_BUDGET_VERSION, FleetBenchGateReport,
-    FleetBudgetCaps, FleetBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION,
-    SYMBOL_AUDIT_FORMAT, SYMBOL_AUDIT_VERSION, SectionMapReport, SymbolAuditReport,
-    check_fleet_bench, check_symbol_audit, evaluate_bench_trend, evaluate_fleet_budget,
-    firmware_bloat_diff, firmware_section_map, firmware_symbol_audit, report_bench_compare,
-    size_diff,
+    FleetBudgetCaps, FleetBudgetReport, MEMORY_BUDGET_FORMAT, MEMORY_BUDGET_VERSION,
+    MemoryBudgetReport, SECTION_MAP_FORMAT, SECTION_MAP_VERSION, SYMBOL_AUDIT_FORMAT,
+    SYMBOL_AUDIT_VERSION, SectionMapReport, SymbolAuditReport, check_fleet_bench,
+    check_symbol_audit, evaluate_bench_trend, evaluate_fleet_budget, firmware_bloat_diff,
+    firmware_section_map, firmware_symbol_audit, report_bench_compare, size_diff,
 };
 use gaia_step::Ctx;
 use gaia_store::Store;
@@ -8038,4 +8038,333 @@ flash_hints = '{{"device":{{"flash_offset_hex":"0x0","image_format":"esp-merged"
         .expect("read bpmd");
     assert!(bpol_md.contains("gaia.bloat-diff"), "{bpol_md}");
     assert!(bpol_md.contains("flash +256 B, RAM +64 B"), "{bpol_md}");
+}
+
+#[test]
+fn firmware_fleet_release_recipe_runs_offline_and_reproduces_every_output_across_stores() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let recipes_dir = repo().join("recipes");
+
+    // Two distinct MCU boards (ARM Cortex-M + RISC-V RV32) built with zero external tools
+    // and aggregated by `recipes/firmware-fleet-release.toml`!
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir arm");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir rv");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    let arm_elf = build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 512, 64, 128);
+    let rv_base_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1024, 128, 256);
+    let rv_cand_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1280, 128, 320);
+
+    std::fs::create_dir_all(root.join("components/arm-fw/files/bin")).expect("mkdir arm comp");
+    std::fs::write(root.join("components/arm-fw/files/bin/app.elf"), &arm_elf).expect("w arm elf");
+    std::fs::write(
+        root.join("components/arm-fw/component.toml"),
+        "version = 1\nname = \"arm-fw\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("arm comp");
+
+    std::fs::create_dir_all(root.join("components/rv-fw/files/bin")).expect("mkdir rv comp");
+    std::fs::write(
+        root.join("components/rv-fw/files/bin/app.elf"),
+        &rv_cand_elf,
+    )
+    .expect("w rv elf");
+    std::fs::write(
+        root.join("components/rv-fw/component.toml"),
+        "version = 1\nname = \"rv-fw\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("rv comp");
+
+    // Release fixture component: Cargo.lock, baseline & candidate ELFs, bootloader + app, OTA base/target
+    std::fs::create_dir_all(root.join("components/release-fixtures/files/elf"))
+        .expect("mkdir elf dir");
+    std::fs::create_dir_all(root.join("components/release-fixtures/files/ota"))
+        .expect("mkdir ota dir");
+    std::fs::write(
+        root.join("components/release-fixtures/files/Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"fleet-app\"\nversion = \"3.0.0\"\ndependencies = [\n \"dsp-kernel\",\n]\n\n[[package]]\nname = \"dsp-kernel\"\nversion = \"1.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"3333333333333333333333333333333333333333333333333333333333333333\"\n",
+    )
+    .expect("w Cargo.lock");
+    std::fs::write(
+        root.join("components/release-fixtures/files/elf/baseline.elf"),
+        &rv_base_elf,
+    )
+    .expect("w base elf");
+    std::fs::write(
+        root.join("components/release-fixtures/files/elf/candidate.elf"),
+        &rv_cand_elf,
+    )
+    .expect("w cand elf");
+    let boot_bin = build_standalone_esp_ota_app(9, "bootloader", "1.0.0");
+    let app_bin = build_standalone_esp_ota_app(9, "fleet-app", "3.0.0");
+    std::fs::write(
+        root.join("components/release-fixtures/files/boot.bin"),
+        &boot_bin,
+    )
+    .expect("w boot");
+    std::fs::write(
+        root.join("components/release-fixtures/files/app.bin"),
+        &app_bin,
+    )
+    .expect("w app");
+    let mut ota_base = vec![0x42u8; 16384];
+    let mut ota_target = ota_base.clone();
+    for (i, b) in ota_target[4096..8192].iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(13).wrapping_add(7);
+    }
+    ota_base[0] = 0x10;
+    std::fs::write(
+        root.join("components/release-fixtures/files/ota/base.bin"),
+        &ota_base,
+    )
+    .expect("w ota base");
+    std::fs::write(
+        root.join("components/release-fixtures/files/ota/target.bin"),
+        &ota_target,
+    )
+    .expect("w ota target");
+    std::fs::write(
+        root.join("components/release-fixtures/component.toml"),
+        "version = 1\nname = \"release-fixtures\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("fixtures comp");
+
+    let part_spec = r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"128K"},{"name":"coredump","type":"data","subtype":"coredump","size":"64K"}]"#;
+    let mem_regions = r#"[{"name":"flash","limit_bytes":"64K","warn_pct":75,"fail_pct":95},{"name":"dram","limit_bytes":"16K","warn_pct":75,"fail_pct":95}]"#;
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("gaia.lock");
+
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "multi-target-fleet-release"
+
+[components]
+arm_fw = "components/arm-fw/component.toml"
+rv_fw = "components/rv-fw/component.toml"
+release_fixtures = "components/release-fixtures/component.toml"
+
+[[images]]
+name = "arm_node"
+board = "boards/arm-mcu/board.toml"
+components = ["arm_fw"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+elf = "bin/app.elf"
+target_triple = "thumbv7em-none-eabihf"
+chip = "cortex-m4"
+
+[[images]]
+name = "rv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["rv_fw"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+elf = "bin/app.elf"
+target_triple = "riscv32imac-unknown-none-elf"
+chip = "rv32-soc"
+
+[[images]]
+name = "fleet"
+board = "boards/rv-mcu/board.toml"
+components = ["release_fixtures"]
+recipe = "firmware-fleet-release"
+
+[images.settings]
+firmware_version = "3.0.0"
+sbom_target_triple = "riscv32imac-unknown-none-elf"
+sbom_chip = "rv32-soc"
+sbom_forbid_git_sources = true
+sbom_require_registry_checksums = true
+sbom_require_symbol_audit_pass = true
+flash_size_bytes = 524288
+table_offset = 32768
+partition_spec = '{part_spec}'
+bootloader_offset = 0
+expected_bootloader_offset = "0x0"
+expected_chip_id = 9
+memory_regions_json = '{mem_regions}'
+bloat_max_flash_growth_bytes = 512
+bloat_max_ram_growth_bytes = 128
+target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
+"#
+        ),
+    )
+    .expect("product.toml");
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed with PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("a/store"));
+    let out_b = run_build(&root.join("b/store"));
+
+    // Verify EVERY single output of `firmware-fleet-release` is byte-identical across fresh stores with PATH=""!
+    for key in [
+        "fleet.composed_image",
+        "fleet.compose_manifest",
+        "fleet.partitions_bin",
+        "fleet.partitions_csv",
+        "fleet.partition_plan",
+        "fleet.partition_verify",
+        "fleet.esp_merged_verify",
+        "fleet.image_inspect",
+        "fleet.image_inspect_md",
+        "fleet.image_inspect_svg",
+        "fleet.memory_budget",
+        "fleet.memory_budget_md",
+        "fleet.memory_budget_svg",
+        "fleet.symbol_audit",
+        "fleet.symbol_audit_md",
+        "fleet.bloat_diff",
+        "fleet.bloat_diff_md",
+        "fleet.bloat_diff_svg",
+        "fleet.firmware_sbom",
+        "fleet.firmware_sbom_md",
+        "fleet.sbom_verify",
+        "fleet.ota_delta_manifest",
+        "fleet.ota_delta_verify",
+        "fleet.bundle",
+        "fleet.summary",
+        "fleet.bundle_verify",
+        "fleet.fleet_budget",
+        "fleet.fleet_budget_md",
+        "fleet.flash_manifest",
+        "fleet.ota_manifest",
+        "fleet.sha256sums",
+        "fleet.release_verify",
+        "fleet.policy_report",
+        "fleet.policy_summary",
+        "fleet.fleet_matrix",
+        "fleet.fleet_matrix_md",
+        "fleet.release_html",
+        "fleet.fleet_html",
+    ] {
+        let bytes_a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let bytes_b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(
+            bytes_a, bytes_b,
+            "{key} must be byte-identical across fresh stores with PATH=\"\""
+        );
+    }
+
+    // Verify `firmware-sbom.cdx.json` inside both standalone output and release tree
+    let cdx: FirmwareSbom =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.firmware_sbom"]).expect("cdx"))
+            .expect("parse cdx");
+    assert_eq!(cdx.format, FIRMWARE_SBOM_FORMAT);
+    assert_eq!(cdx.version, FIRMWARE_SBOM_VERSION);
+    assert_eq!(cdx.bom_format, "CycloneDX");
+    assert_eq!(cdx.spec_version, "1.5");
+    assert_eq!(cdx.components.len(), 2);
+    assert_eq!(cdx.gaia.symbol_audit_passed, Some(true));
+    assert_eq!(
+        std::fs::read(&out_a["fleet.firmware_sbom"]).expect("cdx a"),
+        std::fs::read(out_a["fleet.release"].join("firmware-sbom.cdx.json")).expect("rel cdx")
+    );
+
+    let mb: MemoryBudgetReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.memory_budget"]).expect("mb"))
+            .expect("parse mb");
+    assert_eq!(mb.format, MEMORY_BUDGET_FORMAT);
+    assert_eq!(mb.version, MEMORY_BUDGET_VERSION);
+    assert!(mb.passed);
+    assert_eq!(mb.region_count, 2);
+
+    let rel_ver: ReleaseVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.release_verify"]).expect("rv"))
+            .expect("parse rv");
+    assert!(rel_ver.verified);
+    assert!(rel_ver.image_inspect_verified);
+    assert!(rel_ver.image_inspect_svg_verified);
+    assert!(rel_ver.bloat_diff_verified);
+    assert!(rel_ver.bloat_diff_svg_verified);
+    assert!(rel_ver.symbol_audit_verified);
+    assert_eq!(rel_ver.symbol_audit_offending_count, Some(0));
+    assert!(rel_ver.firmware_sbom_verified);
+    assert_eq!(rel_ver.firmware_sbom_component_count, Some(2));
+    assert!(rel_ver.memory_budget_verified);
+    assert!(rel_ver.memory_budget_svg_verified);
+
+    let pol: FleetPolicyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.policy_report"]).expect("pol"))
+            .expect("parse pol");
+    assert!(pol.passed);
+    assert_eq!(pol.total_gates, 12);
+    assert_eq!(pol.passed_gates, 12);
+
+    let rel_html = std::fs::read_to_string(&out_a["fleet.release_html"]).expect("rel html");
+    assert!(rel_html.contains("POLICY PASS (12/12)"), "{rel_html}");
+    assert!(rel_html.contains("CDX-SBOM: 2 components"));
+    assert!(rel_html.contains("MEM-BUDGET: PASS (2 regions, 0 warn)"));
+    assert!(rel_html.contains("Gaia ELF Memory Region Headroom"));
+    assert!(rel_html.contains("Gaia ELF Flash Bloat Waterfall"));
+    assert!(rel_html.contains("Gaia Espressif Flash Map"));
+    assert!(!rel_html.contains("<script"));
+    assert!(!rel_html.contains("http://"));
+    assert!(!rel_html.contains("https://"));
+    assert!(!rel_html.contains("MIN (us)"));
+    assert!(!rel_html.contains(&root.display().to_string()));
+
+    let fleet_html = std::fs::read_to_string(&out_a["fleet.fleet_html"]).expect("fleet html");
+    assert!(fleet_html.contains("Gaia Fleet Executive Dossier"));
+    assert!(fleet_html.contains("POLICY: PASS (12/12)"), "{fleet_html}");
+    assert!(fleet_html.contains("RELEASE-VERIFY: PASS (1/1)"));
+    assert!(fleet_html.contains("SYM-AUDIT: PASS (1/1)"));
+    assert!(fleet_html.contains("BLOAT: PASS (1/1)"));
+    assert!(fleet_html.contains("MEM-BUDGET: PASS (1/1)"));
+    assert!(fleet_html.contains("FLASH-MAP: 1"));
+    assert!(fleet_html.contains("arm_node"));
+    assert!(fleet_html.contains("rv_node"));
+    assert!(fleet_html.contains("Gaia ELF Memory Region Headroom"));
+    assert!(fleet_html.contains("Gaia ELF Flash Bloat Waterfall"));
+    assert!(fleet_html.contains("Gaia Espressif Flash Map"));
+    assert!(fleet_html.contains("firmware-sbom.cdx.json"));
+    assert!(fleet_html.contains("mem-budget"));
+    assert!(fleet_html.contains("cdx-sbom"));
+    assert!(!fleet_html.contains("<script"));
+    assert!(!fleet_html.contains("http://"));
+    assert!(!fleet_html.contains("https://"));
+    assert!(!fleet_html.contains("MIN (us)"));
+    assert!(!fleet_html.contains("min (us)"));
+    assert!(!fleet_html.contains(&root.display().to_string()));
 }
