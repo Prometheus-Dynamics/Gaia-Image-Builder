@@ -35,7 +35,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.fleet-html";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const HTML_FILE: &str = "fleet-dossier.html";
 
 const DARK_CSS: &str = r#":root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--pass:#2ea043;--fail:#f85149;--warn:#d29922;--accent:#58a6ff;--text-seg:#58a6ff;--rodata-seg:#a371f7;--data-seg:#f0883e;--bss-seg:#3fb950}
@@ -149,6 +149,8 @@ pub struct FleetHtmlInputs<'a> {
     pub bloat_diff_svgs: &'a [String],
     pub image_inspects: &'a [DigestedJsonSummary],
     pub image_inspect_svgs: &'a [String],
+    pub memory_budgets: &'a [DigestedJsonSummary],
+    pub memory_budget_svgs: &'a [String],
     pub sha256sums: Option<&'a BTreeMap<String, String>>,
     pub provenance: &'a [FleetProvenanceEntry],
 }
@@ -167,9 +169,12 @@ pub struct FleetHtmlArtifacts<'a> {
     pub bloat_diff_svgs: &'a [Artifact],
     pub image_inspects: &'a [Artifact],
     pub image_inspect_svgs: &'a [Artifact],
+    pub memory_budgets: &'a [Artifact],
+    pub memory_budget_svgs: &'a [Artifact],
     /// Unified fan-in of mixed per-target JSON (`gaia.release-verify`,
-    /// `gaia.symbol-audit`, `gaia.bloat-diff`, `gaia.image-inspect`) and
-    /// inline SVG artifacts (dispatched automatically and sorted canonically).
+    /// `gaia.symbol-audit`, `gaia.bloat-diff`, `gaia.image-inspect`,
+    /// `gaia.memory-budget`) and inline SVG artifacts (dispatched
+    /// automatically and sorted canonically).
     pub target_reports: &'a [Artifact],
     pub sha256sums: Option<&'a Artifact>,
 }
@@ -247,6 +252,17 @@ fn compute_overall_verdict(inputs: &FleetHtmlInputs<'_>) -> (bool, usize, usize)
     for bd in inputs.bloat_diffs {
         total += 1;
         if bd
+            .value
+            .get("passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            passed += 1;
+        }
+    }
+    for mb in inputs.memory_budgets {
+        total += 1;
+        if mb
             .value
             .get("passed")
             .and_then(Value::as_bool)
@@ -446,6 +462,28 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill info\">FLASH-MAP: {}</span>",
             inputs.image_inspects.len()
+        );
+    }
+    if !inputs.memory_budgets.is_empty() {
+        let ok_cnt = inputs
+            .memory_budgets
+            .iter()
+            .filter(|m| {
+                m.value
+                    .get("passed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
+            .count();
+        let (cls, txt) = if ok_cnt == inputs.memory_budgets.len() {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">MEM-BUDGET: {txt} ({ok_cnt}/{})</span>",
+            inputs.memory_budgets.len()
         );
     }
     out.push_str("</div></header>\n");
@@ -863,6 +901,9 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             if r.firmware_sbom_verified {
                 flags.push("cdx-sbom");
             }
+            if r.memory_budget_verified {
+                flags.push("mem-budget");
+            }
             let flags_txt = if flags.is_empty() {
                 "core release".into()
             } else {
@@ -1061,6 +1102,64 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 8b) Per-Target ELF Memory Region Headroom (`gaia.memory-budget` v1 + `memory-budget.svg`)
+    if !inputs.memory_budgets.is_empty() || !inputs.memory_budget_svgs.is_empty() {
+        out.push_str("<section class=\"card\">\n<h2>ELF Memory Region Headroom Rollup (<code>gaia.memory-budget</code> v1)</h2>\n");
+        if !inputs.memory_budgets.is_empty() {
+            out.push_str("<table><thead><tr><th>ELF SHA-256</th><th>Arch</th><th class=\"num\">Regions</th><th class=\"num\">Pass / Warn / Fail</th><th class=\"num\">Total Used (B)</th><th class=\"num\">Total Limit (B)</th><th class=\"num\">Total Headroom (B)</th><th>Status</th></tr></thead><tbody>\n");
+            for mb in inputs.memory_budgets {
+                let v = &mb.value;
+                let elf_sha = v
+                    .get("elf_sha256")
+                    .and_then(Value::as_str)
+                    .map(short_sha)
+                    .unwrap_or("-");
+                let arch = v.get("arch").and_then(Value::as_str).unwrap_or("-");
+                let regs = v.get("region_count").and_then(Value::as_u64).unwrap_or(0);
+                let pc = v.get("pass_count").and_then(Value::as_u64).unwrap_or(0);
+                let wc = v.get("warn_count").and_then(Value::as_u64).unwrap_or(0);
+                let fc = v.get("fail_count").and_then(Value::as_u64).unwrap_or(0);
+                let used = v
+                    .get("total_used_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let lim = v
+                    .get("total_limit_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let head = v
+                    .get("total_headroom_bytes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let ok = v.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (cls, txt) = if ok {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td>{}</td><td class=\"num\">{regs}</td><td class=\"num\">{pc} / {wc} / {fc}</td><td class=\"num\">{used}</td><td class=\"num\">{lim}</td><td class=\"num\">{head:+}</td><td><span class=\"pill {cls}\">{txt}</span></td></tr>",
+                    escape_html(elf_sha),
+                    escape_html(arch)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        if !inputs.memory_budget_svgs.is_empty() {
+            out.push_str("<div class=\"svg-grid\">\n");
+            for svg in inputs.memory_budget_svgs {
+                if let Ok(clean) = sanitize_inline_svg(svg) {
+                    out.push_str("<div class=\"svg-wrap\">\n");
+                    out.push_str(&clean);
+                    out.push_str("\n</div>\n");
+                }
+            }
+            out.push_str("</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 9) Fleet Policy Scorecard (`gaia.fleet-policy` v1)
     if let Some(pol) = inputs.policy {
         out.push_str("<section class=\"card\">\n<h2>Fleet Policy Scorecard (<code>gaia.fleet-policy</code> v1)</h2>\n");
@@ -1183,6 +1282,8 @@ pub fn build_fleet_html(
     let insp_objs = collect_sorted_refs("image_inspects", extras.image_inspects, &fail)?;
     let insp_svg_objs =
         collect_sorted_refs("image_inspect_svgs", extras.image_inspect_svgs, &fail)?;
+    let mb_objs = collect_sorted_refs("memory_budgets", extras.memory_budgets, &fail)?;
+    let mb_svg_objs = collect_sorted_refs("memory_budget_svgs", extras.memory_budget_svgs, &fail)?;
     let target_objs = collect_sorted_refs("target_reports", extras.target_reports, &fail)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("fleet_matrix", mat_obj.digest);
@@ -1221,6 +1322,12 @@ pub fn build_fleet_html(
     }
     for (i, o) in insp_svg_objs.iter().enumerate() {
         key = key.input(&format!("image_inspect_svg:{i}"), o.digest);
+    }
+    for (i, o) in mb_objs.iter().enumerate() {
+        key = key.input(&format!("memory_budget:{i}"), o.digest);
+    }
+    for (i, o) in mb_svg_objs.iter().enumerate() {
+        key = key.input(&format!("memory_budget_svg:{i}"), o.digest);
     }
     for (i, o) in target_objs.iter().enumerate() {
         key = key.input(&format!("target_report:{i}"), o.digest);
@@ -1477,6 +1584,40 @@ pub fn build_fleet_html(
                 image_inspect_svgs.push(sanitize_inline_svg(&raw).map_err(fail)?);
             }
 
+            let mut memory_budgets = Vec::with_capacity(mb_objs.len());
+            for (idx, o) in mb_objs.iter().enumerate() {
+                let hex = o.digest.hex();
+                provenance.push(FleetProvenanceEntry {
+                    entry: format!("memory-budget[{idx}].json"),
+                    role: "input:memory-budget".into(),
+                    sha256: hex.clone(),
+                });
+                let value = read_json_with_schema(
+                    &store,
+                    o,
+                    &format!("memory_budgets[{idx}]"),
+                    &["gaia.memory-budget"],
+                    1,
+                    &fail,
+                )?;
+                memory_budgets.push(DigestedJsonSummary {
+                    artifact_sha256: hex,
+                    value,
+                });
+            }
+
+            let mut memory_budget_svgs = Vec::with_capacity(mb_svg_objs.len());
+            for (idx, o) in mb_svg_objs.iter().enumerate() {
+                provenance.push(FleetProvenanceEntry {
+                    entry: format!("memory-budget[{idx}].svg"),
+                    role: "input:memory-budget-svg".into(),
+                    sha256: o.digest.hex(),
+                });
+                let raw = std::fs::read_to_string(store.path(o))
+                    .map_err(|e| fail(format!("reading memory_budget_svgs[{idx}]: {e}")))?;
+                memory_budget_svgs.push(sanitize_inline_svg(&raw).map_err(fail)?);
+            }
+
             // Auto-dispatch unified per-target fan-in artifacts (already sorted by digest).
             for (idx, o) in target_objs.iter().enumerate() {
                 let hex = o.digest.hex();
@@ -1494,6 +1635,15 @@ pub fn build_fleet_html(
                             sha256: hex,
                         });
                         bloat_diff_svgs.push(clean);
+                    } else if lower.contains("memory region headroom")
+                        || lower.contains("memory-budget")
+                    {
+                        provenance.push(FleetProvenanceEntry {
+                            entry: format!("target-report[{idx}].memory-budget.svg"),
+                            role: "input:memory-budget-svg".into(),
+                            sha256: hex,
+                        });
+                        memory_budget_svgs.push(clean);
                     } else {
                         provenance.push(FleetProvenanceEntry {
                             entry: format!("target-report[{idx}].image-inspect.svg"),
@@ -1556,9 +1706,20 @@ pub fn build_fleet_html(
                             value: val,
                         });
                     }
+                    ("gaia.memory-budget", Some(1)) => {
+                        provenance.push(FleetProvenanceEntry {
+                            entry: format!("target-report[{idx}].memory-budget.json"),
+                            role: "input:memory-budget".into(),
+                            sha256: hex.clone(),
+                        });
+                        memory_budgets.push(DigestedJsonSummary {
+                            artifact_sha256: hex,
+                            value: val,
+                        });
+                    }
                     _ => {
                         return Err(fail(format!(
-                            "target_reports[{idx}] has unsupported format `{fmt}` version {ver:?} (expected gaia.release-verify, gaia.symbol-audit, gaia.bloat-diff, gaia.image-inspect v1, or sanitized SVG)"
+                            "target_reports[{idx}] has unsupported format `{fmt}` version {ver:?} (expected gaia.release-verify, gaia.symbol-audit, gaia.bloat-diff, gaia.image-inspect, gaia.memory-budget v1, or sanitized SVG)"
                         )));
                     }
                 }
@@ -1577,6 +1738,8 @@ pub fn build_fleet_html(
                 bloat_diff_svgs: &bloat_diff_svgs,
                 image_inspects: &image_inspects,
                 image_inspect_svgs: &image_inspect_svgs,
+                memory_budgets: &memory_budgets,
+                memory_budget_svgs: &memory_budget_svgs,
                 sha256sums: sha256sums.as_ref(),
                 provenance: &provenance,
             });
@@ -1905,6 +2068,8 @@ mod tests {
             symbol_audit_offending_count: Some(0),
             firmware_sbom_verified: true,
             firmware_sbom_component_count: Some(12),
+            memory_budget_verified: true,
+            memory_budget_svg_verified: true,
             files: Vec::new(),
         };
         let sa1 = json!({
@@ -2062,6 +2227,8 @@ mod tests {
                     bloat_diff_svgs: &[bdsvg_art],
                     image_inspects: &[in_art],
                     image_inspect_svgs: &[insvg_art],
+                    memory_budgets: &[],
+                    memory_budget_svgs: &[],
                     target_reports: &[],
                     sha256sums: Some(&sum_art),
                 },

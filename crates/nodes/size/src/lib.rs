@@ -30,6 +30,7 @@ pub mod elf;
 mod elf_node;
 pub mod fleet_bench;
 pub mod fleet_budget;
+pub mod memory_budget;
 pub mod section_map;
 pub mod symbol_audit;
 
@@ -73,6 +74,12 @@ pub use fleet_budget::{
     FleetBudgetReport, FleetBudgetTotals, build_fleet_budget, check_budget_caps,
     check_fleet_budget, evaluate_fleet_budget, render_fleet_budget_markdown,
 };
+pub use memory_budget::{
+    MEMORY_BUDGET_FORMAT, MEMORY_BUDGET_VERSION, MemoryBudgetReport, MemoryBudgetStatus,
+    MemoryRegionResult, MemoryRegionSection, MemoryRegionSpec, check_memory_budget,
+    evaluate_memory_budget_bytes, firmware_memory_budget, parse_memory_regions_json,
+    render_memory_budget_markdown, render_memory_budget_svg,
+};
 pub use section_map::{
     AttributedSymbol, CrateSectionBreakdown, SECTION_MAP_FILE, SECTION_MAP_FORMAT,
     SECTION_MAP_VERSION, SectionMapReport, build_section_map, firmware_section_map,
@@ -88,7 +95,7 @@ pub use symbol_audit::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 11] = [
+pub const NODES: [&NodeRecord; 13] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
@@ -100,4 +107,6 @@ pub const NODES: [&NodeRecord; 11] = [
     &bloat_diff::FIRMWARE_BLOAT_DIFF_NODE,
     &symbol_audit::FIRMWARE_SYMBOL_AUDIT_NODE,
     &symbol_audit::CHECK_SYMBOL_AUDIT_NODE,
+    &memory_budget::FIRMWARE_MEMORY_BUDGET_NODE,
+    &memory_budget::CHECK_MEMORY_BUDGET_NODE,
 ];

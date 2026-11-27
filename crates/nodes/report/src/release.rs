@@ -44,7 +44,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 11;
+const RECIPE_VERSION: u32 = 12;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
@@ -74,6 +74,12 @@ const BLOAT_DIFF_FORMAT: &str = "gaia.bloat-diff";
 const BLOAT_DIFF_VERSION: u32 = 1;
 const SYMBOL_AUDIT_FORMAT: &str = "gaia.symbol-audit";
 const SYMBOL_AUDIT_VERSION: u32 = 1;
+/// Canonical filename of an embedded `gaia.memory-budget` v1 report inside a release tree.
+pub const MEMORY_BUDGET_RELEASE_FILE: &str = "memory-budget.json";
+/// Canonical filename of an embedded dark-mode memory-region headroom SVG inside a release tree.
+pub const MEMORY_BUDGET_SVG_RELEASE_FILE: &str = "memory-budget.svg";
+const MEMORY_BUDGET_FORMAT: &str = "gaia.memory-budget";
+const MEMORY_BUDGET_VERSION: u32 = 1;
 
 /// Optional companion manifests and verification reports embedded into a
 /// `gaia.report.firmware-release` tree and covered by `SHA256SUMS`.
@@ -92,6 +98,8 @@ pub struct ReleaseExtras<'a> {
     pub bloat_diff_svg: Option<&'a Artifact>,
     pub symbol_audit: Option<&'a Artifact>,
     pub firmware_sbom: Option<&'a Artifact>,
+    pub memory_budget: Option<&'a Artifact>,
+    pub memory_budget_svg: Option<&'a Artifact>,
 }
 
 fn parse_names(text: &str) -> Vec<String> {
@@ -156,7 +164,9 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         bloat_diff,
         bloat_diff_svg,
         symbol_audit,
-        firmware_sbom
+        firmware_sbom,
+        memory_budget,
+        memory_budget_svg
     ),
     outputs(release, sha256sums)
 )]
@@ -181,6 +191,8 @@ pub fn report_firmware_release(
     bloat_diff_svg: Option<&Artifact>,
     symbol_audit: Option<&Artifact>,
     firmware_sbom: Option<&Artifact>,
+    memory_budget: Option<&Artifact>,
+    memory_budget_svg: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
@@ -205,6 +217,8 @@ pub fn report_firmware_release(
             bloat_diff_svg,
             symbol_audit,
             firmware_sbom,
+            memory_budget,
+            memory_budget_svg,
         },
         cx,
     )
@@ -365,6 +379,8 @@ pub fn build_firmware_release_with_extras(
         bloat_diff_svg,
         symbol_audit,
         firmware_sbom,
+        memory_budget,
+        memory_budget_svg,
     } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
@@ -780,6 +796,51 @@ pub fn build_firmware_release_with_extras(
             None
         };
 
+    let mem_budget_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(mb_art) =
+        memory_budget
+    {
+        let obj = mb_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`memory_budget` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading memory_budget: {e}")))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| fail(format!("parsing memory_budget: {e}")))?;
+        let fmt = val.get("format").and_then(serde_json::Value::as_str);
+        let ver = val.get("version").and_then(serde_json::Value::as_u64);
+        if fmt != Some(MEMORY_BUDGET_FORMAT) || ver != Some(u64::from(MEMORY_BUDGET_VERSION)) {
+            return Err(fail(format!(
+                "memory_budget has format {fmt:?} version {ver:?}, expected `{MEMORY_BUDGET_FORMAT}` version {MEMORY_BUDGET_VERSION}"
+            )));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(fail(
+                "memory_budget report failed region caps (`passed: false`)".into(),
+            ));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
+    let mem_budget_svg_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> =
+        if let Some(svg_art) = memory_budget_svg {
+            let obj = svg_art
+                .object
+                .object_ref()
+                .ok_or_else(|| fail("`memory_budget_svg` artifact is not in the store".into()))?;
+            let raw = std::fs::read(store.path(&obj))
+                .map_err(|e| fail(format!("reading memory_budget_svg: {e}")))?;
+            let text = std::str::from_utf8(&raw)
+                .map_err(|_| fail("memory_budget_svg is not valid UTF-8".into()))?;
+            crate::release_html::sanitize_inline_svg(text)
+                .map_err(|e| fail(format!("memory_budget_svg invalid: {e}")))?;
+            Some((obj, raw))
+        } else {
+            None
+        };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -822,6 +883,12 @@ pub fn build_firmware_release_with_extras(
     }
     if let Some((fs_obj, _)) = &fw_sbom_checked {
         key = key.input("firmware_sbom", fs_obj.digest);
+    }
+    if let Some((mb_obj, _)) = &mem_budget_checked {
+        key = key.input("memory_budget", mb_obj.digest);
+    }
+    if let Some((mbs_obj, _)) = &mem_budget_svg_checked {
+        key = key.input("memory_budget_svg", mbs_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -967,6 +1034,15 @@ pub fn build_firmware_release_with_extras(
             if let Some((fs_obj, fs_raw)) = &fw_sbom_checked {
                 write_file_0644(&root.join(FIRMWARE_SBOM_RELEASE_FILE), fs_raw).map_err(fail)?;
                 checksums.insert(FIRMWARE_SBOM_RELEASE_FILE.into(), fs_obj.digest.hex());
+            }
+            if let Some((mb_obj, mb_raw)) = &mem_budget_checked {
+                write_file_0644(&root.join(MEMORY_BUDGET_RELEASE_FILE), mb_raw).map_err(fail)?;
+                checksums.insert(MEMORY_BUDGET_RELEASE_FILE.into(), mb_obj.digest.hex());
+            }
+            if let Some((mbs_obj, mbs_raw)) = &mem_budget_svg_checked {
+                write_file_0644(&root.join(MEMORY_BUDGET_SVG_RELEASE_FILE), mbs_raw)
+                    .map_err(fail)?;
+                checksums.insert(MEMORY_BUDGET_SVG_RELEASE_FILE.into(), mbs_obj.digest.hex());
             }
 
             let mut sums = String::new();

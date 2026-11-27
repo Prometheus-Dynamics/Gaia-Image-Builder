@@ -27,7 +27,8 @@ use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
 use crate::release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
     ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
-    SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE,
+    WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
@@ -42,7 +43,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 8;
+const RECIPE_VERSION: u32 = 9;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -176,6 +177,8 @@ pub struct ReleaseHtmlInputs<'a> {
     pub bloat_diff_svg: Option<&'a str>,
     pub symbol_audit: Option<&'a Value>,
     pub firmware_sbom: Option<&'a FirmwareSbom>,
+    pub memory_budget: Option<&'a Value>,
+    pub memory_budget_svg: Option<&'a str>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -381,9 +384,26 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
     if let Some(cdx) = inputs.firmware_sbom {
         let _ = write!(
             out,
-            "<span class=\"pill info\">CDX-SBOM: {} components</span>",
+            "<span class=\"pill info\">CDX-SBOM: {} components</span> ",
             cdx.components.len()
         );
+    }
+    if let Some(mb) = inputs.memory_budget {
+        let ok = mb.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let regs = mb.get("region_count").and_then(Value::as_u64).unwrap_or(0);
+        let warns = mb.get("warn_count").and_then(Value::as_u64).unwrap_or(0);
+        let fails = mb.get("fail_count").and_then(Value::as_u64).unwrap_or(0);
+        if ok {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">MEM-BUDGET: PASS ({regs} regions, {warns} warn)</span>"
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">MEM-BUDGET: FAIL ({fails}/{regs} overrun)</span>"
+            );
+        }
     }
     out.push_str("</div></header>\n");
 
@@ -1376,6 +1396,76 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6j) ELF Memory Region Headroom Budget (`gaia.memory-budget` v1 + `memory-budget.svg`)
+    if inputs.memory_budget.is_some() || inputs.memory_budget_svg.is_some() {
+        let badge = inputs.memory_budget.map(|mb| {
+            if mb.get("passed").and_then(Value::as_bool).unwrap_or(false) {
+                " <span class=\"pill pass\">PASS</span>"
+            } else {
+                " <span class=\"pill fail\">FAIL</span>"
+            }
+        });
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ELF Memory Region Headroom (<code>gaia.memory-budget</code> v1){}</h2>",
+            badge.unwrap_or("")
+        );
+        if let Some(mb) = inputs.memory_budget {
+            let arch = mb.get("arch").and_then(Value::as_str).unwrap_or("-");
+            let regs = mb.get("region_count").and_then(Value::as_u64).unwrap_or(0);
+            let pass_c = mb.get("pass_count").and_then(Value::as_u64).unwrap_or(0);
+            let warn_c = mb.get("warn_count").and_then(Value::as_u64).unwrap_or(0);
+            let fail_c = mb.get("fail_count").and_then(Value::as_u64).unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "<p class=\"note\">Arch: <code>{}</code> | Regions: {regs} ({pass_c} pass, {warn_c} warn, {fail_c} fail)</p>",
+                escape_html(arch)
+            );
+            if let Some(rows) = mb.get("regions").and_then(Value::as_array) {
+                out.push_str("<table><thead><tr><th>Region</th><th>Status</th><th class=\"num\">Used (B)</th><th class=\"num\">Limit (B)</th><th class=\"num\">Headroom (B)</th><th class=\"num\">Util %</th><th class=\"num\">Warn / Fail %</th></tr></thead><tbody>\n");
+                for r in rows {
+                    let name = r.get("name").and_then(Value::as_str).unwrap_or("-");
+                    let st = r.get("status").and_then(Value::as_str).unwrap_or("pass");
+                    let (cls, txt) = match st {
+                        "pass" => ("pass", "PASS"),
+                        "warn" => ("warn", "WARN"),
+                        "fail" => ("fail", "FAIL"),
+                        other => ("info", other),
+                    };
+                    let used = r.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let lim = r.get("limit_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let head = r.get("headroom_bytes").and_then(Value::as_i64).unwrap_or(0);
+                    let ux10 = r.get("used_pct_x10").and_then(Value::as_u64).unwrap_or(0);
+                    let wx10 = r.get("warn_pct_x10").and_then(Value::as_u64).unwrap_or(800);
+                    let fx10 = r
+                        .get("fail_pct_x10")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1000);
+                    let _ = writeln!(
+                        out,
+                        "<tr><td><code>{}</code></td><td><span class=\"pill {cls}\">{txt}</span></td><td class=\"num\">{used}</td><td class=\"num\">{lim}</td><td class=\"num\">{head:+}</td><td class=\"num\">{}.{}%</td><td class=\"num\">{}.{}% / {}.{}%</td></tr>",
+                        escape_html(name),
+                        ux10 / 10,
+                        ux10 % 10,
+                        wx10 / 10,
+                        wx10 % 10,
+                        fx10 / 10,
+                        fx10 % 10
+                    );
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        if let Some(svg_raw) = inputs.memory_budget_svg
+            && let Ok(clean_svg) = sanitize_inline_svg(svg_raw)
+        {
+            out.push_str("<div class=\"svg-wrap\">\n");
+            out.push_str(&clean_svg);
+            out.push_str("\n</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -1891,6 +1981,34 @@ pub fn report_release_html(
                 None
             };
 
+            let mem_budget_val: Option<Value> = if root.join(MEMORY_BUDGET_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(MEMORY_BUDGET_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {MEMORY_BUDGET_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {MEMORY_BUDGET_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.memory-budget")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{MEMORY_BUDGET_RELEASE_FILE} has invalid format/version (expected `gaia.memory-budget` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
+            let mem_budget_svg_text: Option<String> =
+                if root.join(MEMORY_BUDGET_SVG_RELEASE_FILE).is_file() {
+                    let raw = std::fs::read_to_string(root.join(MEMORY_BUDGET_SVG_RELEASE_FILE))
+                        .map_err(|e| {
+                            fail(format!("reading {MEMORY_BUDGET_SVG_RELEASE_FILE}: {e}"))
+                        })?;
+                    Some(sanitize_inline_svg(&raw).map_err(fail)?)
+                } else {
+                    None
+                };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -1913,6 +2031,8 @@ pub fn report_release_html(
                 bloat_diff_svg: bloat_svg_text.as_deref(),
                 symbol_audit: audit_val.as_ref(),
                 firmware_sbom: fw_sbom.as_ref(),
+                memory_budget: mem_budget_val.as_ref(),
+                memory_budget_svg: mem_budget_svg_text.as_deref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -2155,6 +2275,8 @@ mod tests {
             bloat_diff_svg: Some(bloat_svg),
             symbol_audit: Some(&audit),
             firmware_sbom: None,
+            memory_budget: None,
+            memory_budget_svg: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));

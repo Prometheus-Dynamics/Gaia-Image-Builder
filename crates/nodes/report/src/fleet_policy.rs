@@ -55,6 +55,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.hardware-proof-verify",
     "gaia.image-compose",
     "gaia.image-inspect",
+    "gaia.memory-budget",
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
@@ -499,6 +500,27 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.memory-budget" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let regions = val.get("region_count").and_then(Value::as_u64).unwrap_or(0);
+                let warns = val.get("warn_count").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{regions} regions ({warns} warn, 0 fail)"),
+                )
+            }
+            Some(false) => {
+                let fails = val.get("fail_count").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false ({fails} region overrun(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
             ),
         },
         "gaia.elf-repro" => match val.get("reproducible").and_then(Value::as_bool) {
