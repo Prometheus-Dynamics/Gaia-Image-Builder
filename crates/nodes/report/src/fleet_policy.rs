@@ -44,6 +44,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.cargo-sbom-diff",
     "gaia.clip-bundle-verify",
     "gaia.elf-repro",
+    "gaia.elf-strings-audit",
     "gaia.esp-merged-verify",
     "gaia.firmware-bundle-verify",
     "gaia.firmware-image-verify",
@@ -563,6 +564,46 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Fail,
                     format!("passed=false (status={st}, exceeded={exc})"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.elf-strings-audit" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let scanned = val
+                    .get("total_strings_scanned")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let panics = val
+                    .get("panic_string_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{scanned} strings scanned, 0 leaks ({panics} panic/debug strings)"),
+                )
+            }
+            Some(false) => {
+                let leaks = val
+                    .get("host_path_leak_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let forb = val
+                    .get("forbidden_match_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!(
+                        "passed=false ({leaks} host-path leak(s), {forb} forbidden literal(s), {viols} violation(s))"
+                    ),
                 )
             }
             None => (

@@ -44,7 +44,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 13;
+const RECIPE_VERSION: u32 = 14;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
@@ -86,6 +86,10 @@ pub const STACK_BUDGET_RELEASE_FILE: &str = "stack-budget.json";
 pub const STACK_BUDGET_SVG_RELEASE_FILE: &str = "stack-budget.svg";
 const STACK_BUDGET_FORMAT: &str = "gaia.stack-budget";
 const STACK_BUDGET_VERSION: u32 = 1;
+/// Canonical filename of an embedded `gaia.elf-strings-audit` v1 report inside a release tree.
+pub const ELF_STRINGS_AUDIT_RELEASE_FILE: &str = "elf-strings-audit.json";
+const ELF_STRINGS_AUDIT_FORMAT: &str = "gaia.elf-strings-audit";
+const ELF_STRINGS_AUDIT_VERSION: u32 = 1;
 
 /// Optional companion manifests and verification reports embedded into a
 /// `gaia.report.firmware-release` tree and covered by `SHA256SUMS`.
@@ -108,6 +112,7 @@ pub struct ReleaseExtras<'a> {
     pub memory_budget_svg: Option<&'a Artifact>,
     pub stack_budget: Option<&'a Artifact>,
     pub stack_budget_svg: Option<&'a Artifact>,
+    pub elf_strings_audit: Option<&'a Artifact>,
 }
 
 fn parse_names(text: &str) -> Vec<String> {
@@ -176,7 +181,8 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         memory_budget,
         memory_budget_svg,
         stack_budget,
-        stack_budget_svg
+        stack_budget_svg,
+        elf_strings_audit
     ),
     outputs(release, sha256sums)
 )]
@@ -205,6 +211,7 @@ pub fn report_firmware_release(
     memory_budget_svg: Option<&Artifact>,
     stack_budget: Option<&Artifact>,
     stack_budget_svg: Option<&Artifact>,
+    elf_strings_audit: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
@@ -233,6 +240,7 @@ pub fn report_firmware_release(
             memory_budget_svg,
             stack_budget,
             stack_budget_svg,
+            elf_strings_audit,
         },
         cx,
     )
@@ -397,6 +405,7 @@ pub fn build_firmware_release_with_extras(
         memory_budget_svg,
         stack_budget,
         stack_budget_svg,
+        elf_strings_audit,
     } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
@@ -902,6 +911,36 @@ pub fn build_firmware_release_with_extras(
             None
         };
 
+    let strings_audit_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(str_art) =
+        elf_strings_audit
+    {
+        let obj = str_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`elf_strings_audit` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading elf_strings_audit: {e}")))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| fail(format!("parsing elf_strings_audit: {e}")))?;
+        let fmt = val.get("format").and_then(serde_json::Value::as_str);
+        let ver = val.get("version").and_then(serde_json::Value::as_u64);
+        if fmt != Some(ELF_STRINGS_AUDIT_FORMAT)
+            || ver != Some(u64::from(ELF_STRINGS_AUDIT_VERSION))
+        {
+            return Err(fail(format!(
+                "elf_strings_audit has format {fmt:?} version {ver:?}, expected `{ELF_STRINGS_AUDIT_FORMAT}` version {ELF_STRINGS_AUDIT_VERSION}"
+            )));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(fail(
+                "elf_strings_audit report failed leak/bloat check (`passed: false`)".into(),
+            ));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -956,6 +995,9 @@ pub fn build_firmware_release_with_extras(
     }
     if let Some((sbs_obj, _)) = &stack_budget_svg_checked {
         key = key.input("stack_budget_svg", sbs_obj.digest);
+    }
+    if let Some((esa_obj, _)) = &strings_audit_checked {
+        key = key.input("elf_strings_audit", esa_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -1119,6 +1161,11 @@ pub fn build_firmware_release_with_extras(
                 write_file_0644(&root.join(STACK_BUDGET_SVG_RELEASE_FILE), sbs_raw)
                     .map_err(fail)?;
                 checksums.insert(STACK_BUDGET_SVG_RELEASE_FILE.into(), sbs_obj.digest.hex());
+            }
+            if let Some((esa_obj, esa_raw)) = &strings_audit_checked {
+                write_file_0644(&root.join(ELF_STRINGS_AUDIT_RELEASE_FILE), esa_raw)
+                    .map_err(fail)?;
+                checksums.insert(ELF_STRINGS_AUDIT_RELEASE_FILE.into(), esa_obj.digest.hex());
             }
 
             let mut sums = String::new();

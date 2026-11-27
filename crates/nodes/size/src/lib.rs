@@ -28,6 +28,7 @@ mod budget;
 pub mod diff;
 pub mod elf;
 mod elf_node;
+pub mod elf_strings_audit;
 pub mod fleet_bench;
 pub mod fleet_budget;
 pub mod memory_budget;
@@ -65,6 +66,12 @@ pub use elf::{
     section_matches_pattern, symbol_matches_pattern,
 };
 pub use elf_node::size_elf;
+pub use elf_strings_audit::{
+    ELF_STRINGS_AUDIT_FORMAT, ELF_STRINGS_AUDIT_VERSION, ElfStringsAuditOptions,
+    ElfStringsAuditReport, OffendingStringEntry, StringFindingKind, audit_elf_strings_bytes,
+    check_elf_strings_audit, firmware_elf_strings_audit, parse_string_patterns,
+    render_elf_strings_audit_markdown,
+};
 pub use fleet_bench::{
     BenchGateRow, BenchThresholdRule, BenchThresholds, FLEET_BENCH_FORMAT, FLEET_BENCH_VERSION,
     FleetBenchGateReport, check_fleet_bench, evaluate_fleet_bench_json, parse_bench_thresholds,
@@ -102,7 +109,7 @@ pub use symbol_audit::{
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 15] = [
+pub const NODES: [&NodeRecord; 17] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
@@ -118,4 +125,6 @@ pub const NODES: [&NodeRecord; 15] = [
     &memory_budget::CHECK_MEMORY_BUDGET_NODE,
     &stack_budget::FIRMWARE_STACK_BUDGET_NODE,
     &stack_budget::CHECK_STACK_BUDGET_NODE,
+    &elf_strings_audit::FIRMWARE_ELF_STRINGS_AUDIT_NODE,
+    &elf_strings_audit::CHECK_ELF_STRINGS_AUDIT_NODE,
 ];

@@ -26,9 +26,10 @@ use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
 use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
 use crate::release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
-    ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
-    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, STACK_BUDGET_RELEASE_FILE,
-    STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    ELF_REPRO_RELEASE_FILE, ELF_STRINGS_AUDIT_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
+    IMAGE_INSPECT_SVG_RELEASE_FILE, MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE,
+    STACK_BUDGET_RELEASE_FILE, STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE,
+    WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_html::sanitize_inline_svg;
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
@@ -43,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 11;
+const RECIPE_VERSION: u32 = 12;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -124,6 +125,10 @@ pub struct ReleaseVerifyReport {
     pub stack_budget_verified: bool,
     #[serde(default)]
     pub stack_budget_svg_verified: bool,
+    #[serde(default)]
+    pub elf_strings_audit_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elf_strings_audit_offending_count: Option<usize>,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -698,6 +703,39 @@ pub fn verify_release_dir(
         false
     };
 
+    let (elf_strings_audit_verified, elf_strings_audit_offending_count) = if expected
+        .contains_key(ELF_STRINGS_AUDIT_RELEASE_FILE)
+    {
+        let raw = std::fs::read(root.join(ELF_STRINGS_AUDIT_RELEASE_FILE))
+            .map_err(|e| format!("reading `{ELF_STRINGS_AUDIT_RELEASE_FILE}`: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{ELF_STRINGS_AUDIT_RELEASE_FILE}`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.elf-strings-audit")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "`{ELF_STRINGS_AUDIT_RELEASE_FILE}` has invalid format/version (expected `gaia.elf-strings-audit` v1)"
+            ));
+        }
+        if val.get("passed").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(format!(
+                "`{ELF_STRINGS_AUDIT_RELEASE_FILE}` is not marked `passed: true`"
+            ));
+        }
+        let off = val
+            .get("offending_count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize;
+        if off != 0 {
+            return Err(format!(
+                "`{ELF_STRINGS_AUDIT_RELEASE_FILE}` passed=true but reports {off} offending string(s)"
+            ));
+        }
+        (true, Some(off))
+    } else {
+        (false, None)
+    };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -733,6 +771,8 @@ pub fn verify_release_dir(
         memory_budget_svg_verified,
         stack_budget_verified,
         stack_budget_svg_verified,
+        elf_strings_audit_verified,
+        elf_strings_audit_offending_count,
         files: verified_files,
     })
 }

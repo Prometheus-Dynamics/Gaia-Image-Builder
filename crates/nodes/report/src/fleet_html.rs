@@ -957,6 +957,9 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             if r.stack_budget_verified {
                 flags.push("stack-budget");
             }
+            if r.elf_strings_audit_verified {
+                flags.push("strings-audit");
+            }
             let flags_txt = if flags.is_empty() {
                 "core release".into()
             } else {
@@ -2414,6 +2417,8 @@ mod tests {
             memory_budget_svg_verified: true,
             stack_budget_verified: true,
             stack_budget_svg_verified: true,
+            elf_strings_audit_verified: true,
+            elf_strings_audit_offending_count: Some(0),
             files: Vec::new(),
         };
         let sa1 = json!({

@@ -26,9 +26,10 @@ use crate::fleet_policy::FleetPolicyReport;
 use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
 use crate::release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
-    ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
-    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, STACK_BUDGET_RELEASE_FILE,
-    STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    ELF_REPRO_RELEASE_FILE, ELF_STRINGS_AUDIT_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
+    IMAGE_INSPECT_SVG_RELEASE_FILE, MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE,
+    STACK_BUDGET_RELEASE_FILE, STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE,
+    WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
@@ -43,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 10;
+const RECIPE_VERSION: u32 = 11;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -181,6 +182,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub memory_budget_svg: Option<&'a str>,
     pub stack_budget: Option<&'a Value>,
     pub stack_budget_svg: Option<&'a str>,
+    pub elf_strings_audit: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -436,6 +438,29 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             let _ = write!(
                 out,
                 "<span class=\"pill fail\">STACK: FAIL ({exc} exceeded, max {max_b} B)</span>"
+            );
+        }
+        out.push(' ');
+    }
+    if let Some(esa) = inputs.elf_strings_audit {
+        let ok = esa.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let leaks = esa
+            .get("host_path_leak_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let off = esa
+            .get("offending_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if ok {
+            let _ = write!(
+                out,
+                "<span class=\"pill pass\">STRINGS: PASS (0 leaks)</span>"
+            );
+        } else {
+            let _ = write!(
+                out,
+                "<span class=\"pill fail\">STRINGS: FAIL ({leaks} path leaks, {off} offending)</span>"
             );
         }
     }
@@ -1590,6 +1615,78 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6l) ELF Strings & Host-Path Leak Audit (`gaia.elf-strings-audit` v1)
+    if let Some(esa) = inputs.elf_strings_audit {
+        let ok = esa.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let arch = esa.get("arch").and_then(Value::as_str).unwrap_or("-");
+        let scanned = esa
+            .get("total_strings_scanned")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let leaks = esa
+            .get("host_path_leak_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let forb = esa
+            .get("forbidden_match_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let panics = esa
+            .get("panic_string_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let panic_b = esa
+            .get("panic_string_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let allow = esa
+            .get("allowlisted_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ELF Strings &amp; Leak Audit (<code>gaia.elf-strings-audit</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Arch: <code>{}</code> | Scanned: {scanned} strings | Host-Path Leaks: {leaks} | Forbidden Literals: {forb} | Panic/Debug Bloat: {panics} ({panic_b} B) | Allowlisted: {allow}</p>",
+            escape_html(arch)
+        );
+        if let Some(rows) = esa.get("offending").and_then(Value::as_array)
+            && !rows.is_empty()
+        {
+            out.push_str("<table><thead><tr><th>Kind</th><th>Section</th><th>Offset</th><th class=\"num\">Bytes</th><th>Rule</th><th>Excerpt</th></tr></thead><tbody>\n");
+            for f in rows {
+                let kind = f.get("kind").and_then(Value::as_str).unwrap_or("-");
+                let sec = f.get("section").and_then(Value::as_str).unwrap_or("-");
+                let off = f.get("offset_hex").and_then(Value::as_str).unwrap_or("-");
+                let blen = f.get("byte_len").and_then(Value::as_u64).unwrap_or(0);
+                let rule = f.get("matched_rule").and_then(Value::as_str).unwrap_or("-");
+                let exc = f.get("excerpt").and_then(Value::as_str).unwrap_or("-");
+                let _ = writeln!(
+                    out,
+                    "<tr><td><span class=\"pill fail\">{}</span></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{blen}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                    escape_html(kind),
+                    escape_html(sec),
+                    escape_html(off),
+                    escape_html(rule),
+                    escape_html(exc)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        } else {
+            out.push_str(
+                "<p class=\"note\">Zero host-path leaks or forbidden literals detected.</p>\n",
+            );
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2162,6 +2259,26 @@ pub fn report_release_html(
                     None
                 };
 
+            let elf_strings_val: Option<Value> = if root
+                .join(ELF_STRINGS_AUDIT_RELEASE_FILE)
+                .is_file()
+            {
+                let raw = std::fs::read(root.join(ELF_STRINGS_AUDIT_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {ELF_STRINGS_AUDIT_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {ELF_STRINGS_AUDIT_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.elf-strings-audit")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{ELF_STRINGS_AUDIT_RELEASE_FILE} has invalid format/version (expected `gaia.elf-strings-audit` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -2188,6 +2305,7 @@ pub fn report_release_html(
                 memory_budget_svg: mem_budget_svg_text.as_deref(),
                 stack_budget: stack_budget_val.as_ref(),
                 stack_budget_svg: stack_budget_svg_text.as_deref(),
+                elf_strings_audit: elf_strings_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -2434,6 +2552,7 @@ mod tests {
             memory_budget_svg: None,
             stack_budget: None,
             stack_budget_svg: None,
+            elf_strings_audit: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));

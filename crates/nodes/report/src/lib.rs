@@ -135,12 +135,13 @@ pub use ota_manifest::{
 pub use proof_ingest::{IngestedProofBundle, firmware_proof_ingest, ingest_proof_bundle_dir};
 pub use release::{
     BLOAT_DIFF_RELEASE_FILE, BLOAT_DIFF_SVG_RELEASE_FILE, CLIP_MANIFEST_RELEASE_FILE,
-    ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE, IMAGE_INSPECT_SVG_RELEASE_FILE,
-    MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE, ReleaseExtras,
-    STACK_BUDGET_RELEASE_FILE, STACK_BUDGET_SVG_RELEASE_FILE, SYMBOL_AUDIT_RELEASE_FILE,
-    WEB_BUNDLE_MANIFEST_RELEASE_FILE, build_firmware_release, build_firmware_release_full,
-    build_firmware_release_with_extras, build_firmware_release_with_flash,
-    build_firmware_release_with_section_map, report_firmware_release,
+    ELF_REPRO_RELEASE_FILE, ELF_STRINGS_AUDIT_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
+    IMAGE_INSPECT_SVG_RELEASE_FILE, MEMORY_BUDGET_RELEASE_FILE, MEMORY_BUDGET_SVG_RELEASE_FILE,
+    ReleaseExtras, STACK_BUDGET_RELEASE_FILE, STACK_BUDGET_SVG_RELEASE_FILE,
+    SYMBOL_AUDIT_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE, build_firmware_release,
+    build_firmware_release_full, build_firmware_release_with_extras,
+    build_firmware_release_with_flash, build_firmware_release_with_section_map,
+    report_firmware_release,
 };
 pub use release_diff::{
     RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, ReleaseDiffReport, ReleaseFileChange,
