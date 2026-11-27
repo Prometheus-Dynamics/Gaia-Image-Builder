@@ -1,0 +1,109 @@
+# A chip-agnostic bare-metal MCU firmware product from a prebuilt ELF source
+# tree (a component with one [sources.<name>] and no [build]). Runs with zero
+# external tools: analyzes the ELF (`gaia.size.elf`), converts its PT_LOAD
+# segments to flat `.bin` and Intel HEX `.hex` (`gaia.firmware.elf-image`), and
+# emits a deterministic firmware manifest (`gaia.report.firmware`).
+version = 1
+name = "mcu-firmware-prebuilt"
+description = "A prebuilt bare-metal MCU ELF analyzed for target/symbol/size budgets, converted purely in Rust to flat .bin and Intel HEX .hex, with a deterministic firmware manifest."
+
+[stages]
+size = "gaia.size.elf"
+pack = "gaia.firmware.elf-image"
+manifest = "gaia.report.firmware"
+
+[[connects]]
+from = "size.report"
+to = "manifest.elf_report"
+
+[[connects]]
+from = "pack.bin"
+to = "manifest.image"
+
+[inputs]
+source = ["size.tree", "pack.tree"]
+
+[outputs]
+image = "pack.bin"
+hex = "pack.hex"
+size_report = "size.report"
+size_summary = "size.summary"
+manifest = "manifest.manifest"
+
+[parameters.chip]
+type = "string"
+default = ""
+description = "Optional MCU/SoC identifier recorded in the firmware manifest."
+sets = ["manifest.chip"]
+
+[parameters.target_triple]
+type = "string"
+default = ""
+description = "Optional target triple validated against the ELF header (e_machine, class, endian) and recorded in the firmware manifest."
+sets = ["size.target_triple", "manifest.target_triple"]
+
+[parameters.elf]
+type = "string"
+default = ""
+description = "Relative path of the ELF inside the tree; empty picks the single file under bin/ or the tree root."
+sets = ["size.elf", "pack.elf"]
+
+[parameters.pad_byte]
+type = "int"
+default = 255
+description = "Fill byte (0..=255) for gaps between PT_LOAD segments in the flat .bin output (default 255 / 0xff for erased NOR flash)."
+sets = ["pack.pad_byte"]
+
+[parameters.max_bytes]
+type = "int"
+default = 0
+description = "Optional maximum flat .bin span in bytes; 0 enforces the default 64 MiB safety ceiling."
+sets = ["pack.max_bytes"]
+
+[parameters.max_flash_bytes]
+type = "int"
+default = 0
+description = "Optional ELF static flash budget in bytes (text + rodata + data); 0 disables the check."
+sets = ["size.max_flash_bytes"]
+
+[parameters.max_ram_bytes]
+type = "int"
+default = 0
+description = "Optional ELF static RAM budget in bytes (data + bss); 0 disables the check."
+sets = ["size.max_ram_bytes"]
+
+[parameters.top_symbols]
+type = "int"
+default = 15
+description = "Number of largest ELF symbols included in size_report and size_summary (0 omits symbols)."
+sets = ["size.top_symbols"]
+
+[parameters.forbid_symbols]
+type = "string"
+default = ""
+description = "Optional comma/space-separated exact or prefix (* / ::) symbol patterns forbidden in the ELF SHT_SYMTAB (for example, __adddf3,__muldf3,core::fmt::*)."
+sets = ["size.forbid_symbols"]
+
+[parameters.flash_size]
+type = "string"
+default = ""
+description = "Optional flash size metadata recorded in the firmware manifest."
+sets = ["manifest.flash_size"]
+
+[parameters.flash_mode]
+type = "string"
+default = ""
+description = "Optional flash mode metadata recorded in the firmware manifest."
+sets = ["manifest.flash_mode"]
+
+[parameters.flash_freq]
+type = "string"
+default = ""
+description = "Optional flash frequency metadata recorded in the firmware manifest."
+sets = ["manifest.flash_freq"]
+
+[parameters.xtal_freq]
+type = "string"
+default = ""
+description = "Optional crystal frequency metadata recorded in the firmware manifest."
+sets = ["manifest.xtal_freq"]

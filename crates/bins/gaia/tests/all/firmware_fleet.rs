@@ -8,7 +8,7 @@
 //!   (both pass and over-budget CI regression failure paths).
 
 use gaia_report::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, bundle_manifests};
-use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
+use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
 use gaia_step::Ctx;
 use gaia_store::Store;
 use gaia_types::{Artifact, ArtifactKind};
@@ -597,4 +597,345 @@ skip_padding = true
 
     // Strict zero-regression (0, 0) also rejects +768 B growth.
     assert!(size_diff(&s, base_rep, cur_rep, 0, 0, 10, &Ctx::new()).is_err());
+}
+
+/// Builds an ELF32 LE firmware image containing both `PT_LOAD` program headers
+/// (`.text`/`.rodata` in flash, `.data` with flash LMA and SRAM VMA) and full
+/// section headers + `SHT_SYMTAB` (including optional extra symbols).
+fn build_full_mcu_elf32(
+    e_machine: u16,
+    flash_base: u32,
+    ram_base: u32,
+    extra_syms: &[(&str, u32)],
+) -> Vec<u8> {
+    let text_bytes = vec![0xaa; 64];
+    let data_bytes = vec![0x55; 16];
+    let bss_size: u32 = 256;
+
+    let mut strtab = vec![0u8];
+    let sym_reset = push_strtab(&mut strtab, "Reset_Handler");
+    let sym_data = push_strtab(&mut strtab, "STATE");
+    let sym_bss = push_strtab(&mut strtab, "HEAP");
+    let extra_offs: Vec<(u32, u32)> = extra_syms
+        .iter()
+        .map(|(name, sz)| (push_strtab(&mut strtab, name), *sz))
+        .collect();
+
+    let mut symtab = Vec::new();
+    let mut add_sym = |name: u32, info: u8, shndx: u16, val: u32, size: u32| {
+        symtab.extend_from_slice(&name.to_le_bytes());
+        symtab.extend_from_slice(&val.to_le_bytes());
+        symtab.extend_from_slice(&size.to_le_bytes());
+        symtab.push(info);
+        symtab.push(0);
+        symtab.extend_from_slice(&shndx.to_le_bytes());
+    };
+    add_sym(0, 0, 0, 0, 0);
+    add_sym(sym_reset, 2, 1, flash_base, text_bytes.len() as u32);
+    add_sym(sym_data, 1, 2, ram_base, data_bytes.len() as u32);
+    add_sym(sym_bss, 1, 3, ram_base + 16, bss_size);
+    for (name_off, sz) in extra_offs {
+        add_sym(name_off, 2, 1, flash_base + 16, sz);
+    }
+
+    let mut shstrtab = vec![0u8];
+    let s_text = push_strtab(&mut shstrtab, ".text");
+    let s_data = push_strtab(&mut shstrtab, ".data");
+    let s_bss = push_strtab(&mut shstrtab, ".bss");
+    let s_symtab = push_strtab(&mut shstrtab, ".symtab");
+    let s_strtab = push_strtab(&mut shstrtab, ".strtab");
+    let s_shstrtab = push_strtab(&mut shstrtab, ".shstrtab");
+
+    // Layout: ehdr (52) + 2 phdrs (64) = 116 -> payloads -> shdrs.
+    let phoff: u32 = 52;
+    let phnum: u16 = 2;
+    let mut out = vec![0u8; 52 + 2 * 32];
+
+    let off_text = out.len() as u32;
+    out.extend_from_slice(&text_bytes);
+    let off_data = out.len() as u32;
+    out.extend_from_slice(&data_bytes);
+    let off_symtab = out.len() as u32;
+    out.extend_from_slice(&symtab);
+    let off_strtab = out.len() as u32;
+    out.extend_from_slice(&strtab);
+    let off_shstrtab = out.len() as u32;
+    out.extend_from_slice(&shstrtab);
+
+    let shoff = out.len() as u32;
+    let shdrs: [[u32; 8]; 7] = [
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [
+            s_text,
+            1,
+            0x6,
+            flash_base,
+            off_text,
+            text_bytes.len() as u32,
+            0,
+            0,
+        ],
+        [
+            s_data,
+            1,
+            0x3,
+            ram_base,
+            off_data,
+            data_bytes.len() as u32,
+            0,
+            0,
+        ],
+        [s_bss, 8, 0x3, ram_base + 16, 0, bss_size, 0, 0],
+        [s_symtab, 2, 0, 0, off_symtab, symtab.len() as u32, 5, 16],
+        [s_strtab, 3, 0, 0, off_strtab, strtab.len() as u32, 0, 0],
+        [
+            s_shstrtab,
+            3,
+            0,
+            0,
+            off_shstrtab,
+            shstrtab.len() as u32,
+            0,
+            0,
+        ],
+    ];
+    for [name, kind, flags, addr, off, size, link, entsize] in shdrs {
+        out.extend_from_slice(&name.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&addr.to_le_bytes());
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&link.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&entsize.to_le_bytes());
+    }
+
+    // Write ELF header.
+    let mut hdr = Vec::with_capacity(52);
+    hdr.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    hdr.extend_from_slice(&2u16.to_le_bytes());
+    hdr.extend_from_slice(&e_machine.to_le_bytes());
+    hdr.extend_from_slice(&1u32.to_le_bytes());
+    hdr.extend_from_slice(&(flash_base | 1).to_le_bytes()); // e_entry
+    hdr.extend_from_slice(&phoff.to_le_bytes());
+    hdr.extend_from_slice(&shoff.to_le_bytes());
+    hdr.extend_from_slice(&0u32.to_le_bytes());
+    hdr.extend_from_slice(&52u16.to_le_bytes());
+    hdr.extend_from_slice(&32u16.to_le_bytes());
+    hdr.extend_from_slice(&phnum.to_le_bytes());
+    hdr.extend_from_slice(&40u16.to_le_bytes());
+    hdr.extend_from_slice(&(shdrs.len() as u16).to_le_bytes());
+    hdr.extend_from_slice(&6u16.to_le_bytes());
+    out[..52].copy_from_slice(&hdr);
+
+    // Program header 0: .text at flash_base (64 B).
+    // Program header 1: .data at LMA flash_base + 0x50 (leaving a 16-byte pad gap), VMA ram_base.
+    let phdrs: [(u32, u32, u32, u32, u32, u32); 2] = [
+        (
+            off_text,
+            flash_base,
+            flash_base,
+            text_bytes.len() as u32,
+            text_bytes.len() as u32,
+            5,
+        ),
+        (
+            off_data,
+            ram_base,
+            flash_base + 0x50,
+            data_bytes.len() as u32,
+            data_bytes.len() as u32 + bss_size,
+            6,
+        ),
+    ];
+    for (idx, (off, vaddr, paddr, filesz, memsz, flags)) in phdrs.into_iter().enumerate() {
+        let mut ph = Vec::with_capacity(32);
+        ph.extend_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        ph.extend_from_slice(&off.to_le_bytes());
+        ph.extend_from_slice(&vaddr.to_le_bytes());
+        ph.extend_from_slice(&paddr.to_le_bytes());
+        ph.extend_from_slice(&filesz.to_le_bytes());
+        ph.extend_from_slice(&memsz.to_le_bytes());
+        ph.extend_from_slice(&flags.to_le_bytes());
+        ph.extend_from_slice(&4u32.to_le_bytes());
+        let at = 52 + idx * 32;
+        out[at..at + 32].copy_from_slice(&ph);
+    }
+    out
+}
+
+#[test]
+fn mcu_firmware_prebuilt_builds_bin_hex_manifest_with_zero_tools_and_forbid_symbols() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    let elf_arm = build_full_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, &[]);
+    let elf_rv = build_full_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, &[]);
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(root.join("components/fw-arm/elf/app"), &elf_arm).expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(root.join("components/fw-rv/elf/app"), &elf_rv).expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "generic-mcu-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+forbid_symbols = "__adddf3,__muldf3,core::fmt::*"
+pad_byte = 255
+max_bytes = 65536
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-generic"
+target_triple = "riscv32imac-unknown-none-elf"
+forbid_symbols = "__adddf3,__muldf3,core::fmt::*"
+pad_byte = 0
+max_bytes = 65536
+"#,
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    // Note: NO --tool flags and EMPTY PATH — proves zero external tools needed!
+    let build_no_tools = |store: &Path| -> Result<BTreeMap<String, PathBuf>, String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        if !out.status.success() {
+            return Err(format!(
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        Ok(map)
+    };
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let out_a = build_no_tools(&store_a_path).expect("build a with empty PATH");
+    let out_b = build_no_tools(&store_b_path).expect("build b with empty PATH");
+
+    // Verify flat .bin gap padding (0xff for cortex_node, 0x00 for riscv_node) and byte-reproducibility.
+    let arm_bin_a = std::fs::read(&out_a["cortex_node.image"]).expect("arm bin a");
+    let arm_bin_b = std::fs::read(&out_b["cortex_node.image"]).expect("arm bin b");
+    assert_eq!(arm_bin_a, arm_bin_b);
+    assert_eq!(arm_bin_a.len(), 0x50 + 16);
+    assert!(arm_bin_a[..64].iter().all(|&b| b == 0xaa));
+    assert!(arm_bin_a[64..0x50].iter().all(|&b| b == 0xff));
+    assert!(arm_bin_a[0x50..].iter().all(|&b| b == 0x55));
+
+    let rv_bin_a = std::fs::read(&out_a["riscv_node.image"]).expect("rv bin a");
+    let rv_bin_b = std::fs::read(&out_b["riscv_node.image"]).expect("rv bin b");
+    assert_eq!(rv_bin_a, rv_bin_b);
+    assert!(rv_bin_a[64..0x50].iter().all(|&b| b == 0x00));
+
+    let arm_hex_a = std::fs::read_to_string(&out_a["cortex_node.hex"]).expect("arm hex a");
+    let arm_hex_b = std::fs::read_to_string(&out_b["cortex_node.hex"]).expect("arm hex b");
+    assert_eq!(arm_hex_a, arm_hex_b);
+    assert!(arm_hex_a.contains(":020000040800F2\n"), "{arm_hex_a}");
+    assert!(arm_hex_a.contains(":0400000508000001EE\n"), "{arm_hex_a}");
+    assert!(arm_hex_a.ends_with(":00000001FF\n"), "{arm_hex_a}");
+
+    // Bundle both chip-agnostic manifests into a fleet bundle.
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let m_arm = artifact_from_store_file(&store_a, "manifest", &out_a["cortex_node.manifest"]);
+    let m_rv = artifact_from_store_file(&store_a, "manifest", &out_a["riscv_node.manifest"]);
+    let (bun, _) = bundle_manifests(
+        &store_a_path.display().to_string(),
+        "generic-mcu-fleet",
+        "cortex_node,riscv_node",
+        &[m_arm, m_rv],
+        &Ctx::new(),
+    )
+    .expect("bundle");
+    let parsed: FirmwareBundle = serde_json::from_slice(
+        &std::fs::read(bun.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert_eq!(parsed.totals.image_count, 2);
+    assert_eq!(parsed.totals.image_bytes, (0x50 + 16) * 2);
+
+    // Inject forbidden soft-float + panic-formatting symbols into cortex_node -> must fail build!
+    let bloated = build_full_mcu_elf32(
+        EM_ARM,
+        0x0800_0000,
+        0x2000_0000,
+        &[("__adddf3", 0), ("core::fmt::write", 1200)],
+    );
+    std::fs::write(root.join("components/fw-arm/elf/app"), &bloated).expect("write bloated");
+    let err = build_no_tools(&root.join("c/store"))
+        .expect_err("forbid_symbols must fail build when __adddf3 or core::fmt::* appears");
+    assert!(
+        err.contains("2 forbidden symbol(s)")
+            && err.contains("__adddf3")
+            && err.contains("core::fmt::write"),
+        "{err}"
+    );
 }
