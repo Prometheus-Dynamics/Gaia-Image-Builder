@@ -61,6 +61,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.partition-plan-verify",
     "gaia.release-verify",
     "gaia.soak-summary",
+    "gaia.symbol-audit",
     "gaia.web-bundle-verify",
 ];
 
@@ -748,6 +749,40 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.symbol-audit" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let scanned = val
+                    .get("total_symbols_scanned")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let allow = val
+                    .get("allowlisted_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{scanned} symbols scanned, 0 offending ({allow} allowlisted)"),
+                )
+            }
+            Some(false) => {
+                let off = val
+                    .get("offending_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let bytes = val
+                    .get("offending_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("{off} offending symbol(s) ({bytes} B)"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
             ),
         },
         "gaia.soak-summary" => match val.get("passed").and_then(Value::as_bool) {

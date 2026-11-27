@@ -31,6 +31,7 @@ mod elf_node;
 pub mod fleet_bench;
 pub mod fleet_budget;
 pub mod section_map;
+pub mod symbol_audit;
 
 pub use bench_compare::{
     BENCH_COMPARE_FORMAT, BENCH_COMPARE_VERSION, BenchComparePoint, BenchCompareReport,
@@ -77,11 +78,17 @@ pub use section_map::{
     SECTION_MAP_VERSION, SectionMapReport, build_section_map, firmware_section_map,
     render_section_map_markdown,
 };
+pub use symbol_audit::{
+    SUPPORTED_SYMBOL_AUDIT_PROFILES, SYMBOL_AUDIT_FORMAT, SYMBOL_AUDIT_VERSION,
+    SymbolAuditCrateSummary, SymbolAuditFinding, SymbolAuditReport, SymbolAuditRules,
+    audit_elf_symbols_bytes, check_symbol_audit, firmware_symbol_audit,
+    parse_symbol_audit_profiles, render_symbol_audit_markdown,
+};
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 9] = [
+pub const NODES: [&NodeRecord; 11] = [
     &budget::SIZE_BUDGET_NODE,
     &elf_node::SIZE_ELF_NODE,
     &diff::SIZE_DIFF_NODE,
@@ -91,4 +98,6 @@ pub const NODES: [&NodeRecord; 9] = [
     &bench_trend::REPORT_BENCH_TREND_NODE,
     &section_map::FIRMWARE_SECTION_MAP_NODE,
     &bloat_diff::FIRMWARE_BLOAT_DIFF_NODE,
+    &symbol_audit::FIRMWARE_SYMBOL_AUDIT_NODE,
+    &symbol_audit::CHECK_SYMBOL_AUDIT_NODE,
 ];
