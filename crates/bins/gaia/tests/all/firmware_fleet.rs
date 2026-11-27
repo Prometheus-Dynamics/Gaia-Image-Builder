@@ -826,6 +826,7 @@ target_triple = "thumbv7em-none-eabihf"
 forbid_symbols = "__adddf3,__muldf3,core::fmt::*"
 pad_byte = 255
 max_bytes = 65536
+uf2_family_id = 0x57755A57
 
 [[images]]
 name = "riscv_node"
@@ -839,6 +840,7 @@ target_triple = "riscv32imac-unknown-none-elf"
 forbid_symbols = "__adddf3,__muldf3,core::fmt::*"
 pad_byte = 0
 max_bytes = 65536
+uf2_family_id = 0
 "#,
     )
     .expect("product");
@@ -902,6 +904,36 @@ max_bytes = 65536
     assert!(arm_hex_a.contains(":020000040800F2\n"), "{arm_hex_a}");
     assert!(arm_hex_a.contains(":0400000508000001EE\n"), "{arm_hex_a}");
     assert!(arm_hex_a.ends_with(":00000001FF\n"), "{arm_hex_a}");
+
+    // Verify Microsoft UF2 output (with family_id on cortex_node, disabled on riscv_node) across stores.
+    let arm_uf2_a = std::fs::read(&out_a["cortex_node.uf2"]).expect("arm uf2 a");
+    let arm_uf2_b = std::fs::read(&out_b["cortex_node.uf2"]).expect("arm uf2 b");
+    assert_eq!(arm_uf2_a, arm_uf2_b);
+    assert_eq!(arm_uf2_a.len(), 2 * 512);
+    let read_u32 = |buf: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes(buf[off..off + 4].try_into().expect("u32"))
+    };
+    assert_eq!(read_u32(&arm_uf2_a, 0), 0x0A32_4655);
+    assert_eq!(read_u32(&arm_uf2_a, 4), 0x9E5D_5157);
+    assert_eq!(read_u32(&arm_uf2_a, 8), 0x0000_2000); // FLAG_FAMILY_ID_PRESENT
+    assert_eq!(read_u32(&arm_uf2_a, 12), 0x0800_0000);
+    assert_eq!(read_u32(&arm_uf2_a, 16), 64);
+    assert_eq!(read_u32(&arm_uf2_a, 20), 0);
+    assert_eq!(read_u32(&arm_uf2_a, 24), 2);
+    assert_eq!(read_u32(&arm_uf2_a, 28), 0x5775_5A57);
+    assert_eq!(read_u32(&arm_uf2_a, 508), 0x0AB1_6F30);
+    assert_eq!(read_u32(&arm_uf2_a, 512 + 12), 0x0800_0050);
+    assert_eq!(read_u32(&arm_uf2_a, 512 + 16), 16);
+    assert_eq!(read_u32(&arm_uf2_a, 512 + 20), 1);
+    assert_eq!(read_u32(&arm_uf2_a, 512 + 24), 2);
+    assert!(arm_uf2_a[512 + 32..512 + 48].iter().all(|&b| b == 0x55));
+
+    let rv_uf2_a = std::fs::read(&out_a["riscv_node.uf2"]).expect("rv uf2 a");
+    let rv_uf2_b = std::fs::read(&out_b["riscv_node.uf2"]).expect("rv uf2 b");
+    assert_eq!(rv_uf2_a, rv_uf2_b);
+    assert_eq!(rv_uf2_a.len(), 2 * 512);
+    assert_eq!(read_u32(&rv_uf2_a, 8), 0); // family flag cleared when uf2_family_id == 0
+    assert_eq!(read_u32(&rv_uf2_a, 28), 0);
 
     // Bundle both chip-agnostic manifests into a fleet bundle.
     let store_a = Store::open(&store_a_path).expect("store a");

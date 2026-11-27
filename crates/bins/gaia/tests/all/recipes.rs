@@ -284,6 +284,25 @@ fn esp_flash_prebuilt_matches_esp_flash() {
     }
 }
 
+/// `mcu-firmware-prebuilt` is `mcu-firmware` with `source` in place of `build`:
+/// stages, outputs and parameters must stay identical.
+#[test]
+fn mcu_firmware_prebuilt_matches_mcu_firmware() {
+    let recipes = Recipes::load_dir(repo().join("recipes")).expect("the recipes load");
+    let built = &recipes.by_name["mcu-firmware"];
+    let prebuilt = &recipes.by_name["mcu-firmware-prebuilt"];
+    assert_eq!(built.stages, prebuilt.stages);
+    assert_eq!(built.outputs, prebuilt.outputs);
+    assert_eq!(built.consts, prebuilt.consts);
+    assert_eq!(built.parameters.len(), prebuilt.parameters.len());
+    for (name, param) in &built.parameters {
+        let other = prebuilt.parameters.get(name).expect(name);
+        assert_eq!(other.kind, param.kind, "parameter {name}");
+        assert_eq!(other.default, param.default, "parameter {name}");
+        assert_eq!(other.sets, param.sets, "parameter {name}");
+    }
+}
+
 /// End-to-end `gaia build` using `esp-flash-prebuilt` and a stub `espflash`
 /// produces byte-identical `.bin` artifacts across two fresh stores.
 #[test]
@@ -477,6 +496,121 @@ fn nostd_riscv_board_triple_and_link_knobs_plan_into_esp_flash() {
     assert!(
         stdout.contains("rust-std-1.99.0-riscv32imac-unknown-none-elf"),
         "{stdout}"
+    );
+}
+
+/// A `no_std` MCU Rust component (with `profile`, `features`, `build_std`,
+/// `ignore_rust_version`, `linker`, `icf`, `strip`) plans cleanly into
+/// `recipes/mcu-firmware.toml` (`gaia.build.rust` -> `gaia.size.elf` ->
+/// `gaia.firmware.elf-image` with `uf2_family_id` -> `gaia.report.firmware`).
+#[test]
+fn mcu_firmware_plans_rust_build_into_elf_image_and_uf2() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let triple = "thumbv7em-none-eabihf";
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        format!(
+            "version = 1\nname = \"mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"{triple}\"\n"
+        ),
+    )
+    .expect("board");
+    std::fs::create_dir_all(root.join("components/fw/src")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw/component.toml"),
+        format!(
+            "version = 1\nname = \"fw\"\n\n[sources.src]\npath = \"src\"\n\n[sources.root]\nimage = \"{IMAGE}\"\nplatform = \"host\"\n\n[sources.toolchain]\nrust = \"1.99.0\"\ntargets = [\"{triple}\"]\n\n[build]\nbuilder = \"rust\"\nsource = \"src\"\n[build.settings]\npackage = \"fw\"\nprofile = \"release\"\nfeatures = \"rt\"\nlinker = \"rust-lld\"\nicf = \"none\"\nstrip = \"none\"\nbuild_std = \"core,alloc\"\nignore_rust_version = true\n"
+        ),
+    )
+    .expect("component");
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            "version = 1\nname = \"mcu-uf2-demo\"\n[components]\nfw = \"components/fw/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"fw\"]\nrecipe = \"mcu-firmware\"\n\n[images.settings]\nchip = \"cortex-m4\"\ntarget_triple = \"{triple}\"\nmax_flash_bytes = 262144\nmax_ram_bytes = 65536\nforbid_symbols = \"__adddf3,__muldf3,core::fmt::*\"\nuf2_family_id = 0xE48BFF56\n"
+        ),
+    )
+    .expect("product");
+    let lock_toolchain: String = gaia_describe::rust_pieces("1.99.0", &[triple.to_string()])
+        .into_iter()
+        .enumerate()
+        .map(|(n, piece)| {
+            format!(
+                "[source.\"fw.toolchain.{}\"]\nkind = \"download\"\nurl = \"{}\"\ndigest = \"sha256:{:064x}\"\n",
+                piece.suffix,
+                piece.url,
+                n + 1
+            )
+        })
+        .collect();
+    std::fs::write(
+        root.join("gaia.lock"),
+        format!(
+            "version = 1\n\n[source.\"fw.root\"]\nkind = \"image\"\nreference = \"{IMAGE}\"\ndigest = \"{IMAGE_DIGEST}\"\n{lock_toolchain}"
+        ),
+    )
+    .expect("lock");
+
+    let mut args = vec![
+        "plan".to_string(),
+        "product.toml".to_string(),
+        "--json".to_string(),
+        "--recipes".to_string(),
+        recipes_dir.display().to_string(),
+    ];
+    for (tool, path) in TOOLS {
+        args.push("--tool".into());
+        args.push(format!("{tool}={path}"));
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args(&args)
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store"))
+        .output()
+        .expect("gaia plan");
+    assert!(
+        out.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let doc: serde_json::Value = serde_json::from_str(&stdout).expect("plan JSON");
+    let nodes = doc["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("graph nodes");
+    let rust = nodes
+        .iter()
+        .find(|n| n["id"] == "gaia.build.rust")
+        .expect("gaia.build.rust node");
+    assert_eq!(rust["consts"]["triple"]["value"], triple);
+    assert_eq!(rust["consts"]["profile"]["value"], "release");
+    assert_eq!(rust["consts"]["features"]["value"], "rt");
+    assert_eq!(rust["consts"]["build_std"]["value"], "core,alloc");
+    assert_eq!(rust["consts"]["ignore_rust_version"]["value"], true);
+
+    let size = nodes
+        .iter()
+        .find(|n| n["id"] == "gaia.size.elf")
+        .expect("gaia.size.elf node");
+    assert_eq!(size["consts"]["target_triple"]["value"], triple);
+    assert_eq!(size["consts"]["max_flash_bytes"]["value"], 262_144);
+    assert_eq!(size["consts"]["max_ram_bytes"]["value"], 65_536);
+    assert_eq!(
+        size["consts"]["forbid_symbols"]["value"],
+        "__adddf3,__muldf3,core::fmt::*"
+    );
+
+    let pack = nodes
+        .iter()
+        .find(|n| n["id"] == "gaia.firmware.elf-image")
+        .expect("gaia.firmware.elf-image node");
+    assert_eq!(pack["consts"]["uf2_family_id"]["value"], 0xE48B_FF56u64);
+
+    assert!(
+        nodes.iter().any(|n| n["id"] == "gaia.report.firmware"),
+        "missing gaia.report.firmware node"
     );
 }
 
