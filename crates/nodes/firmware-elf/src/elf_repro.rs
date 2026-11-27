@@ -717,6 +717,48 @@ pub fn render_elf_repro_markdown(report: &ElfReproReport) -> String {
     out
 }
 
+fn resolve_artifact_file(path: &Path) -> Result<std::path::PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "artifact path `{}` is not a file or directory",
+            path.display()
+        ));
+    }
+    fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("reading directory: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("iterating directory: {e}"))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let p = entry.path();
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("stat: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("symlink inside artifact tree is forbidden".into());
+            }
+            if meta.is_dir() {
+                walk(&p, found)?;
+            } else if meta.is_file() {
+                found.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(path, &mut found)?;
+    match found.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err("artifact tree contains no regular file".into()),
+        many => Err(format!(
+            "artifact tree contains {} regular files (expected exactly 1)",
+            many.len()
+        )),
+    }
+}
+
 /// Deterministic firmware reproducibility verifier node comparing two
 /// independently built ELF or flat image artifacts section-by-section, emitting
 /// `elf-repro.json` (`report`) and `elf-repro.md` (`summary`).
@@ -767,11 +809,13 @@ pub fn check_elf_repro(
             ("summary", Path::new(SUMMARY_FILE)),
         ],
         |work| {
-            let bytes_a = std::fs::read(store.path(&obj_a))
-                .map_err(|e| fail(format!("reading first artifact: {e}")))?;
-            let bytes_b = std::fs::read(store.path(&obj_b))
+            let path_a = resolve_artifact_file(&store.path(&obj_a)).map_err(fail)?;
+            let path_b = resolve_artifact_file(&store.path(&obj_b)).map_err(fail)?;
+            let bytes_a =
+                std::fs::read(&path_a).map_err(|e| fail(format!("reading first artifact: {e}")))?;
+            let bytes_b = std::fs::read(&path_b)
                 .map_err(|e| fail(format!("reading second artifact: {e}")))?;
-            let _ = file_digest(&store.path(&obj_a));
+            let _ = file_digest(&path_a);
             let opts = ElfReproOptions {
                 ignore_sections: patterns.clone(),
                 ignore_non_loadable,

@@ -23,18 +23,19 @@ use gaia_report::{
     FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FLEET_MATRIX_FORMAT,
     FLEET_MATRIX_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest,
     FlashManifestVerifyReport, FleetMatrixReport, FleetPolicyReport, FleetSizeDiff,
-    OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION,
-    OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus,
-    RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION,
-    ReleaseDiffReport, ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION,
-    SBOM_FORMAT, SBOM_VERSION, SbomPresenceChange, UsbMatch, build_firmware_release,
+    HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERSION, HardwareProofReport, OTA_CATALOG_FILE,
+    OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
+    OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
+    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
+    ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
+    SBOM_VERSION, SbomPresenceChange, UsbMatch, build_firmware_release,
     build_firmware_release_full, build_firmware_release_with_extras,
     build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_matrix,
     build_ota_manifest_artifact, bundle_manifests, check_clip_bundle, check_flash_manifest,
     check_ota_manifest, check_release_verify, evaluate_fleet_policy, firmware_clip_bundle,
-    report_cargo_sbom, report_release_diff, report_release_html, report_sbom_diff, size_fleet_diff,
-    verify_clip_bundle_dir, verify_firmware_bundle, verify_flash_manifest_in_tree,
-    verify_ota_manifest_in_tree, verify_release_dir,
+    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
+    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
+    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -6295,4 +6296,387 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert!(!md.contains("MIN (us)"));
     assert!(!md.contains("min (us)"));
     assert!(!md.contains(&root.display().to_string()));
+}
+
+#[test]
+fn firmware_fleet_full_recipe_runs_offline_reproducibly_and_feeds_hardware_proof() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[77; 32], [7, 6, 5, 4, 3, 2, 1, 0]);
+    let key_path = root.join("fleet-full.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write secret key");
+    let pub_line = secret.public().to_line();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    let arm_elf = build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 512, 64, 128);
+    let rv_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1024, 128, 256);
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(root.join("components/fw-arm/elf/app"), &arm_elf).expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(root.join("components/fw-rv/elf/app"), &rv_elf).expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    // Fleet fixture component holding two independent ELFs (identical loadable code)
+    // and a 160x120 R8 2-frame vision clip stream (38,400 B).
+    std::fs::create_dir_all(root.join("components/fleet-fixtures/files/repro")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/repro/first.elf"),
+        &rv_elf,
+    )
+    .expect("repro first");
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/repro/second.elf"),
+        &rv_elf,
+    )
+    .expect("repro second");
+    let clip_bytes: Vec<u8> = (0..(160 * 120 * 2))
+        .map(|i| ((i * 31 + 9) & 0xFF) as u8)
+        .collect();
+    std::fs::write(
+        root.join("components/fleet-fixtures/files/clip.bin"),
+        &clip_bytes,
+    )
+    .expect("clip bin");
+    std::fs::write(
+        root.join("components/fleet-fixtures/component.toml"),
+        "version = 1\nname = \"fleet-fixtures\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp fixtures");
+
+    std::fs::create_dir_all(root.join("components/lock-src/files")).expect("mkdir");
+    gaia_store::copy_file(
+        repo().join("Cargo.lock"),
+        root.join("components/lock-src/files/Cargo.lock"),
+    )
+    .expect("copy lock");
+    std::fs::write(
+        root.join("components/lock-src/component.toml"),
+        "version = 1\nname = \"lock-src\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("comp lock");
+
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "full-modern-fleet"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+lock_src = "components/lock-src/component.toml"
+fleet_fixtures = "components/fleet-fixtures/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-soc"
+target_triple = "riscv32imac-unknown-none-elf"
+
+[[images]]
+name = "sbom"
+board = "boards/arm-mcu/board.toml"
+components = ["lock_src"]
+recipe = "cargo-sbom"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+components = ["fleet_fixtures"]
+recipe = "firmware-fleet-full"
+
+[images.settings]
+max_total_flash_bytes = 65536
+max_total_ram_bytes = 65536
+flash_hints = '{{"cortex_node":{{"flash_offset_hex":"0x08000000","image_format":"raw-bin"}},"riscv_node":{{"flash_offset_hex":"0x0","image_format":"esp-merged","usb_match":[{{"vid":"0x303a","pid":"0x1001"}}]}}}}'
+ota_version = "3.0.0"
+ota_chunk_size = 4096
+clip_name = "corridor-r8"
+clip_width = 160
+clip_height = 120
+clip_fourcc = "R8"
+clip_frame_count = 2
+clip_fps_x10 = 300
+target_caps = "cortex_node:flash=64K,ram=16K; riscv_node:flash=1M,ram=256K"
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_FULL_FLEET_KEY"
+trusted = "{pub_line}"
+"#
+        ),
+    )
+    .expect("write product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    // 1) `gaia plan` wires all modern stages cleanly with empty PATH.
+    let plan = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "plan",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("plan-store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia plan");
+    assert!(
+        plan.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan_stdout = String::from_utf8_lossy(&plan.stdout);
+    for stage in [
+        "fleet::section_map",
+        "fleet::budget",
+        "fleet::flash_manifest",
+        "fleet::ota_manifest",
+        "fleet::elf_repro",
+        "fleet::clip_bundle",
+        "fleet::clip_verify",
+        "fleet::release",
+        "fleet::release_verify",
+        "fleet::policy",
+        "fleet::matrix",
+        "fleet::release_html",
+    ] {
+        assert!(
+            plan_stdout.contains(stage),
+            "missing stage `{stage}` in plan:\n{plan_stdout}"
+        );
+    }
+
+    // 2) `gaia build` across two fresh stores with PATH="" reproduces byte-for-byte!
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .env("GAIA_TEST_FULL_FLEET_KEY", &key_path)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("a/store"));
+    let out_b = run_build(&root.join("b/store"));
+
+    for key in [
+        "fleet.bundle",
+        "fleet.bundle_signature",
+        "fleet.verify",
+        "fleet.budget_report",
+        "fleet.flash_manifest",
+        "fleet.ota_manifest",
+        "fleet.section_map",
+        "fleet.elf_repro",
+        "fleet.clip_manifest",
+        "fleet.clip_verify",
+        "fleet.release_verify",
+        "fleet.sha256sums",
+        "fleet.sha256sums_signature",
+        "fleet.policy_report",
+        "fleet.policy_summary",
+        "fleet.fleet_matrix",
+        "fleet.fleet_matrix_summary",
+        "fleet.release_html",
+    ] {
+        let bytes_a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let bytes_b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(
+            bytes_a, bytes_b,
+            "{key} must be byte-identical across stores"
+        );
+    }
+
+    let pol: FleetPolicyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.policy_report"]).expect("pol"))
+            .expect("parse pol");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 5);
+    assert_eq!(pol.failed_gates, 0);
+
+    let rv: ReleaseVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.release_verify"]).expect("rv"))
+            .expect("parse rv");
+    assert!(rv.verified);
+    assert!(rv.signature_verified);
+    assert!(rv.sbom_verified);
+    assert!(rv.flash_manifest_verified);
+    assert!(rv.ota_manifest_verified);
+    assert!(rv.section_map_verified);
+    assert!(rv.clip_manifest_verified);
+    assert!(rv.elf_repro_verified);
+
+    let mat: FleetMatrixReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.fleet_matrix"]).expect("mat"))
+            .expect("parse mat");
+    assert_eq!(mat.target_count, 2);
+    assert!(mat.flash_manifest_present);
+    assert!(mat.ota_manifest_present);
+    assert!(mat.sbom_present);
+    assert!(mat.clip_manifest_present);
+    assert_eq!(mat.elf_repro_reproducible, Some(true));
+
+    let html = std::fs::read_to_string(&out_a["fleet.release_html"]).expect("read html");
+    assert!(html.contains("POLICY PASS (5/5)"));
+    assert!(html.contains("REPRO: PASS"));
+    assert!(html.contains("CLIP: corridor-r8 (160x120 R8, 2f)"));
+    assert!(html.contains("FLASH-MANIFEST"));
+    assert!(html.contains("OTA-MANIFEST"));
+    assert!(!html.contains(&root.display().to_string()));
+
+    // 3) Feed the recipe's flash_manifest + clip_verify + elf_repro + hardware bench telemetry
+    //    into `gaia.report.hardware-proof` -> `gaia.check.fleet-policy`!
+    let bench_hw = root.join("hw-bench.json");
+    std::fs::write(
+        &bench_hw,
+        r#"{"rows":[
+          {"board":"cortex_node","width":160,"height":120,"fourcc":"R8","fps":35.0,"avg_us":28500,"p50_us":28200,"p90_us":29500,"p99_us":30800,"max_us":31900,"dropped_frames":0,"underruns":0,"anomalies":[]},
+          {"board":"riscv_node","width":160,"height":120,"fourcc":"R8","fps":44.0,"avg_us":22700,"p50_us":22500,"p90_us":23600,"p99_us":24800,"max_us":26000,"dropped_frames":0,"underruns":0,"anomalies":[]}
+        ]}"#,
+    )
+    .expect("write hw bench");
+
+    let ps_a = root.join("proof-a/store");
+    let ps_b = root.join("proof-b/store");
+    let store_pa = Store::open(&ps_a).expect("pa");
+    let store_pb = Store::open(&ps_b).expect("pb");
+    let run_proof = |store: &Store, sp: &str| {
+        let fm = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.flash_manifest"])
+                .expect("put fm")
+                .into(),
+        };
+        let ben = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&bench_hw).expect("put ben").into(),
+        };
+        let clip = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.clip_verify"])
+                .expect("put clip")
+                .into(),
+        };
+        let repro = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store
+                .put_file(&out_a["fleet.elf_repro"])
+                .expect("put repro")
+                .into(),
+        };
+        let (rep, md, html) = report_hardware_proof(
+            sp,
+            "full-modern-fleet",
+            fm,
+            ben,
+            Some(&clip),
+            Some(&repro),
+            None,
+            true,
+            &Ctx::new(),
+        )
+        .expect("hardware proof");
+        let (pol, _) = evaluate_fleet_policy(
+            sp,
+            "full-modern-fleet",
+            std::slice::from_ref(&rep),
+            "gaia.hardware-proof",
+            true,
+            &Ctx::new(),
+        )
+        .expect("hardware proof policy");
+        (rep, md, html, pol)
+    };
+
+    let (pr_a, pmd_a, phtml_a, ppol_a) = run_proof(&store_pa, &ps_a.display().to_string());
+    let (pr_b, pmd_b, phtml_b, ppol_b) = run_proof(&store_pb, &ps_b.display().to_string());
+    assert_eq!(pr_a.object, pr_b.object);
+    assert_eq!(pmd_a.object, pmd_b.object);
+    assert_eq!(phtml_a.object, phtml_b.object);
+    assert_eq!(ppol_a.object, ppol_b.object);
+
+    let proof: HardwareProofReport = serde_json::from_slice(
+        &std::fs::read(pr_a.object.path_in(&store_pa).expect("pr")).expect("read pr"),
+    )
+    .expect("parse proof");
+    assert_eq!(proof.format, HARDWARE_PROOF_FORMAT);
+    assert_eq!(proof.version, HARDWARE_PROOF_VERSION);
+    assert!(proof.passed);
+    assert!(proof.anomalies.zero_anomalies);
+    assert_eq!(proof.flashed_images.len(), 2);
+    assert_eq!(proof.bench_rows.len(), 2);
+
+    let phtml =
+        std::fs::read_to_string(phtml_a.object.path_in(&store_pa).expect("phtml")).expect("phtml");
+    assert!(phtml.contains("HARDWARE PROOF: PASS"));
+    assert!(phtml.contains("ZERO ANOMALIES"));
+    assert!(phtml.contains("REPRO: PASS"));
+    assert!(phtml.contains("CLIP: corridor-r8 (160x120 R8, 2f)"));
+    assert!(!phtml.contains("MIN (us)"));
+    assert!(!phtml.contains("min (us)"));
+    assert!(!phtml.contains(&root.display().to_string()));
 }

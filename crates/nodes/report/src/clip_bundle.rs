@@ -486,6 +486,48 @@ pub fn verify_clip_bundle_dir(
     })
 }
 
+fn resolve_artifact_file(path: &Path) -> Result<std::path::PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if !path.is_dir() {
+        return Err(format!(
+            "artifact path `{}` is not a file or directory",
+            path.display()
+        ));
+    }
+    fn walk(dir: &Path, found: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("reading directory: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("iterating directory: {e}"))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let p = entry.path();
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("stat: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("symlink inside artifact tree is forbidden".into());
+            }
+            if meta.is_dir() {
+                walk(&p, found)?;
+            } else if meta.is_file() {
+                found.push(p);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(path, &mut found)?;
+    match found.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err("artifact tree contains no regular file".into()),
+        many => Err(format!(
+            "artifact tree contains {} regular files (expected exactly 1)",
+            many.len()
+        )),
+    }
+}
+
 /// Packages raw recorded camera/vision frames into a deterministic,
 /// tamper-checked fixture bundle `Tree` (`frames.bin` + `clip-manifest.json`,
 /// `gaia.clip-bundle` v1) plus standalone `manifest` `Artifact`.
@@ -540,7 +582,8 @@ pub fn firmware_clip_bundle(
             ("manifest", Path::new(MANIFEST_FILE)),
         ],
         |work| {
-            let raw = std::fs::read(store.path(&data_obj))
+            let data_path = resolve_artifact_file(&store.path(&data_obj)).map_err(fail)?;
+            let raw = std::fs::read(&data_path)
                 .map_err(|e| fail(format!("reading frames artifact: {e}")))?;
             let manifest = build_clip_manifest(&raw, name_trim, w, h, &fc_norm, n_frames, fps)
                 .map_err(fail)?;
