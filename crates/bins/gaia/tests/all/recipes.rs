@@ -361,3 +361,99 @@ fn esp_flash_prebuilt_builds_reproducibly_through_gaia_cli() {
     assert_eq!(bytes_a, b"MERGED:DUMMY-ELF-BYTES");
     assert_eq!(bytes_a, bytes_b);
 }
+
+/// A `no_std` RISC-V board stating `[target].triple` wires a Rust component
+/// (with plain `linker`/`icf`/`strip` knobs and no component-level `triple`)
+/// directly into `recipes/esp-flash.toml`.
+#[test]
+fn nostd_riscv_board_triple_and_link_knobs_plan_into_esp_flash() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let triple = "riscv32imac-unknown-none-elf";
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        format!(
+            "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"{triple}\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n"
+        ),
+    )
+    .expect("board");
+    std::fs::create_dir_all(root.join("components/fw/src")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw/component.toml"),
+        format!(
+            "version = 1\nname = \"fw\"\n\n[sources.src]\npath = \"src\"\n\n[sources.root]\nimage = \"{IMAGE}\"\nplatform = \"host\"\n\n[sources.toolchain]\nrust = \"1.99.0\"\ntargets = [\"{triple}\"]\n\n[build]\nbuilder = \"rust\"\nsource = \"src\"\n[build.settings]\npackage = \"fw\"\nlinker = \"rust-lld\"\nicf = \"none\"\nstrip = \"none\"\n"
+        ),
+    )
+    .expect("component");
+    std::fs::write(
+        root.join("product.toml"),
+        "version = 1\nname = \"mcu-rust-demo\"\n[components]\nfw = \"components/fw/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"fw\"]\nrecipe = \"esp-flash\"\n\n[images.settings]\nchip = \"esp32c5\"\nflash_size = \"4mb\"\nflash_mode = \"dio\"\nflash_freq = \"40mhz\"\nxtal_freq = \"48mhz\"\nskip_padding = true\nmax_bytes = 4194304\n",
+    )
+    .expect("product");
+    let lock_toolchain: String = gaia_describe::rust_pieces("1.99.0", &[triple.to_string()])
+        .into_iter()
+        .enumerate()
+        .map(|(n, piece)| {
+            format!(
+                "[source.\"fw.toolchain.{}\"]\nkind = \"download\"\nurl = \"{}\"\ndigest = \"sha256:{:064x}\"\n",
+                piece.suffix,
+                piece.url,
+                n + 1
+            )
+        })
+        .collect();
+    std::fs::write(
+        root.join("gaia.lock"),
+        format!(
+            "version = 1\n\n[source.\"fw.root\"]\nkind = \"image\"\nreference = \"{IMAGE}\"\ndigest = \"{IMAGE_DIGEST}\"\n{lock_toolchain}"
+        ),
+    )
+    .expect("lock");
+
+    let mut args = vec![
+        "plan".to_string(),
+        "product.toml".to_string(),
+        "--json".to_string(),
+        "--recipes".to_string(),
+        recipes_dir.display().to_string(),
+    ];
+    for (tool, path) in TOOLS {
+        args.push("--tool".into());
+        args.push(format!("{tool}={path}"));
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args(&args)
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store"))
+        .output()
+        .expect("gaia plan");
+    assert!(
+        out.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let doc: serde_json::Value = serde_json::from_str(&stdout).expect("plan JSON");
+    let nodes = doc["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("graph nodes");
+    let rust = nodes
+        .iter()
+        .find(|n| n["id"] == "gaia.build.rust")
+        .expect("gaia.build.rust node");
+    assert_eq!(rust["consts"]["triple"]["value"], triple);
+    assert_eq!(rust["consts"]["linker"]["value"], "rust-lld");
+    assert_eq!(rust["consts"]["icf"]["value"], "none");
+    assert_eq!(rust["consts"]["strip"]["value"], "none");
+    assert!(
+        nodes.iter().any(|n| n["id"] == "gaia.firmware.espflash"),
+        "missing gaia.firmware.espflash node"
+    );
+    assert!(
+        stdout.contains("rust-std-1.99.0-riscv32imac-unknown-none-elf"),
+        "{stdout}"
+    );
+}

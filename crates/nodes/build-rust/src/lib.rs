@@ -65,6 +65,71 @@ const PATH_IN_SANDBOX: &str = "/toolchain/bin:/usr/bin:/bin";
 const TOOLS: &str = "/tools";
 const PATH_WITH_TOOLS: &str = "/toolchain/bin:/tools/bin:/tools:/usr/bin:/bin";
 
+/// Effective linker, ICF, and strip settings for one Rust build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkOptions {
+    /// `CARGO_TARGET_<TRIPLE>_LINKER`, when set (`None` leaves Cargo/rustc's default).
+    pub linker: Option<String>,
+    /// `-Clink-arg=--icf=<mode>` (`Some("all" | "safe")`, or `None` when disabled).
+    pub icf: Option<&'static str>,
+    /// `CARGO_PROFILE_<P>_STRIP`: `"none"`, `"debuginfo"`, or `"symbols"`.
+    pub strip: &'static str,
+}
+
+impl LinkOptions {
+    /// Resolves the optional plain `linker`, `icf`, and `strip` knobs for `triple`.
+    ///
+    /// - `linker`: unset/empty uses `rust-lld` for `*-musl` and `*-none` targets
+    ///   (Cargo's default otherwise); `"none"` leaves `CARGO_TARGET_*_LINKER` unset;
+    ///   any other program name/path sets it directly.
+    /// - `icf`: unset/empty uses `"all"` when the effective linker is `rust-lld`
+    ///   and `"none"` otherwise; explicit values are `"all"`, `"safe"`, or `"none"`.
+    /// - `strip`: unset/empty uses `"symbols"` (lean default); explicit values are
+    ///   `"none"`, `"debuginfo"`, or `"symbols"`.
+    pub fn resolve(
+        triple: &str,
+        linker: Option<&str>,
+        icf: Option<&str>,
+        strip: Option<&str>,
+    ) -> Result<Self, String> {
+        let lld_default = triple.contains("-musl") || triple.contains("-none");
+        let linker = match linker.map(str::trim).filter(|s| !s.is_empty()) {
+            None => lld_default.then(|| "rust-lld".to_string()),
+            Some("none") => None,
+            Some(other) => {
+                let bad = other.starts_with('-')
+                    || other
+                        .bytes()
+                        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+                if bad {
+                    return Err(format!(
+                        "linker `{other}` is not a program name or path (use e.g. `rust-lld`, `none`, or a linker path)"
+                    ));
+                }
+                Some(other.to_string())
+            }
+        };
+        let icf = match icf.map(str::trim).filter(|s| !s.is_empty()) {
+            None => (linker.as_deref() == Some("rust-lld")).then_some("all"),
+            Some("all") => Some("all"),
+            Some("safe") => Some("safe"),
+            Some("none") => None,
+            Some(other) => {
+                return Err(format!("icf `{other}`: use all, safe or none"));
+            }
+        };
+        let strip = match strip.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("symbols") => "symbols",
+            Some("debuginfo") => "debuginfo",
+            Some("none") => "none",
+            Some(other) => {
+                return Err(format!("strip `{other}`: use none, debuginfo or symbols"));
+            }
+        };
+        Ok(Self { linker, icf, strip })
+    }
+}
+
 /// Builds `package` from `source` for `triple` (tuned for `cpu`, when not
 /// empty), with `features` (names separated by spaces or commas, as cargo
 /// takes them; text, since a graph sets it as a constant), in the image
@@ -88,13 +153,17 @@ const PATH_WITH_TOOLS: &str = "/toolchain/bin:/tools/bin:/tools:/usr/bin:/bin";
 /// target as always. A dev build's key says so, so its output is never a
 /// clean build's.
 ///
+/// `linker`, `icf`, and `strip` are optional plain knobs overriding the lean
+/// defaults (`rust-lld` + `--icf=all` on musl/bare-metal targets, and
+/// `strip = "symbols"`): see [`LinkOptions::resolve`].
+///
 /// `features` goes back to a list (`Vec<String>`) when Daedalus decodes list
 /// constants (outside block X7, `docs/design.md`).
 #[node(
     id = "gaia.build.rust",
     inputs(
         store, bwrap, root, toolchain, source, vendor, package, features, profile, triple, cpu, cc,
-        env, tools, dev
+        env, tools, dev, linker, icf, strip
     ),
     outputs(tree, artifacts)
 )]
@@ -115,6 +184,9 @@ pub fn build_rust(
     env: Option<&String>,
     tools: Option<&Tree>,
     dev: Option<&String>,
+    linker: Option<&String>,
+    icf: Option<&String>,
+    strip: Option<&String>,
     cx: &Ctx,
 ) -> Result<(Tree, Vec<Artifact>), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -128,6 +200,13 @@ pub fn build_rust(
     };
     // One package, or a sorted list of them (a group): checked first.
     let names = group::names(package).map_err(fail)?;
+    let link = LinkOptions::resolve(
+        triple,
+        linker.map(String::as_str),
+        icf.map(String::as_str),
+        strip.map(String::as_str),
+    )
+    .map_err(fail)?;
     // The component's own variables, one `NAME=value` a line. Checked first:
     // a bad line is the description's error, not a build's.
     let mut component_env: Vec<(String, String)> = Vec::new();
@@ -222,9 +301,8 @@ pub fn build_rust(
     if !cpu.is_empty() {
         flags.push(format!("-Ctarget-cpu={cpu}"));
     }
-    let lld = triple.contains("-musl") || triple.contains("-none");
-    if lld {
-        flags.push("-Clink-arg=--icf=all".into());
+    if let Some(mode) = link.icf {
+        flags.push(format!("-Clink-arg=--icf={mode}"));
     }
     // The target's own variables: cargo joins a list from the environment
     // to the one in the source's `.cargo/config.toml`, where `RUSTFLAGS`
@@ -252,14 +330,14 @@ pub fn build_rust(
                     "CARGO_PROFILE_{}_STRIP",
                     profile.to_ascii_uppercase().replace('-', "_")
                 ),
-                "symbols",
+                link.strip,
             )
             .env("CARGO_INCREMENTAL", "0")
             .env("CARGO_TERM_COLOR", "never")
             .env("SOURCE_DATE_EPOCH", "0")
             .cwd(SOURCE);
-        if lld {
-            sandbox = sandbox.env(target_var("LINKER"), "rust-lld");
+        if let Some(program) = &link.linker {
+            sandbox = sandbox.env(target_var("LINKER"), program.as_str());
         }
         // A crate that compiles C (through the `cc` crate) finds its compiler by
         // target: `cc` is a directory in the sandbox holding one program per
@@ -714,5 +792,93 @@ mod tests {
     #[test]
     fn a_package_the_metadata_lacks_is_an_error() {
         assert!(group::built_files(METADATA, "lemnos-ctl").is_err());
+    }
+
+    #[test]
+    fn link_options_defaults_overrides_and_refusals() {
+        // Defaults match legacy behavior: rust-lld + icf=all + strip=symbols on musl/none.
+        assert_eq!(
+            LinkOptions::resolve("aarch64-unknown-linux-musl", None, None, None).expect("musl"),
+            LinkOptions {
+                linker: Some("rust-lld".into()),
+                icf: Some("all"),
+                strip: "symbols",
+            }
+        );
+        assert_eq!(
+            LinkOptions::resolve("riscv32imac-unknown-none-elf", None, None, None).expect("none"),
+            LinkOptions {
+                linker: Some("rust-lld".into()),
+                icf: Some("all"),
+                strip: "symbols",
+            }
+        );
+        assert_eq!(
+            LinkOptions::resolve("x86_64-unknown-linux-gnu", None, None, None).expect("gnu"),
+            LinkOptions {
+                linker: None,
+                icf: None,
+                strip: "symbols",
+            }
+        );
+        // Embedded no_std overrides: disable ICF and strip while keeping rust-lld.
+        assert_eq!(
+            LinkOptions::resolve(
+                "riscv32imac-unknown-none-elf",
+                None,
+                Some("none"),
+                Some("none")
+            )
+            .expect("no_std"),
+            LinkOptions {
+                linker: Some("rust-lld".into()),
+                icf: None,
+                strip: "none",
+            }
+        );
+        // Custom non-lld linker automatically omits lld's --icf=all unless requested.
+        assert_eq!(
+            LinkOptions::resolve(
+                "xtensa-esp32s3-none-elf",
+                Some("xtensa-esp-elf-gcc"),
+                None,
+                Some("debuginfo")
+            )
+            .expect("custom linker"),
+            LinkOptions {
+                linker: Some("xtensa-esp-elf-gcc".into()),
+                icf: None,
+                strip: "debuginfo",
+            }
+        );
+        // linker = "none" leaves Cargo/rustc to choose its own linker.
+        assert_eq!(
+            LinkOptions::resolve("riscv32imc-unknown-none-elf", Some("none"), None, None)
+                .expect("none linker"),
+            LinkOptions {
+                linker: None,
+                icf: None,
+                strip: "symbols",
+            }
+        );
+        assert_eq!(
+            LinkOptions::resolve("aarch64-unknown-linux-musl", None, Some("safe"), None)
+                .expect("safe icf")
+                .icf,
+            Some("safe")
+        );
+        // Invalid values refused by name.
+        assert!(
+            LinkOptions::resolve("riscv32imac-unknown-none-elf", Some("-bad"), None, None).is_err()
+        );
+        assert!(
+            LinkOptions::resolve("riscv32imac-unknown-none-elf", Some("a b"), None, None).is_err()
+        );
+        assert!(
+            LinkOptions::resolve("riscv32imac-unknown-none-elf", None, Some("fast"), None).is_err()
+        );
+        assert!(
+            LinkOptions::resolve("riscv32imac-unknown-none-elf", None, None, Some("all")).is_err()
+        );
     }
 }

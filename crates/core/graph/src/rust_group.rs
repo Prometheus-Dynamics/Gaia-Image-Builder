@@ -43,6 +43,12 @@ pub struct RustBuild {
     pub tools: String,
     /// The Rust release and the target stds its toolchain source pins.
     pub toolchain: String,
+    /// Linker override, empty for the default.
+    pub linker: String,
+    /// ICF mode override, empty for the default.
+    pub icf: String,
+    /// Strip mode override, empty for the default.
+    pub strip: String,
 }
 
 impl RustBuild {
@@ -59,6 +65,9 @@ impl RustBuild {
             env: &self.env,
             tools: &self.tools,
             toolchain: &self.toolchain,
+            linker: &self.linker,
+            icf: &self.icf,
+            strip: &self.strip,
         }
     }
 }
@@ -75,6 +84,9 @@ struct SharedKey<'a> {
     env: &'a str,
     tools: &'a str,
     toolchain: &'a str,
+    linker: &'a str,
+    icf: &'a str,
+    strip: &'a str,
 }
 
 /// Builds that run one cargo invocation together.
@@ -136,6 +148,9 @@ mod tests {
             env: "".into(),
             tools: "".into(),
             toolchain: "1.99.0 aarch64-unknown-linux-musl".into(),
+            linker: "".into(),
+            icf: "".into(),
+            strip: "".into(),
         }
     }
 
@@ -277,5 +292,27 @@ mod tests {
     #[test]
     fn no_builds_no_groups() {
         assert!(group(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_different_linker_icf_or_strip_is_its_own_run() {
+        let base = build("a", "a");
+        for other in [
+            RustBuild {
+                linker: "none".into(),
+                ..build("b", "b")
+            },
+            RustBuild {
+                icf: "none".into(),
+                ..build("b", "b")
+            },
+            RustBuild {
+                strip: "none".into(),
+                ..build("b", "b")
+            },
+        ] {
+            let groups = group(&[base.clone(), other.clone()]);
+            assert_eq!(groups.len(), 2, "{other:?}");
+        }
     }
 }

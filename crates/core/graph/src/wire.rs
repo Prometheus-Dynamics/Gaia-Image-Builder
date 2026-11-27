@@ -621,6 +621,9 @@ fn rust_shape(
         env: text("env"),
         tools,
         toolchain,
+        linker: text("linker"),
+        icf: text("icf"),
+        strip: text("strip"),
     })
 }
 
