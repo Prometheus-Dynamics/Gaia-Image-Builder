@@ -6,11 +6,16 @@
 //! vendor flashing tools.
 
 pub mod convert;
+pub mod verify;
 
 pub use convert::{
     ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
     UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
     to_intel_hex, to_uf2,
+};
+pub use verify::{
+    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, check_firmware_image,
+    detect_format, verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_uf2,
 };
 
 use daedalus::prelude::*;
@@ -26,7 +31,7 @@ const HEX_FILE: &str = "firmware.hex";
 const UF2_FILE: &str = "firmware.uf2";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 1] = [&FIRMWARE_ELF_IMAGE_NODE];
+pub const NODES: [&NodeRecord; 2] = [&FIRMWARE_ELF_IMAGE_NODE, &verify::CHECK_FIRMWARE_IMAGE_NODE];
 
 fn plain_relative(rel: &str) -> Result<PathBuf, String> {
     let path = Path::new(rel);

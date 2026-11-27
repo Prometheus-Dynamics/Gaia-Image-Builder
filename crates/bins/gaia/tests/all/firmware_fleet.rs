@@ -7,6 +7,9 @@
 //! - diffs baseline vs current `gaia.size.elf` reports through `gaia.size.diff`
 //!   (both pass and over-budget CI regression failure paths).
 
+use gaia_firmware_elf::{
+    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, check_firmware_image,
+};
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BundleVerifyReport,
     FirmwareBundle, build_firmware_release, bundle_manifests, verify_firmware_bundle,
@@ -939,8 +942,32 @@ uf2_family_id = 0
     assert_eq!(read_u32(&rv_uf2_a, 8), 0); // family flag cleared when uf2_family_id == 0
     assert_eq!(read_u32(&rv_uf2_a, 28), 0);
 
-    // Bundle both chip-agnostic manifests into a fleet bundle.
+    // Verify both .hex and .uf2 artifacts through gaia.check.firmware-image (auto-detected).
     let store_a = Store::open(&store_a_path).expect("store a");
+    let sa = store_a_path.display().to_string();
+    let hex_art = artifact_from_store_file(&store_a, "hex", &out_a["cortex_node.hex"]);
+    let uf2_art = artifact_from_store_file(&store_a, "uf2", &out_a["cortex_node.uf2"]);
+    let hex_check = check_firmware_image(&sa, hex_art, "auto", 0, &Ctx::new()).expect("verify hex");
+    let hex_rep: ImageVerifyReport = serde_json::from_slice(
+        &std::fs::read(hex_check.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("hex verify json");
+    assert_eq!(hex_rep.format, IMAGE_VERIFY_FORMAT);
+    assert_eq!(hex_rep.version, IMAGE_VERIFY_VERSION);
+    assert_eq!(hex_rep.image_format, "hex");
+    assert!(hex_rep.verified);
+
+    let uf2_check = check_firmware_image(&sa, uf2_art.clone(), "auto", 0x5775_5A57, &Ctx::new())
+        .expect("verify uf2");
+    let uf2_rep: ImageVerifyReport = serde_json::from_slice(
+        &std::fs::read(uf2_check.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("uf2 verify json");
+    assert_eq!(uf2_rep.image_format, "uf2");
+    assert_eq!(uf2_rep.uf2_family_id.as_deref(), Some("0x57755a57"));
+    assert!(check_firmware_image(&sa, uf2_art, "auto", 0xE48B_FF56, &Ctx::new()).is_err());
+
+    // Bundle both chip-agnostic manifests into a fleet bundle.
     let m_arm = artifact_from_store_file(&store_a, "manifest", &out_a["cortex_node.manifest"]);
     let m_rv = artifact_from_store_file(&store_a, "manifest", &out_a["riscv_node.manifest"]);
     let (bun, sum) = bundle_manifests(
