@@ -38,6 +38,7 @@ mod release_verify;
 mod render;
 mod sbom;
 mod sbom_diff;
+mod soak_summary;
 
 pub use bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, FleetImageEntry, FleetTotals, bundle_manifests,
@@ -123,6 +124,11 @@ pub use sbom_diff::{
     CargoSbomDiff, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SbomPackageRef, SbomVersionChange,
     check_sbom_policy, diff_sboms, render_sbom_diff_markdown, report_sbom_diff,
 };
+pub use soak_summary::{
+    SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SoakBoardSummary, SoakFaultCounts,
+    SoakSummaryReport, firmware_soak_summary, render_soak_summary_markdown,
+    verify_soak_capture_dir,
+};
 
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -156,7 +162,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 21] = [
+pub const NODES: [&NodeRecord; 22] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
@@ -178,6 +184,7 @@ pub const NODES: [&NodeRecord; 21] = [
     &hardware_proof::CHECK_HARDWARE_PROOF_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
+    &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.

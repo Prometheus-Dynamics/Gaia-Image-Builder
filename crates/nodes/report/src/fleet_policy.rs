@@ -54,6 +54,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-bundle-verify",
     "gaia.ota-manifest-verify",
     "gaia.release-verify",
+    "gaia.soak-summary",
 ];
 
 /// Outcome of one evaluated gate inside [`FleetPolicyReport`].
@@ -571,6 +572,35 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.soak-summary" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let boards = val.get("board_count").and_then(Value::as_u64).unwrap_or(0);
+                let frames = val.get("total_frames").and_then(Value::as_u64).unwrap_or(0);
+                let dur = val
+                    .get("shortest_soak_duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{boards} board(s), {frames} frames, soak>={dur} ms, 0 faults"),
+                )
+            }
+            Some(false) => {
+                let faults = val.get("total_faults").and_then(Value::as_u64).unwrap_or(0);
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false ({faults} fault(s), {viols} violation(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
             ),
         },
         "gaia.esp-merged-verify" => match val.get("verified").and_then(Value::as_bool) {
