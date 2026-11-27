@@ -1,0 +1,198 @@
+# Extends `ota-bundle` with minisign signing (`gaia.sign`) and self-verification
+# (`gaia.verify.key`) on `ota-manifest.json`, so an MCU image produces a
+# verified chunked OTA bundle AND a cryptographically signed OTA manifest in
+# one `gaia build`.
+#
+# Also emits `image` and `manifest`, composing directly with
+# `recipes/firmware-fleet.toml` and `recipes/firmware-fleet-signed.toml`.
+version = 1
+name = "ota-bundle-signed"
+description = "Builds and verifies a chunked MCU OTA bundle (Castagnoli CRC-32C + SHA-256), signs ota-manifest.json with minisign, and verifies the signature against trusted keys."
+
+[stages]
+size = "gaia.size.elf"
+pack = "gaia.firmware.elf-image"
+verify = "gaia.check.firmware-image"
+manifest = "gaia.report.firmware"
+ota = "gaia.firmware.ota-bundle"
+ota_verify = "gaia.check.ota-bundle"
+sign_ota = "gaia.sign"
+verify_ota = "gaia.verify.key"
+
+[[connects]]
+from = "size.report"
+to = "manifest.elf_report"
+
+[[connects]]
+from = "pack.bin"
+to = "manifest.image"
+
+[[connects]]
+from = "pack.uf2"
+to = "verify.image"
+
+[[connects]]
+from = "pack.bin"
+to = "ota.image"
+
+[[connects]]
+from = "ota.bundle"
+to = "ota_verify.bundle"
+
+[[connects]]
+from = "ota.manifest"
+to = "sign_ota.artifact"
+
+[[connects]]
+from = "ota.manifest"
+to = "verify_ota.artifact"
+
+[[connects]]
+from = "sign_ota.signature"
+to = "verify_ota.signature"
+
+[consts]
+"verify.format" = "uf2"
+
+[inputs]
+source = ["size.tree", "pack.tree"]
+
+[outputs]
+image = "pack.bin"
+hex = "pack.hex"
+uf2 = "pack.uf2"
+srec = "pack.srec"
+image_verify = "verify.report"
+size_report = "size.report"
+size_summary = "size.summary"
+manifest = "manifest.manifest"
+ota_bundle = "ota.bundle"
+ota_manifest = "verify_ota.artifact"
+ota_manifest_signature = "sign_ota.signature"
+ota_verify = "ota_verify.report"
+
+[parameters.board]
+type = "string"
+description = "Board identifier recorded in ota-manifest.json and checked by gaia.check.ota-bundle."
+sets = ["ota.board", "ota_verify.expected_board"]
+
+[parameters.target_triple]
+type = "string"
+description = "Target triple validated against the ELF header and recorded in both firmware and OTA manifests."
+sets = ["size.target_triple", "manifest.target_triple", "ota.target_triple", "ota_verify.expected_target_triple"]
+
+[parameters.firmware_version]
+type = "string"
+description = "Firmware release version string recorded in ota-manifest.json (for example, 1.2.3)."
+sets = ["ota.firmware_version"]
+
+[parameters.chunk_size]
+type = "int"
+default = 4096
+description = "OTA chunk size in bytes (64..=16777216, or 0 for default 4096 B flash sector)."
+sets = ["ota.chunk_size"]
+
+[parameters.public_key]
+type = "string"
+description = "The minisign public key that signs ota-manifest.json."
+sets = ["sign_ota.public_key"]
+
+[parameters.key_env]
+type = "string"
+description = "The environment variable holding the unencrypted minisign secret key file path or text."
+sets = ["sign_ota.key_env"]
+
+[parameters.trusted]
+type = "string"
+description = "Trusted minisign public key(s) (single key, key file text, or comma/newline-separated base64 lines) checked by gaia.verify.key over ota-manifest.json."
+sets = ["verify_ota.trusted"]
+
+[parameters.chip]
+type = "string"
+default = ""
+description = "Optional MCU/SoC identifier recorded in the firmware manifest."
+sets = ["manifest.chip"]
+
+[parameters.expected_float_abi]
+type = "string"
+default = ""
+description = "Optional expected ELF e_flags float ABI (soft, single, double, quad, or hard); empty disables the check."
+sets = ["size.expected_float_abi"]
+
+[parameters.elf]
+type = "string"
+default = ""
+description = "Relative path of the ELF inside the tree; empty picks the single file under bin/ or the tree root."
+sets = ["size.elf", "pack.elf"]
+
+[parameters.pad_byte]
+type = "int"
+default = 255
+description = "Fill byte (0..=255) for gaps between PT_LOAD segments in the flat .bin output (default 255 / 0xff)."
+sets = ["pack.pad_byte"]
+
+[parameters.max_bytes]
+type = "int"
+default = 0
+description = "Optional maximum flat .bin span in bytes; 0 enforces the default 64 MiB safety ceiling."
+sets = ["pack.max_bytes"]
+
+[parameters.uf2_family_id]
+type = "int"
+default = 0
+description = "Optional 32-bit Microsoft UF2 family ID; 0 disables the family ID flag."
+sets = ["pack.uf2_family_id", "verify.expected_uf2_family_id"]
+
+[parameters.max_flash_bytes]
+type = "int"
+default = 0
+description = "Optional ELF static flash budget in bytes (text + rodata + data); 0 disables the check."
+sets = ["size.max_flash_bytes"]
+
+[parameters.max_ram_bytes]
+type = "int"
+default = 0
+description = "Optional ELF static RAM budget in bytes (data + bss); 0 disables the check."
+sets = ["size.max_ram_bytes"]
+
+[parameters.top_symbols]
+type = "int"
+default = 15
+description = "Number of largest ELF symbols included in size_report and size_summary (0 omits symbols)."
+sets = ["size.top_symbols"]
+
+[parameters.forbid_symbols]
+type = "string"
+default = ""
+description = "Optional comma/space-separated exact or prefix symbol patterns forbidden in the ELF SHT_SYMTAB."
+sets = ["size.forbid_symbols"]
+
+[parameters.section_caps]
+type = "string"
+default = ""
+description = "Optional comma/space-separated per-section memory-bank caps as section=max_bytes."
+sets = ["size.section_caps"]
+
+[parameters.flash_size]
+type = "string"
+default = ""
+description = "Optional flash size metadata recorded in the firmware manifest."
+sets = ["manifest.flash_size"]
+
+[parameters.flash_mode]
+type = "string"
+default = ""
+description = "Optional flash mode metadata recorded in the firmware manifest."
+sets = ["manifest.flash_mode"]
+
+[parameters.flash_freq]
+type = "string"
+default = ""
+description = "Optional flash frequency metadata recorded in the firmware manifest."
+sets = ["manifest.flash_freq"]
+
+[parameters.xtal_freq]
+type = "string"
+default = ""
+description = "Optional crystal frequency metadata recorded in the firmware manifest."
+sets = ["manifest.xtal_freq"]
