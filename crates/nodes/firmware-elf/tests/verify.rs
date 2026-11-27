@@ -4,10 +4,12 @@
 //! auto-detection, store caching, and cross-store reproducibility.
 
 use gaia_firmware_elf::{
-    ElfLoadImage, EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
-    LoadSegment, Ofw1Location, OtaVerifyReport, PartitionVerifyEntry, check_firmware_image,
-    check_ota_bundle, firmware_ota_bundle, firmware_ota_header, md5_digest, to_intel_hex, to_srec,
-    to_uf2, verify_esp_bin, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
+    ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION, ElfLoadImage, EspAppDescriptor,
+    EspMergedCheckOptions, EspMergedVerifyReport, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION,
+    ImageVerifyReport, LoadSegment, Ofw1Location, OtaVerifyReport, PartitionVerifyEntry,
+    check_esp_merged, check_firmware_image, check_ota_bundle, firmware_ota_bundle,
+    firmware_ota_header, md5_digest, to_intel_hex, to_srec, to_uf2, verify_esp_bin,
+    verify_esp_merged_bytes, verify_image_bytes, verify_intel_hex, verify_srec, verify_uf2,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::{Digest, Store};
@@ -760,4 +762,215 @@ fn ofw1_header_composes_with_standalone_espressif_app_and_ota_bundle_fail_closed
             && err.to_string().contains("CRC-32C mismatch"),
         "{err}"
     );
+}
+
+#[test]
+fn check_esp_merged_verifies_layout_offsets_chip_id_flash_size_md5_and_app_desc_fail_closed() {
+    let app_desc = build_esp_app_desc(
+        4,
+        "5.0.0",
+        "merged-demo",
+        "08:00:00",
+        "Nov 27 2026",
+        "v5.3.1",
+        [0x5Au8; 32],
+    );
+    let mut rodata = Vec::with_capacity(320);
+    rodata.extend_from_slice(&app_desc);
+    rodata.extend_from_slice(&[0x33; 64]);
+
+    let build_merged = |boot_off: usize,
+                        boot_chip: u16,
+                        app_chip: u16,
+                        with_md5: bool,
+                        with_desc: bool,
+                        with_sha: bool,
+                        part_size: u32| {
+        let boot =
+            build_esp_image_with_chip(boot_chip, 0x4000_1000, &[(0x4000_1000, &[0x11; 64])], false);
+        let seg0: &[u8] = if with_desc { &rodata } else { &[0x33; 64] };
+        let app = build_esp_image_with_chip(
+            app_chip,
+            0x4200_0020,
+            &[(0x3C00_0020, seg0), (0x4080_0000, &[0x77; 64])],
+            with_sha,
+        );
+        let app_off = 0x10000usize;
+        let mut img = vec![0xFFu8; app_off + app.len()];
+        img[boot_off..boot_off + boot.len()].copy_from_slice(&boot);
+        let entries = [
+            make_part_entry(0x01, 0x02, 0x9000, 0x6000, "nvs"),
+            make_part_entry(0x00, 0x00, app_off as u32, part_size, "factory"),
+        ];
+        let mut tbl = Vec::new();
+        for e in &entries {
+            tbl.extend_from_slice(e);
+        }
+        img[0x8000..0x8000 + tbl.len()].copy_from_slice(&tbl);
+        if with_md5 {
+            let md5_rec = make_md5_record(&tbl);
+            img[0x8000 + tbl.len()..0x8000 + tbl.len() + 32].copy_from_slice(&md5_rec);
+        }
+        img[app_off..app_off + app.len()].copy_from_slice(&app);
+        img
+    };
+
+    let valid = build_merged(0x2000, 0x0017, 0x0017, true, true, true, 0x10_0000);
+    let sha = Digest::of_bytes(&valid).hex();
+
+    // Node execution: cross-store reproducibility & caching.
+    let work = tempfile::tempdir().expect("tempdir");
+    let store_a_path = work.path().join("a/store");
+    let store_b_path = work.path().join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    let img_path = work.path().join("merged.bin");
+    std::fs::write(&img_path, &valid).expect("write");
+    let art_a = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store_a.put_file(&img_path).expect("put a").into(),
+    };
+    let art_b = Artifact {
+        kind: ArtifactKind::parse("bin"),
+        object: store_b.put_file(&img_path).expect("put b").into(),
+    };
+
+    let rep_a1 = check_esp_merged(
+        &sa,
+        art_a.clone(),
+        "0x2000",
+        0x0017,
+        4 * 1024 * 1024,
+        true,
+        true,
+        true,
+        &Ctx::new(),
+    )
+    .expect("pass a1");
+    let rep_a2 = check_esp_merged(
+        &sa,
+        art_a,
+        "0x2000",
+        0x0017,
+        4 * 1024 * 1024,
+        true,
+        true,
+        true,
+        &Ctx::new(),
+    )
+    .expect("pass a2 cache hit");
+    assert_eq!(rep_a1.object, rep_a2.object);
+
+    let rep_b = check_esp_merged(
+        &sb,
+        art_b,
+        "0x2000",
+        0x0017,
+        4 * 1024 * 1024,
+        true,
+        true,
+        true,
+        &Ctx::new(),
+    )
+    .expect("pass b");
+    assert_eq!(rep_a1.object, rep_b.object);
+
+    let parsed: EspMergedVerifyReport = serde_json::from_slice(
+        &std::fs::read(rep_a1.object.path_in(&store_a).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert_eq!(parsed.format, ESP_MERGED_VERIFY_FORMAT);
+    assert_eq!(parsed.version, ESP_MERGED_VERIFY_VERSION);
+    assert!(parsed.verified);
+    assert_eq!(parsed.bootloader_offset_hex, "0x2000");
+    assert_eq!(parsed.bootloader_chip_id, 0x0017);
+    assert!(parsed.partition_table_md5_verified);
+    assert_eq!(parsed.app_count, 1);
+    assert_eq!(parsed.apps[0].offset_hex, "0x10000");
+    assert_eq!(
+        parsed.apps[0]
+            .app_desc
+            .as_ref()
+            .map(|d| d.project_name.as_str()),
+        Some("merged-demo")
+    );
+
+    let strict = EspMergedCheckOptions {
+        expected_bootloader_offset: Some(0x2000),
+        expected_chip_id: Some(0x0017),
+        flash_size_bytes: Some(4 * 1024 * 1024),
+        require_partition_table_md5: true,
+        require_app_desc: true,
+        require_app_sha256: true,
+    };
+
+    // 1) Wrong bootloader offset (expects 0x1000, image has 0x2000) -> caught before flashing!
+    let err_off = verify_esp_merged_bytes(
+        &valid,
+        &sha,
+        EspMergedCheckOptions {
+            expected_bootloader_offset: Some(0x1000),
+            ..strict
+        },
+    )
+    .expect_err("wrong bootloader offset");
+    assert!(
+        err_off.contains("expected bootloader magic 0xE9 at 0x1000")
+            && err_off.contains("found 0xE9 at 0x2000"),
+        "{err_off}"
+    );
+
+    // 2) Bootloader vs app chip_id mismatch fails closed!
+    let mismatch_chip = build_merged(0x2000, 0x0017, 0x0009, true, true, true, 0x10_0000);
+    let err_chip = verify_esp_merged_bytes(
+        &mismatch_chip,
+        &sha,
+        EspMergedCheckOptions {
+            expected_chip_id: None,
+            ..strict
+        },
+    )
+    .expect_err("app/bootloader chip mismatch");
+    assert!(
+        err_chip.contains("does not match bootloader chip_id"),
+        "{err_chip}"
+    );
+
+    // 3) Partition exceeding declared flash_size_bytes fails closed!
+    let too_big_part = build_merged(0x2000, 0x0017, 0x0017, true, true, true, 0x40_0000);
+    let err_cap = verify_esp_merged_bytes(&too_big_part, &sha, strict)
+        .expect_err("partition overflows declared flash size");
+    assert!(
+        err_cap.contains("exceeds declared flash_size_bytes"),
+        "{err_cap}"
+    );
+
+    // 4) Missing partition table MD5 fails when required.
+    let no_md5 = build_merged(0x2000, 0x0017, 0x0017, false, true, true, 0x10_0000);
+    let err_md5 =
+        verify_esp_merged_bytes(&no_md5, &sha, strict).expect_err("missing partition MD5");
+    assert!(
+        err_md5.contains("missing required 0xEB 0xEB MD5"),
+        "{err_md5}"
+    );
+
+    // 5) Missing esp_app_desc_t fails when required.
+    let no_desc = build_merged(0x2000, 0x0017, 0x0017, true, false, true, 0x10_0000);
+    let err_desc = verify_esp_merged_bytes(&no_desc, &sha, strict).expect_err("missing app_desc");
+    assert!(err_desc.contains("esp_app_desc_t"), "{err_desc}");
+
+    // 6) Missing appended SHA-256 footer fails when required.
+    let no_sha = build_merged(0x2000, 0x0017, 0x0017, true, true, false, 0x10_0000);
+    let err_sha = verify_esp_merged_bytes(&no_sha, &sha, strict).expect_err("missing app SHA-256");
+    assert!(
+        err_sha.contains("missing required appended SHA-256"),
+        "{err_sha}"
+    );
+
+    let records = step_records(&logs_dir(&store_a));
+    let made: Vec<bool> = records.iter().map(|r| r.made).collect();
+    assert_eq!(made, [true, false]);
 }

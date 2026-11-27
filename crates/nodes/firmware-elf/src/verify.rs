@@ -226,11 +226,11 @@ pub fn md5_digest(data: &[u8]) -> [u8; 16] {
     out
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn esp_part_kind_name(kind: u8) -> String {
+pub(crate) fn esp_part_kind_name(kind: u8) -> String {
     match kind {
         0x00 => "app".into(),
         0x01 => "data".into(),
@@ -239,7 +239,7 @@ fn esp_part_kind_name(kind: u8) -> String {
     }
 }
 
-fn esp_part_subtype_name(kind: u8, subtype: u8) -> String {
+pub(crate) fn esp_part_subtype_name(kind: u8, subtype: u8) -> String {
     match (kind, subtype) {
         (0x00, 0x00) => "factory".into(),
         (0x00, 0x10..=0x1F) => format!("ota_{}", subtype - 0x10),
@@ -694,17 +694,17 @@ pub fn parse_esp_app_desc(seg_data: &[u8]) -> Result<Option<EspAppDescriptor>, S
     }))
 }
 
-struct EspSingleResult {
-    total_len: usize,
-    payload_bytes: u64,
-    entry_addr: u32,
-    chip_id: u16,
-    segment_count: u64,
-    hash_verified: bool,
-    app_desc: Option<EspAppDescriptor>,
+pub(crate) struct EspSingleResult {
+    pub(crate) total_len: usize,
+    pub(crate) payload_bytes: u64,
+    pub(crate) entry_addr: u32,
+    pub(crate) chip_id: u16,
+    pub(crate) segment_count: u64,
+    pub(crate) hash_verified: bool,
+    pub(crate) app_desc: Option<EspAppDescriptor>,
 }
 
-fn verify_esp_single_at(
+pub(crate) fn verify_esp_single_at(
     bytes: &[u8],
     offset: usize,
     label: &str,
