@@ -15,7 +15,12 @@
 //!   zero-growth, `> 0.0` inclusive percent growth allowed on each matched
 //!   board's flash/RAM and on fleet total flash/RAM).
 
-use crate::elf::{ElfReport, FORMAT as ELF_FORMAT, VERSION as ELF_VERSION, machine_name};
+use crate::bloat::CrateSummary;
+use crate::diff::{CrateDelta, MetricDelta, SymbolDelta};
+use crate::elf::{
+    ElfReport, FORMAT as ELF_FORMAT, SectionCategory, SymbolSummary, VERSION as ELF_VERSION,
+    machine_name,
+};
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -26,9 +31,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.check.fleet-budget";
-const RECIPE_VERSION: u32 = 1;
+const RECIPE_VERSION: u32 = 2;
 const REPORT_FILE: &str = "fleet-budget.json";
 const SUMMARY_FILE: &str = "fleet-summary.md";
+const MAX_ATTRIBUTED_GROWERS: usize = 5;
 
 /// Schema identifier of [`FleetBudgetReport`].
 pub const FLEET_BUDGET_FORMAT: &str = "gaia.fleet-budget";
@@ -65,6 +71,14 @@ pub struct FleetBudgetBoard {
     pub flash_pct_delta: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_pct_delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crates: Vec<CrateSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_symbols: Vec<SymbolSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_growing_crates: Vec<CrateDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_growing_symbols: Vec<SymbolDelta>,
 }
 
 /// Fleet-wide aggregated flash/RAM totals and optional delta vs baseline.
@@ -159,6 +173,117 @@ fn parse_names(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn compute_growing_crates(base: &[CrateSummary], cur: &[CrateSummary]) -> Vec<CrateDelta> {
+    if base.is_empty() || cur.is_empty() {
+        return Vec::new();
+    }
+    let mut map: BTreeMap<String, (u64, u64, u64, u64, u64, u64)> = BTreeMap::new();
+    for c in base {
+        let e = map.entry(c.name.clone()).or_insert((0, 0, 0, 0, 0, 0));
+        e.0 = e.0.saturating_add(c.flash_bytes);
+        e.2 = e.2.saturating_add(c.ram_bytes);
+        e.4 = e.4.saturating_add(c.symbol_count);
+    }
+    for c in cur {
+        let e = map.entry(c.name.clone()).or_insert((0, 0, 0, 0, 0, 0));
+        e.1 = e.1.saturating_add(c.flash_bytes);
+        e.3 = e.3.saturating_add(c.ram_bytes);
+        e.5 = e.5.saturating_add(c.symbol_count);
+    }
+    let mut growing: Vec<CrateDelta> = map
+        .into_iter()
+        .map(|(name, (bf, cf, br, cr, bs, cs))| CrateDelta {
+            name,
+            flash: MetricDelta::new(bf, cf),
+            ram: MetricDelta::new(br, cr),
+            symbol_count: MetricDelta::new(bs, cs),
+        })
+        .filter(|d| d.flash.delta > 0 || d.ram.delta > 0)
+        .collect();
+    growing.sort_by(|a, b| {
+        let a_gain = a.flash.delta.max(0).saturating_add(a.ram.delta.max(0));
+        let b_gain = b.flash.delta.max(0).saturating_add(b.ram.delta.max(0));
+        b_gain
+            .cmp(&a_gain)
+            .then_with(|| b.flash.delta.cmp(&a.flash.delta))
+            .then_with(|| b.ram.delta.cmp(&a.ram.delta))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    growing.truncate(MAX_ATTRIBUTED_GROWERS);
+    growing
+}
+
+fn compute_growing_symbols(base: &[SymbolSummary], cur: &[SymbolSummary]) -> Vec<SymbolDelta> {
+    if base.is_empty() || cur.is_empty() {
+        return Vec::new();
+    }
+    let mut map: BTreeMap<(String, String, SectionCategory), (u64, u64)> = BTreeMap::new();
+    for s in base {
+        let e = map
+            .entry((s.name.clone(), s.section.clone(), s.category))
+            .or_insert((0, 0));
+        e.0 = e.0.saturating_add(s.size);
+    }
+    for s in cur {
+        let e = map
+            .entry((s.name.clone(), s.section.clone(), s.category))
+            .or_insert((0, 0));
+        e.1 = e.1.saturating_add(s.size);
+    }
+    let mut growing: Vec<SymbolDelta> = map
+        .into_iter()
+        .filter_map(|((name, section, category), (b, c))| {
+            let delta = signed_delta(b, c);
+            (delta > 0).then_some(SymbolDelta {
+                name,
+                section,
+                category,
+                baseline: b,
+                current: c,
+                delta,
+            })
+        })
+        .collect();
+    growing.sort_by(|a, b| {
+        b.delta
+            .cmp(&a.delta)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.section.cmp(&b.section))
+    });
+    growing.truncate(MAX_ATTRIBUTED_GROWERS);
+    growing
+}
+
+fn format_board_attribution(board: &FleetBudgetBoard) -> Option<String> {
+    let mut parts = Vec::new();
+    if !board.top_growing_crates.is_empty() {
+        let crates: Vec<String> = board
+            .top_growing_crates
+            .iter()
+            .take(3)
+            .map(|c| {
+                format!(
+                    "{} ({} B flash, {} B RAM)",
+                    c.name,
+                    fmt_signed(c.flash.delta),
+                    fmt_signed(c.ram.delta)
+                )
+            })
+            .collect();
+        parts.push(format!("top crates: {}", crates.join(", ")));
+    }
+    if !board.top_growing_symbols.is_empty() {
+        let syms: Vec<String> = board
+            .top_growing_symbols
+            .iter()
+            .take(3)
+            .map(|s| format!("{} ({} B)", s.name, fmt_signed(s.delta)))
+            .collect();
+        parts.push(format!("top symbols: {}", syms.join(", ")));
+    }
+    (!parts.is_empty()).then(|| format!(" [{}]", parts.join("; ")))
+}
+
 /// Builds a deterministic [`FleetBudgetReport`] from `(name, ElfReport)` pairs
 /// and an optional committed baseline [`FleetBudgetReport`].
 pub fn build_fleet_budget(
@@ -207,6 +332,8 @@ pub fn build_fleet_budget(
             ram_delta,
             flash_pct_delta,
             ram_pct_delta,
+            top_growing_crates,
+            top_growing_symbols,
         ) = if let Some(prev) = base_map.get(name.as_str()) {
             let fd = signed_delta(prev.flash_bytes, rep.flash_bytes);
             let rd = signed_delta(prev.ram_bytes, rep.ram_bytes);
@@ -217,9 +344,11 @@ pub fn build_fleet_budget(
                 Some(rd),
                 Some(fmt_pct_delta(prev.flash_bytes, fd)),
                 Some(fmt_pct_delta(prev.ram_bytes, rd)),
+                compute_growing_crates(&prev.crates, &rep.crates),
+                compute_growing_symbols(&prev.top_symbols, &rep.top_symbols),
             )
         } else {
-            (None, None, None, None, None, None)
+            (None, None, None, None, None, None, Vec::new(), Vec::new())
         };
 
         boards.push(FleetBudgetBoard {
@@ -242,6 +371,10 @@ pub fn build_fleet_budget(
             ram_delta,
             flash_pct_delta,
             ram_pct_delta,
+            crates: rep.crates.clone(),
+            top_symbols: rep.top_symbols.clone(),
+            top_growing_crates,
+            top_growing_symbols,
         });
     }
 
@@ -303,16 +436,18 @@ pub fn check_budget_caps(report: &FleetBudgetReport, caps: FleetBudgetCaps) -> R
     };
 
     for b in &report.boards {
+        let attr = format_board_attribution(b).unwrap_or_default();
         if let (Some(base_f), Some(df)) = (b.baseline_flash_bytes, b.flash_delta) {
             if caps.max_flash_growth_bytes >= 0 && df > caps.max_flash_growth_bytes {
                 violations.push(format!(
-                    "board `{}` flash grew by {} B ({base_f} -> {} B), exceeding max_flash_growth_bytes ({} B)",
+                    "board `{}` flash grew by {} B ({base_f} -> {} B), exceeding max_flash_growth_bytes ({} B){attr}",
                     b.name,
                     fmt_signed(df),
                     b.flash_bytes,
                     caps.max_flash_growth_bytes
                 ));
             }
+            let before = violations.len();
             check_pct(
                 &format!("board `{}` flash", b.name),
                 base_f,
@@ -320,17 +455,21 @@ pub fn check_budget_caps(report: &FleetBudgetReport, caps: FleetBudgetCaps) -> R
                 df,
                 &mut violations,
             );
+            if violations.len() > before && !attr.is_empty() {
+                violations[before].push_str(&attr);
+            }
         }
         if let (Some(base_r), Some(dr)) = (b.baseline_ram_bytes, b.ram_delta) {
             if caps.max_ram_growth_bytes >= 0 && dr > caps.max_ram_growth_bytes {
                 violations.push(format!(
-                    "board `{}` ram grew by {} B ({base_r} -> {} B), exceeding max_ram_growth_bytes ({} B)",
+                    "board `{}` ram grew by {} B ({base_r} -> {} B), exceeding max_ram_growth_bytes ({} B){attr}",
                     b.name,
                     fmt_signed(dr),
                     b.ram_bytes,
                     caps.max_ram_growth_bytes
                 ));
             }
+            let before = violations.len();
             check_pct(
                 &format!("board `{}` ram", b.name),
                 base_r,
@@ -338,6 +477,9 @@ pub fn check_budget_caps(report: &FleetBudgetReport, caps: FleetBudgetCaps) -> R
                 dr,
                 &mut violations,
             );
+            if violations.len() > before && !attr.is_empty() {
+                violations[before].push_str(&attr);
+            }
         }
     }
 
@@ -444,6 +586,48 @@ pub fn render_fleet_budget_markdown(report: &FleetBudgetReport) -> String {
         "| **Total ({})** | - | - | - | **{}** | **{}** | **{}** | **{}** |",
         report.totals.board_count, report.totals.flash_bytes, tfd, report.totals.ram_bytes, trd
     );
+
+    let attributed: Vec<&FleetBudgetBoard> = report
+        .boards
+        .iter()
+        .filter(|b| !b.top_growing_crates.is_empty() || !b.top_growing_symbols.is_empty())
+        .collect();
+    if !attributed.is_empty() {
+        out.push_str("\n## Bloat Attribution\n");
+        for b in attributed {
+            let _ = writeln!(out, "\n### `{}`\n", b.name);
+            if !b.top_growing_crates.is_empty() {
+                out.push_str("| Crate | Flash Delta (B) | Flash (B) | RAM Delta (B) | RAM (B) |\n");
+                out.push_str("|---|---:|---:|---:|---:|\n");
+                for c in &b.top_growing_crates {
+                    let _ = writeln!(
+                        out,
+                        "| `{}` | {} | {} | {} | {} |",
+                        c.name,
+                        fmt_signed(c.flash.delta),
+                        c.flash.current,
+                        fmt_signed(c.ram.delta),
+                        c.ram.current
+                    );
+                }
+                out.push('\n');
+            }
+            if !b.top_growing_symbols.is_empty() {
+                out.push_str("| Symbol | Section | Delta (B) | Current (B) |\n");
+                out.push_str("|---|---|---:|---:|\n");
+                for s in &b.top_growing_symbols {
+                    let _ = writeln!(
+                        out,
+                        "| `{}` | `{}` | {} | {} |",
+                        s.name,
+                        s.section,
+                        fmt_signed(s.delta),
+                        s.current
+                    );
+                }
+            }
+        }
+    }
     out
 }
 
@@ -965,5 +1149,198 @@ mod tests {
         let records = step_records(&logs_dir(&store_a));
         let base_hits: Vec<bool> = records.iter().take(2).map(|r| r.made).collect();
         assert_eq!(base_hits, [true, false]);
+    }
+
+    #[test]
+    fn attributes_growing_crates_and_symbols_in_report_markdown_and_cap_failures() {
+        let work = tempfile::tempdir().expect("tempdir");
+        let store_path = work.path().join("store");
+        let store = Store::open(&store_path).expect("store");
+        let sp = store_path.display().to_string();
+
+        let mk = |sha: &str,
+                  flash: u64,
+                  ram: u64,
+                  crates: Vec<CrateSummary>,
+                  syms: Vec<SymbolSummary>| {
+            ElfReport {
+                format: ELF_FORMAT.into(),
+                version: ELF_VERSION,
+                elf: "bin/app".into(),
+                elf_sha256: sha.into(),
+                elf_bytes: flash + 4096,
+                class: "elf32".into(),
+                endian: "le".into(),
+                machine: crate::elf::EM_RISCV,
+                isa: Some("rv32imac".into()),
+                float_abi: Some("soft".into()),
+                text_bytes: flash.saturating_sub(2000),
+                rodata_bytes: 1000,
+                data_bytes: 1000,
+                bss_bytes: ram.saturating_sub(1000),
+                flash_bytes: flash,
+                ram_bytes: ram,
+                sections: Vec::new(),
+                top_symbols: syms,
+                crates,
+            }
+        };
+
+        let base_elf = mk(
+            "aaaa",
+            100_000,
+            20_000,
+            vec![
+                CrateSummary {
+                    name: "dsp".into(),
+                    flash_bytes: 10_000,
+                    ram_bytes: 2_000,
+                    symbol_count: 10,
+                },
+                CrateSummary {
+                    name: "hal".into(),
+                    flash_bytes: 20_000,
+                    ram_bytes: 4_000,
+                    symbol_count: 15,
+                },
+            ],
+            vec![SymbolSummary {
+                name: "dsp::fft_lut".into(),
+                section: ".rodata".into(),
+                category: SectionCategory::Rodata,
+                size: 4_096,
+            }],
+        );
+
+        let cur_elf = mk(
+            "bbbb",
+            106_000,
+            21_500,
+            vec![
+                CrateSummary {
+                    name: "dsp".into(),
+                    flash_bytes: 15_000,
+                    ram_bytes: 3_500,
+                    symbol_count: 12,
+                },
+                CrateSummary {
+                    name: "hal".into(),
+                    flash_bytes: 20_000,
+                    ram_bytes: 4_000,
+                    symbol_count: 15,
+                },
+                CrateSummary {
+                    name: "codec".into(),
+                    flash_bytes: 1_000,
+                    ram_bytes: 0,
+                    symbol_count: 2,
+                },
+            ],
+            vec![
+                SymbolSummary {
+                    name: "dsp::fft_lut".into(),
+                    section: ".rodata".into(),
+                    category: SectionCategory::Rodata,
+                    size: 9_096,
+                },
+                SymbolSummary {
+                    name: "codec::encode_block".into(),
+                    section: ".text".into(),
+                    category: SectionCategory::Text,
+                    size: 1_000,
+                },
+            ],
+        );
+
+        let put_rep = |name: &str, rep: &ElfReport| {
+            let p = work.path().join(name);
+            std::fs::write(&p, serde_json::to_vec_pretty(rep).expect("json")).expect("write");
+            Artifact {
+                kind: ArtifactKind::parse("report"),
+                object: store.put_file(&p).expect("put").into(),
+            }
+        };
+        let base_art = put_rep("base.json", &base_elf);
+        let cur_art = put_rep("cur.json", &cur_elf);
+        let no_caps = FleetBudgetCaps {
+            max_flash_growth_bytes: -1,
+            max_ram_growth_bytes: -1,
+            max_total_flash_growth_bytes: -1,
+            max_total_ram_growth_bytes: -1,
+            max_pct_growth: -1.0,
+        };
+
+        let (baseline_rep, _) = evaluate_fleet_budget(
+            &sp,
+            "bloat-fleet",
+            "rv_node",
+            &[base_art],
+            None,
+            no_caps,
+            &Ctx::new(),
+        )
+        .expect("baseline");
+
+        let (cur_rep, cur_md) = evaluate_fleet_budget(
+            &sp,
+            "bloat-fleet",
+            "rv_node",
+            std::slice::from_ref(&cur_art),
+            Some(&baseline_rep),
+            no_caps,
+            &Ctx::new(),
+        )
+        .expect("cur with attribution");
+
+        let parsed: FleetBudgetReport = serde_json::from_slice(
+            &std::fs::read(cur_rep.object.path_in(&store).expect("in store")).expect("read"),
+        )
+        .expect("json");
+        let b = &parsed.boards[0];
+        assert_eq!(b.top_growing_crates.len(), 2);
+        assert_eq!(b.top_growing_crates[0].name, "dsp");
+        assert_eq!(b.top_growing_crates[0].flash.delta, 5_000);
+        assert_eq!(b.top_growing_crates[0].ram.delta, 1_500);
+        assert_eq!(b.top_growing_crates[1].name, "codec");
+        assert_eq!(b.top_growing_crates[1].flash.delta, 1_000);
+        assert_eq!(b.top_growing_symbols.len(), 2);
+        assert_eq!(b.top_growing_symbols[0].name, "dsp::fft_lut");
+        assert_eq!(b.top_growing_symbols[0].delta, 5_000);
+        assert_eq!(b.top_growing_symbols[1].name, "codec::encode_block");
+        assert_eq!(b.top_growing_symbols[1].delta, 1_000);
+
+        let md = std::fs::read_to_string(cur_md.object.path_in(&store).expect("md in store"))
+            .expect("read md");
+        assert!(md.contains("## Bloat Attribution"), "{md}");
+        assert!(md.contains("### `rv_node`"), "{md}");
+        assert!(
+            md.contains("| `dsp` | +5000 | 15000 | +1500 | 3500 |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| `dsp::fft_lut` | `.rodata` | +5000 | 9096 |"),
+            "{md}"
+        );
+
+        // When a budget cap trips, the error message directly names the offending crate and symbol!
+        let err = evaluate_fleet_budget(
+            &sp,
+            "bloat-fleet",
+            "rv_node",
+            &[cur_art],
+            Some(&baseline_rep),
+            FleetBudgetCaps {
+                max_flash_growth_bytes: 2_048,
+                ..no_caps
+            },
+            &Ctx::new(),
+        )
+        .expect_err("cap violation must attribute root cause");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("top crates: dsp (+5000 B flash, +1500 B RAM)"),
+            "{msg}"
+        );
+        assert!(msg.contains("top symbols: dsp::fft_lut (+5000 B)"), "{msg}");
     }
 }
