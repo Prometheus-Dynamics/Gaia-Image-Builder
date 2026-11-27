@@ -16,6 +16,7 @@
 //! When an ELF has no section header table (`e_shnum == 0`), falls back to
 //! `PT_LOAD` program headers.
 
+use crate::bloat::{CrateSummary, aggregate_crates};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -324,6 +325,8 @@ pub struct ElfReport {
     pub ram_bytes: u64,
     pub sections: Vec<SectionSummary>,
     pub top_symbols: Vec<SymbolSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crates: Vec<CrateSummary>,
 }
 
 struct ElfHeader {
@@ -403,7 +406,7 @@ pub fn analyze(
         big: hdr.big,
     };
 
-    let (sections, symbols) = if hdr.shnum > 0 {
+    let (sections, symbols, crates) = if hdr.shnum > 0 {
         let (raw, names, categories, summaries) = parse_section_table(
             &r,
             hdr.is64,
@@ -412,22 +415,25 @@ pub fn analyze(
             hdr.shnum,
             hdr.shstrndx,
         )?;
-        let mut syms = if top_symbols > 0 {
-            parse_symtab(&r, hdr.is64, &raw, &names, &categories, false)?.unwrap_or_default()
+        let mut syms =
+            parse_symtab(&r, hdr.is64, &raw, &names, &categories, false)?.unwrap_or_default();
+        let crates = aggregate_crates(&syms);
+        if top_symbols > 0 {
+            syms.sort_by(|a, b| {
+                b.size
+                    .cmp(&a.size)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.section.cmp(&b.section))
+            });
+            syms.truncate(top_symbols);
         } else {
-            Vec::new()
-        };
-        syms.sort_by(|a, b| {
-            b.size
-                .cmp(&a.size)
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.section.cmp(&b.section))
-        });
-        syms.truncate(top_symbols);
-        (summaries, syms)
+            syms.clear();
+        }
+        (summaries, syms, crates)
     } else {
         (
             parse_program_headers(&r, hdr.is64, hdr.phoff, hdr.phentsize, hdr.phnum)?,
+            Vec::new(),
             Vec::new(),
         )
     };
@@ -467,6 +473,7 @@ pub fn analyze(
         ram_bytes,
         sections,
         top_symbols: symbols,
+        crates,
     })
 }
 
@@ -562,6 +569,17 @@ pub fn render_text(report: &ElfReport) -> String {
                 sym.category.as_str(),
                 sym.section,
                 sym.name
+            );
+        }
+    }
+    if !report.crates.is_empty() {
+        out.push_str("\ntop crates:\n");
+        out.push_str("       flash        ram   syms  crate\n");
+        for c in report.crates.iter().take(15) {
+            let _ = writeln!(
+                out,
+                "  {:>10} {:>10} {:>6}  {}",
+                c.flash_bytes, c.ram_bytes, c.symbol_count, c.name
             );
         }
     }

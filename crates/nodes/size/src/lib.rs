@@ -20,14 +20,16 @@
 //!   (`baseline` vs `current`), emits deterministic section and symbol deltas,
 //!   and enforces optional flash/RAM regression caps.
 
+pub mod bloat;
 mod budget;
 pub mod diff;
 pub mod elf;
 mod elf_node;
 
+pub use bloat::{C_ASM_CRATE, CrateSummary, aggregate_crates, extract_crate_name};
 pub use budget::{Budget, size_budget};
 pub use diff::{
-    DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, MetricDelta, SectionDelta, SymbolDelta,
+    CrateDelta, DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, MetricDelta, SectionDelta, SymbolDelta,
     check_regression, diff_reports, render_diff_text, size_diff,
 };
 pub use elf::{

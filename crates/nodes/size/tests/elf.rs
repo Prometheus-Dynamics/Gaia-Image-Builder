@@ -4,8 +4,9 @@
 //! stores.
 
 use gaia_size::{
-    EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA, ElfReport, ExpectedElfTarget,
-    SectionCategory, check_forbidden_symbols, check_target, expected_elf_target,
+    C_ASM_CRATE, CrateSummary, EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA,
+    ElfReport, ExpectedElfTarget, SectionCategory, SymbolSummary, aggregate_crates,
+    check_forbidden_symbols, check_target, expected_elf_target, extract_crate_name,
     parse_forbid_patterns, size_elf, symbol_matches_pattern,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
@@ -624,5 +625,114 @@ fn target_triple_validation_covers_architectures_class_and_endianness() {
     assert!(
         err_le.contains("endian=le") && err_le.contains("endian=be"),
         "{err_le}"
+    );
+}
+
+#[test]
+fn crate_attribution_handles_rust_legacy_v0_demangled_and_c_asm() {
+    let cases = [
+        // Rust legacy mangling
+        ("_ZN4core3fmt5write17h1234567890abcdefE", "core"),
+        (
+            "_ZN7my_drv13spi6master3Spi3new17h0011223344556677E",
+            "my_drv1",
+        ),
+        (
+            "_ZN42_$LT$my_hal..spi..Spi$u20$as$u20$core..fmt..Debug$GT$3fmt17h0123456789abcdefE",
+            "my_hal",
+        ),
+        (
+            "_ZN38_$LT$$RF$my_net..Buf$u20$as$u20$core..ops..Deref$GT$5deref17h0123456789abcdefE",
+            "my_net",
+        ),
+        (
+            "_ZN34_$LT$u32$u20$as$u20$core..fmt..Display$GT$3fmt17h0123456789abcdefE",
+            "core",
+        ),
+        // Rust v0 mangling (RFC 2603)
+        ("_RNvNtCs1234_6my_hal3spi4init", "my_hal"),
+        ("_RINvMs3_NtCsaBc_4core3fmt5writeNtB4_9FormatterE", "core"),
+        (
+            "_RNvXs0_Cs9f_17embedded_graphics8drawableNtB5_4RectNtCs2_4core3fmt5Debug3fmt",
+            "embedded_graphics",
+        ),
+        ("_RNvC5alloc3vec", "alloc"),
+        ("_RNvCs1_9__my_crate4main", "_my_crate"),
+        ("_RNvYNCs2_5tokio4task4poll", "tokio"),
+        // Demangled Rust path
+        ("core::fmt::write", "core"),
+        ("<alloc::vec::Vec as core::clone::Clone>::clone", "alloc"),
+        // C / assembly fallback
+        ("main", C_ASM_CRATE),
+        ("Reset_Handler", C_ASM_CRATE),
+        ("__adddf3", C_ASM_CRATE),
+    ];
+    for (sym, want) in cases {
+        assert_eq!(extract_crate_name(sym), want, "symbol `{sym}`");
+    }
+
+    let syms = vec![
+        SymbolSummary {
+            name: "_RNvNtCs1_6my_hal3spi4init".into(),
+            section: ".text".into(),
+            category: SectionCategory::Text,
+            size: 4000,
+        },
+        SymbolSummary {
+            name: "_ZN6my_hal4gpio5STATE17h0000000000000000E".into(),
+            section: ".data".into(),
+            category: SectionCategory::Data,
+            size: 256,
+        },
+        SymbolSummary {
+            name: "_ZN4core3fmt5write17h1234567890abcdefE".into(),
+            section: ".text".into(),
+            category: SectionCategory::Text,
+            size: 1500,
+        },
+        SymbolSummary {
+            name: "FRAMEBUFFER".into(),
+            section: ".bss".into(),
+            category: SectionCategory::Bss,
+            size: 8192,
+        },
+    ];
+    let crates = aggregate_crates(&syms);
+    assert_eq!(
+        crates,
+        vec![
+            CrateSummary {
+                name: "my_hal".into(),
+                flash_bytes: 4256,
+                ram_bytes: 256,
+                symbol_count: 2,
+            },
+            CrateSummary {
+                name: "core".into(),
+                flash_bytes: 1500,
+                ram_bytes: 0,
+                symbol_count: 1,
+            },
+            CrateSummary {
+                name: C_ASM_CRATE.into(),
+                flash_bytes: 0,
+                ram_bytes: 8192,
+                symbol_count: 1,
+            },
+        ]
+    );
+
+    // Verify ElfReport populates `crates` and render_text emits `top crates:`.
+    let elf = build_synthetic_elf(false, false);
+    let rep = gaia_size::elf::analyze("bin/app", "a", &elf, 0).expect("analyze");
+    assert!(rep.top_symbols.is_empty());
+    assert_eq!(rep.crates.len(), 1);
+    assert_eq!(rep.crates[0].name, C_ASM_CRATE);
+    assert_eq!(rep.crates[0].flash_bytes, 1200 + 3200 + 2048);
+    assert_eq!(rep.crates[0].ram_bytes, 8192);
+    let txt = gaia_size::render_text(&rep);
+    assert!(
+        txt.contains("top crates:") && txt.contains("[c/asm]"),
+        "{txt}"
     );
 }

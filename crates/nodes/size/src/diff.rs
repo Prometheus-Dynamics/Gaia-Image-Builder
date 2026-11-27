@@ -68,6 +68,15 @@ pub struct SymbolDelta {
     pub delta: i64,
 }
 
+/// Per-crate size delta across baseline and current ELF reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrateDelta {
+    pub name: String,
+    pub flash: MetricDelta,
+    pub ram: MetricDelta,
+    pub symbol_count: MetricDelta,
+}
+
 /// Deterministic ELF size diff report (`elf-size-diff.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElfDiffReport {
@@ -86,6 +95,8 @@ pub struct ElfDiffReport {
     pub sections: Vec<SectionDelta>,
     pub top_growing: Vec<SymbolDelta>,
     pub top_shrinking: Vec<SymbolDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crates: Vec<CrateDelta>,
 }
 
 fn signed_delta(baseline: u64, current: u64) -> i64 {
@@ -203,6 +214,51 @@ pub fn diff_reports(
     });
     top_shrinking.truncate(top_symbols);
 
+    #[derive(Default)]
+    struct CrateAcc {
+        base_flash: u64,
+        base_ram: u64,
+        base_syms: u64,
+        cur_flash: u64,
+        cur_ram: u64,
+        cur_syms: u64,
+    }
+    let mut crate_map: BTreeMap<String, CrateAcc> = BTreeMap::new();
+    for c in &baseline.crates {
+        let entry = crate_map.entry(c.name.clone()).or_default();
+        entry.base_flash = entry.base_flash.saturating_add(c.flash_bytes);
+        entry.base_ram = entry.base_ram.saturating_add(c.ram_bytes);
+        entry.base_syms = entry.base_syms.saturating_add(c.symbol_count);
+    }
+    for c in &current.crates {
+        let entry = crate_map.entry(c.name.clone()).or_default();
+        entry.cur_flash = entry.cur_flash.saturating_add(c.flash_bytes);
+        entry.cur_ram = entry.cur_ram.saturating_add(c.ram_bytes);
+        entry.cur_syms = entry.cur_syms.saturating_add(c.symbol_count);
+    }
+    let mut crates: Vec<CrateDelta> = crate_map
+        .into_iter()
+        .map(|(name, acc)| CrateDelta {
+            name,
+            flash: MetricDelta::new(acc.base_flash, acc.cur_flash),
+            ram: MetricDelta::new(acc.base_ram, acc.cur_ram),
+            symbol_count: MetricDelta::new(acc.base_syms, acc.cur_syms),
+        })
+        .collect();
+    crates.sort_by(|a, b| {
+        let a_mag = a.flash.delta.unsigned_abs().max(a.ram.delta.unsigned_abs());
+        let b_mag = b.flash.delta.unsigned_abs().max(b.ram.delta.unsigned_abs());
+        b_mag
+            .cmp(&a_mag)
+            .then_with(|| {
+                b.flash
+                    .delta
+                    .unsigned_abs()
+                    .cmp(&a.flash.delta.unsigned_abs())
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
     ElfDiffReport {
         format: DIFF_FORMAT.into(),
         version: DIFF_VERSION,
@@ -219,6 +275,7 @@ pub fn diff_reports(
         sections,
         top_growing,
         top_shrinking,
+        crates,
     }
 }
 
@@ -254,6 +311,33 @@ pub fn check_regression(
         return Ok(());
     }
     let mut msg = violations.join("; ");
+    let mut growing_crates: Vec<&CrateDelta> = diff
+        .crates
+        .iter()
+        .filter(|c| c.flash.delta > 0 || c.ram.delta > 0)
+        .collect();
+    growing_crates.sort_by(|a, b| {
+        b.flash
+            .delta
+            .cmp(&a.flash.delta)
+            .then_with(|| b.ram.delta.cmp(&a.ram.delta))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    if !growing_crates.is_empty() {
+        let crate_list: Vec<String> = growing_crates
+            .into_iter()
+            .take(5)
+            .map(|c| {
+                format!(
+                    "{} ({} B flash, {} B ram)",
+                    c.name,
+                    fmt_signed(c.flash.delta),
+                    fmt_signed(c.ram.delta)
+                )
+            })
+            .collect();
+        let _ = write!(msg, "; top growing crates: {}", crate_list.join(", "));
+    }
     if !diff.top_growing.is_empty() {
         let growers: Vec<String> = diff
             .top_growing
@@ -314,6 +398,25 @@ pub fn render_diff_text(diff: &ElfDiffReport) -> String {
                 s.baseline,
                 s.current,
                 fmt_signed(s.delta)
+            );
+        }
+    }
+
+    let changed_crates: Vec<&CrateDelta> = diff
+        .crates
+        .iter()
+        .filter(|c| c.flash.delta != 0 || c.ram.delta != 0)
+        .collect();
+    if !changed_crates.is_empty() {
+        out.push_str("\ncrate deltas:\n");
+        out.push_str("    flash delta   ram delta  crate\n");
+        for c in changed_crates.into_iter().take(15) {
+            let _ = writeln!(
+                out,
+                "  {:>11} B {:>9} B  {}",
+                fmt_signed(c.flash.delta),
+                fmt_signed(c.ram.delta),
+                c.name
             );
         }
     }

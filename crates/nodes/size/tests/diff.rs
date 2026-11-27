@@ -3,8 +3,9 @@
 //! caching, reproducibility across fresh stores, and schema validation.
 
 use gaia_size::{
-    DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, ElfReport, MetricDelta, SectionCategory,
-    SectionSummary, SymbolSummary, check_regression, diff_reports, render_diff_text, size_diff,
+    CrateSummary, DIFF_FORMAT, DIFF_VERSION, ElfDiffReport, ElfReport, MetricDelta,
+    SectionCategory, SectionSummary, SymbolSummary, check_regression, diff_reports,
+    render_diff_text, size_diff,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
@@ -38,6 +39,7 @@ fn sample_report(
         ram_bytes: data + bss,
         sections,
         top_symbols,
+        crates: Vec::new(),
     }
 }
 
@@ -385,4 +387,57 @@ fn node_caches_reproduces_across_stores_and_validates_inputs() {
         object: store_a.put_file(&bad_file).expect("put").into(),
     };
     assert!(size_diff(&sa, bad, base_a, -1, -1, 10, &Ctx::new()).is_err());
+}
+
+#[test]
+fn diffs_per_crate_attribution_and_names_growing_crates_on_regression() {
+    let (mut base, mut cur) = baseline_and_current();
+    base.crates = vec![
+        CrateSummary {
+            name: "my_hal".into(),
+            flash_bytes: 8_000,
+            ram_bytes: 2_048,
+            symbol_count: 10,
+        },
+        CrateSummary {
+            name: "core".into(),
+            flash_bytes: 6_512,
+            ram_bytes: 0,
+            symbol_count: 12,
+        },
+    ];
+    cur.crates = vec![
+        CrateSummary {
+            name: "my_hal".into(),
+            flash_bytes: 9_800,
+            ram_bytes: 2_048,
+            symbol_count: 14,
+        },
+        CrateSummary {
+            name: "core".into(),
+            flash_bytes: 6_068,
+            ram_bytes: 0,
+            symbol_count: 11,
+        },
+    ];
+
+    let diff = diff_reports(&base, &cur, 5);
+    assert_eq!(diff.crates.len(), 2);
+    assert_eq!(diff.crates[0].name, "my_hal");
+    assert_eq!(diff.crates[0].flash.delta, 1_800);
+    assert_eq!(diff.crates[0].symbol_count.delta, 4);
+    assert_eq!(diff.crates[1].name, "core");
+    assert_eq!(diff.crates[1].flash.delta, -444);
+
+    let txt = render_diff_text(&diff);
+    assert!(
+        txt.contains("crate deltas:") && txt.contains("my_hal") && txt.contains("+1800"),
+        "{txt}"
+    );
+
+    let err = check_regression(&diff, 500, 0).expect_err("over flash cap");
+    assert!(
+        err.contains("top growing crates: my_hal (+1800 B flash, 0 B ram)"),
+        "{err}"
+    );
 }
