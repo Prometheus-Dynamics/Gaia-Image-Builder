@@ -50,11 +50,10 @@ use gaia_report::{
     build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle, check_clip_bundle,
     check_flash_manifest, check_hardware_proof, check_ota_manifest, check_release_verify,
     check_sbom, check_web_bundle, evaluate_fleet_policy, firmware_calibration_bundle,
-    firmware_changelog, firmware_clip_bundle, firmware_proof_ingest, firmware_sbom,
-    firmware_soak_summary, firmware_web_bundle, report_cargo_sbom, report_hardware_proof,
-    report_release_diff, report_release_html, report_sbom_diff, size_fleet_diff,
-    verify_clip_bundle_dir, verify_firmware_bundle, verify_flash_manifest_in_tree,
-    verify_ota_manifest_in_tree, verify_release_dir,
+    firmware_clip_bundle, firmware_sbom, firmware_soak_summary, firmware_web_bundle,
+    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
+    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
+    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -8046,12 +8045,21 @@ flash_hints = '{{"device":{{"flash_offset_hex":"0x0","image_format":"esp-merged"
 
 #[test]
 fn firmware_fleet_release_recipe_runs_offline_and_reproduces_every_output_across_stores() {
+    use gaia_firmware_elf::{
+        OTA_VERIFY_CHAIN_FORMAT, OTA_VERIFY_CHAIN_VERSION, Ofw1Location, OtaVerifyChainReport,
+        VersionComparison, stamp_ofw1_image,
+    };
+    use gaia_size::{
+        ELF_STRINGS_AUDIT_FORMAT, ELF_STRINGS_AUDIT_VERSION, ElfStringsAuditReport,
+        STACK_BUDGET_FORMAT, STACK_BUDGET_VERSION, StackBudgetReport, StackBudgetStatus,
+    };
+
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let recipes_dir = repo().join("recipes");
 
     // Two distinct MCU boards (ARM Cortex-M + RISC-V RV32) built with zero external tools
-    // and aggregated by `recipes/firmware-fleet-release.toml`!
+    // and aggregated by `recipes/firmware-fleet-release.toml` (16-gate zero-external-tool factory)!
     std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir arm");
     std::fs::write(
         root.join("boards/arm-mcu/board.toml"),
@@ -8065,9 +8073,168 @@ fn firmware_fleet_release_recipe_runs_offline_and_reproduces_every_output_across
     )
     .expect("board rv");
 
+    // Build candidate RV32 ELF with .text, .rodata (clean strings), .data, .bss, .stack_sizes, .symtab
+    let build_rich_rv_elf = |text_len: usize, data_len: usize, bss_size: u32| -> Vec<u8> {
+        let flash_base: u32 = 0x4200_0000;
+        let ram_base: u32 = 0x3FC8_0000;
+        let text_bytes = vec![0xaa; text_len];
+        let rodata_bytes = b"fleet-app-v3.0.0\0sensor_ready\0ok_status\0".to_vec();
+        let data_bytes = vec![0x55; data_len];
+
+        let mut strtab = vec![0u8];
+        let sym_reset = push_strtab(&mut strtab, "Reset_Handler");
+        let sym_dsp = push_strtab(&mut strtab, "_RNvCs1234_3dsp9fft_frame");
+        let sym_data = push_strtab(&mut strtab, "STATE");
+        let sym_bss = push_strtab(&mut strtab, "HEAP");
+
+        let mut symtab = Vec::new();
+        let mut add_sym = |name: u32, info: u8, shndx: u16, val: u32, size: u32| {
+            symtab.extend_from_slice(&name.to_le_bytes());
+            symtab.extend_from_slice(&val.to_le_bytes());
+            symtab.extend_from_slice(&size.to_le_bytes());
+            symtab.push(info);
+            symtab.push(0);
+            symtab.extend_from_slice(&shndx.to_le_bytes());
+        };
+        add_sym(0, 0, 0, 0, 0);
+        add_sym(sym_reset, 0x12, 1, flash_base, 256);
+        add_sym(sym_dsp, 0x12, 1, flash_base + 256, (text_len - 256) as u32);
+        add_sym(sym_data, 0x11, 3, ram_base, data_len as u32);
+        add_sym(sym_bss, 0x11, 4, ram_base + data_len as u32, bss_size);
+
+        // .stack_sizes: Reset_Handler = 128 B (0x80 0x01), dsp::fft_frame = 1024 B (0x80 0x08)
+        let mut stack_sizes = Vec::new();
+        stack_sizes.extend_from_slice(&flash_base.to_le_bytes());
+        stack_sizes.extend_from_slice(&[0x80, 0x01]);
+        stack_sizes.extend_from_slice(&(flash_base + 256).to_le_bytes());
+        stack_sizes.extend_from_slice(&[0x80, 0x08]);
+
+        let mut shstrtab = vec![0u8];
+        let s_text = push_strtab(&mut shstrtab, ".text");
+        let s_rodata = push_strtab(&mut shstrtab, ".rodata");
+        let s_data = push_strtab(&mut shstrtab, ".data");
+        let s_bss = push_strtab(&mut shstrtab, ".bss");
+        let s_stack = push_strtab(&mut shstrtab, ".stack_sizes");
+        let s_symtab = push_strtab(&mut shstrtab, ".symtab");
+        let s_strtab = push_strtab(&mut shstrtab, ".strtab");
+        let s_shstrtab = push_strtab(&mut shstrtab, ".shstrtab");
+
+        let phoff: u32 = 52;
+        let phnum: u16 = 2;
+        let mut out = vec![0u8; 52 + 2 * 32];
+
+        let off_text = out.len() as u32;
+        out.extend_from_slice(&text_bytes);
+        let off_rodata = out.len() as u32;
+        out.extend_from_slice(&rodata_bytes);
+        let off_data = out.len() as u32;
+        out.extend_from_slice(&data_bytes);
+        let off_stack = out.len() as u32;
+        out.extend_from_slice(&stack_sizes);
+        let off_symtab = out.len() as u32;
+        out.extend_from_slice(&symtab);
+        let off_strtab = out.len() as u32;
+        out.extend_from_slice(&strtab);
+        let off_shstrtab = out.len() as u32;
+        out.extend_from_slice(&shstrtab);
+
+        let shoff = out.len() as u32;
+        let ro_addr = flash_base + text_len as u32;
+        let shdrs: [[u32; 8]; 9] = [
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [s_text, 1, 0x6, flash_base, off_text, text_len as u32, 0, 0],
+            [
+                s_rodata,
+                1,
+                0x2,
+                ro_addr,
+                off_rodata,
+                rodata_bytes.len() as u32,
+                0,
+                0,
+            ],
+            [s_data, 1, 0x3, ram_base, off_data, data_len as u32, 0, 0],
+            [s_bss, 8, 0x3, ram_base + data_len as u32, 0, bss_size, 0, 0],
+            [s_stack, 1, 0, 0, off_stack, stack_sizes.len() as u32, 0, 0],
+            [s_symtab, 2, 0, 0, off_symtab, symtab.len() as u32, 7, 16],
+            [s_strtab, 3, 0, 0, off_strtab, strtab.len() as u32, 0, 0],
+            [
+                s_shstrtab,
+                3,
+                0,
+                0,
+                off_shstrtab,
+                shstrtab.len() as u32,
+                0,
+                0,
+            ],
+        ];
+        for [name, kind, flags, addr, off, size, link, entsize] in shdrs {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&addr.to_le_bytes());
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&link.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&4u32.to_le_bytes());
+            out.extend_from_slice(&entsize.to_le_bytes());
+        }
+
+        let mut hdr = Vec::with_capacity(52);
+        hdr.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        hdr.extend_from_slice(&2u16.to_le_bytes());
+        hdr.extend_from_slice(&EM_RISCV.to_le_bytes());
+        hdr.extend_from_slice(&1u32.to_le_bytes());
+        hdr.extend_from_slice(&flash_base.to_le_bytes());
+        hdr.extend_from_slice(&phoff.to_le_bytes());
+        hdr.extend_from_slice(&shoff.to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&52u16.to_le_bytes());
+        hdr.extend_from_slice(&32u16.to_le_bytes());
+        hdr.extend_from_slice(&phnum.to_le_bytes());
+        hdr.extend_from_slice(&40u16.to_le_bytes());
+        hdr.extend_from_slice(&(shdrs.len() as u16).to_le_bytes());
+        hdr.extend_from_slice(&8u16.to_le_bytes());
+        out[..52].copy_from_slice(&hdr);
+
+        let flash_filesz = (text_len + rodata_bytes.len()) as u32;
+        let phdrs: [(u32, u32, u32, u32, u32, u32); 2] = [
+            (
+                off_text,
+                flash_base,
+                flash_base,
+                flash_filesz,
+                flash_filesz,
+                5,
+            ),
+            (
+                off_data,
+                ram_base,
+                flash_base + flash_filesz,
+                data_len as u32,
+                data_len as u32 + bss_size,
+                6,
+            ),
+        ];
+        for (i, (off, vaddr, paddr, filesz, memsz, flags)) in phdrs.into_iter().enumerate() {
+            let p = 52 + i * 32;
+            out[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
+            out[p + 4..p + 8].copy_from_slice(&off.to_le_bytes());
+            out[p + 8..p + 12].copy_from_slice(&vaddr.to_le_bytes());
+            out[p + 12..p + 16].copy_from_slice(&paddr.to_le_bytes());
+            out[p + 16..p + 20].copy_from_slice(&filesz.to_le_bytes());
+            out[p + 20..p + 24].copy_from_slice(&memsz.to_le_bytes());
+            out[p + 24..p + 28].copy_from_slice(&flags.to_le_bytes());
+            out[p + 28..p + 32].copy_from_slice(&4u32.to_le_bytes());
+        }
+        out
+    };
+
     let arm_elf = build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 512, 64, 128);
-    let rv_base_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1024, 128, 256);
-    let rv_cand_elf = build_sized_mcu_elf32(EM_RISCV, 0x4200_0000, 0x3FC8_0000, 1280, 128, 320);
+    let rv_base_elf = build_rich_rv_elf(1024, 128, 256);
+    let rv_cand_elf = build_rich_rv_elf(1280, 128, 320);
 
     std::fs::create_dir_all(root.join("components/arm-fw/files/bin")).expect("mkdir arm comp");
     std::fs::write(root.join("components/arm-fw/files/bin/app.elf"), &arm_elf).expect("w arm elf");
@@ -8089,11 +8256,14 @@ fn firmware_fleet_release_recipe_runs_offline_and_reproduces_every_output_across
     )
     .expect("rv comp");
 
-    // Release fixture component: Cargo.lock, baseline & candidate ELFs, bootloader + app, OTA base/target
+    // Release fixture component: Cargo.lock, baseline & candidate ELFs, bootloader + app,
+    // OFW1 OTA base/target binaries, and verified hardware proof bundle (`proof/`).
     std::fs::create_dir_all(root.join("components/release-fixtures/files/elf"))
         .expect("mkdir elf dir");
     std::fs::create_dir_all(root.join("components/release-fixtures/files/ota"))
         .expect("mkdir ota dir");
+    let proof_dir = root.join("components/release-fixtures/files/proof");
+    std::fs::create_dir_all(proof_dir.join("captures")).expect("mkdir proof cap");
     std::fs::write(
         root.join("components/release-fixtures/files/Cargo.lock"),
         "version = 4\n\n[[package]]\nname = \"fleet-app\"\nversion = \"3.0.0\"\ndependencies = [\n \"dsp-kernel\",\n]\n\n[[package]]\nname = \"dsp-kernel\"\nversion = \"1.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"3333333333333333333333333333333333333333333333333333333333333333\"\n",
@@ -8121,12 +8291,16 @@ fn firmware_fleet_release_recipe_runs_offline_and_reproduces_every_output_across
         &app_bin,
     )
     .expect("w app");
-    let mut ota_base = vec![0x42u8; 16384];
-    let mut ota_target = ota_base.clone();
-    for (i, b) in ota_target[4096..8192].iter_mut().enumerate() {
+    let raw_ota_base = vec![0x42u8; 16384 - 40];
+    let mut raw_ota_target = raw_ota_base.clone();
+    for (i, b) in raw_ota_target[4096..8192].iter_mut().enumerate() {
         *b = (i as u8).wrapping_mul(13).wrapping_add(7);
     }
-    ota_base[0] = 0x10;
+    let (ota_base, _) = stamp_ofw1_image(&raw_ota_base, "rv32-soc", 1, 2, 1, Ofw1Location::Trailer)
+        .expect("ofw1 base");
+    let (ota_target, _) =
+        stamp_ofw1_image(&raw_ota_target, "rv32-soc", 1, 2, 2, Ofw1Location::Trailer)
+            .expect("ofw1 target");
     std::fs::write(
         root.join("components/release-fixtures/files/ota/base.bin"),
         &ota_base,
@@ -8137,245 +8311,8 @@ fn firmware_fleet_release_recipe_runs_offline_and_reproduces_every_output_across
         &ota_target,
     )
     .expect("w ota target");
-    std::fs::write(
-        root.join("components/release-fixtures/component.toml"),
-        "version = 1\nname = \"release-fixtures\"\n[sources.files]\npath = \"files\"\n",
-    )
-    .expect("fixtures comp");
 
-    let part_spec = r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"128K"},{"name":"coredump","type":"data","subtype":"coredump","size":"64K"}]"#;
-    let mem_regions = r#"[{"name":"flash","limit_bytes":"64K","warn_pct":75,"fail_pct":95},{"name":"dram","limit_bytes":"16K","warn_pct":75,"fail_pct":95}]"#;
-    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("gaia.lock");
-
-    std::fs::write(
-        root.join("product.toml"),
-        format!(
-            r#"version = 1
-name = "multi-target-fleet-release"
-
-[components]
-arm_fw = "components/arm-fw/component.toml"
-rv_fw = "components/rv-fw/component.toml"
-release_fixtures = "components/release-fixtures/component.toml"
-
-[[images]]
-name = "arm_node"
-board = "boards/arm-mcu/board.toml"
-components = ["arm_fw"]
-recipe = "mcu-firmware-prebuilt"
-
-[images.settings]
-elf = "bin/app.elf"
-target_triple = "thumbv7em-none-eabihf"
-chip = "cortex-m4"
-
-[[images]]
-name = "rv_node"
-board = "boards/rv-mcu/board.toml"
-components = ["rv_fw"]
-recipe = "mcu-firmware-prebuilt"
-
-[images.settings]
-elf = "bin/app.elf"
-target_triple = "riscv32imac-unknown-none-elf"
-chip = "rv32-soc"
-
-[[images]]
-name = "fleet"
-board = "boards/rv-mcu/board.toml"
-components = ["release_fixtures"]
-recipe = "firmware-fleet-release"
-
-[images.settings]
-firmware_version = "3.0.0"
-sbom_target_triple = "riscv32imac-unknown-none-elf"
-sbom_chip = "rv32-soc"
-sbom_forbid_git_sources = true
-sbom_require_registry_checksums = true
-sbom_require_symbol_audit_pass = true
-flash_size_bytes = 524288
-table_offset = 32768
-partition_spec = '{part_spec}'
-bootloader_offset = 0
-expected_bootloader_offset = "0x0"
-expected_chip_id = 9
-memory_regions_json = '{mem_regions}'
-bloat_max_flash_growth_bytes = 512
-bloat_max_ram_growth_bytes = 128
-target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
-"#
-        ),
-    )
-    .expect("product.toml");
-
-    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
-        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
-            .args([
-                "build",
-                "product.toml",
-                "--recipes",
-                &recipes_dir.display().to_string(),
-            ])
-            .current_dir(root)
-            .env("GAIA_STORE", store)
-            .env("PATH", "")
-            .output()
-            .expect("gaia build");
-        assert!(
-            out.status.success(),
-            "gaia build failed with PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let mut map = BTreeMap::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let mut parts = line.split_whitespace();
-            if let (Some(port), Some(path)) = (parts.next(), parts.next())
-                && port.contains('.')
-            {
-                map.insert(port.to_string(), PathBuf::from(path));
-            }
-        }
-        map
-    };
-
-    let out_a = run_build(&root.join("a/store"));
-    let out_b = run_build(&root.join("b/store"));
-
-    // Verify EVERY single output of `firmware-fleet-release` is byte-identical across fresh stores with PATH=""!
-    for key in [
-        "fleet.composed_image",
-        "fleet.compose_manifest",
-        "fleet.partitions_bin",
-        "fleet.partitions_csv",
-        "fleet.partition_plan",
-        "fleet.partition_verify",
-        "fleet.esp_merged_verify",
-        "fleet.image_inspect",
-        "fleet.image_inspect_md",
-        "fleet.image_inspect_svg",
-        "fleet.memory_budget",
-        "fleet.memory_budget_md",
-        "fleet.memory_budget_svg",
-        "fleet.symbol_audit",
-        "fleet.symbol_audit_md",
-        "fleet.bloat_diff",
-        "fleet.bloat_diff_md",
-        "fleet.bloat_diff_svg",
-        "fleet.firmware_sbom",
-        "fleet.firmware_sbom_md",
-        "fleet.sbom_verify",
-        "fleet.ota_delta_manifest",
-        "fleet.ota_delta_verify",
-        "fleet.bundle",
-        "fleet.summary",
-        "fleet.bundle_verify",
-        "fleet.fleet_budget",
-        "fleet.fleet_budget_md",
-        "fleet.flash_manifest",
-        "fleet.ota_manifest",
-        "fleet.sha256sums",
-        "fleet.release_verify",
-        "fleet.policy_report",
-        "fleet.policy_summary",
-        "fleet.fleet_matrix",
-        "fleet.fleet_matrix_md",
-        "fleet.release_html",
-        "fleet.fleet_html",
-    ] {
-        let bytes_a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
-        let bytes_b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
-        assert_eq!(
-            bytes_a, bytes_b,
-            "{key} must be byte-identical across fresh stores with PATH=\"\""
-        );
-    }
-
-    // Verify `firmware-sbom.cdx.json` inside both standalone output and release tree
-    let cdx: FirmwareSbom =
-        serde_json::from_slice(&std::fs::read(&out_a["fleet.firmware_sbom"]).expect("cdx"))
-            .expect("parse cdx");
-    assert_eq!(cdx.format, FIRMWARE_SBOM_FORMAT);
-    assert_eq!(cdx.version, FIRMWARE_SBOM_VERSION);
-    assert_eq!(cdx.bom_format, "CycloneDX");
-    assert_eq!(cdx.spec_version, "1.5");
-    assert_eq!(cdx.components.len(), 2);
-    assert_eq!(cdx.gaia.symbol_audit_passed, Some(true));
-    assert_eq!(
-        std::fs::read(&out_a["fleet.firmware_sbom"]).expect("cdx a"),
-        std::fs::read(out_a["fleet.release"].join("firmware-sbom.cdx.json")).expect("rel cdx")
-    );
-
-    let mb: MemoryBudgetReport =
-        serde_json::from_slice(&std::fs::read(&out_a["fleet.memory_budget"]).expect("mb"))
-            .expect("parse mb");
-    assert_eq!(mb.format, MEMORY_BUDGET_FORMAT);
-    assert_eq!(mb.version, MEMORY_BUDGET_VERSION);
-    assert!(mb.passed);
-    assert_eq!(mb.region_count, 2);
-
-    let rel_ver: ReleaseVerifyReport =
-        serde_json::from_slice(&std::fs::read(&out_a["fleet.release_verify"]).expect("rv"))
-            .expect("parse rv");
-    assert!(rel_ver.verified);
-    assert!(rel_ver.image_inspect_verified);
-    assert!(rel_ver.image_inspect_svg_verified);
-    assert!(rel_ver.bloat_diff_verified);
-    assert!(rel_ver.bloat_diff_svg_verified);
-    assert!(rel_ver.symbol_audit_verified);
-    assert_eq!(rel_ver.symbol_audit_offending_count, Some(0));
-    assert!(rel_ver.firmware_sbom_verified);
-    assert_eq!(rel_ver.firmware_sbom_component_count, Some(2));
-    assert!(rel_ver.memory_budget_verified);
-    assert!(rel_ver.memory_budget_svg_verified);
-
-    let pol: FleetPolicyReport =
-        serde_json::from_slice(&std::fs::read(&out_a["fleet.policy_report"]).expect("pol"))
-            .expect("parse pol");
-    assert!(pol.passed);
-    assert_eq!(pol.total_gates, 12);
-    assert_eq!(pol.passed_gates, 12);
-
-    let rel_html = std::fs::read_to_string(&out_a["fleet.release_html"]).expect("rel html");
-    assert!(rel_html.contains("POLICY PASS (12/12)"), "{rel_html}");
-    assert!(rel_html.contains("CDX-SBOM: 2 components"));
-    assert!(rel_html.contains("MEM-BUDGET: PASS (2 regions, 0 warn)"));
-    assert!(rel_html.contains("Gaia ELF Memory Region Headroom"));
-    assert!(rel_html.contains("Gaia ELF Flash Bloat Waterfall"));
-    assert!(rel_html.contains("Gaia Espressif Flash Map"));
-    assert!(!rel_html.contains("<script"));
-    assert!(!rel_html.contains("http://"));
-    assert!(!rel_html.contains("https://"));
-    assert!(!rel_html.contains("MIN (us)"));
-    assert!(!rel_html.contains(&root.display().to_string()));
-
-    let fleet_html = std::fs::read_to_string(&out_a["fleet.fleet_html"]).expect("fleet html");
-    assert!(fleet_html.contains("Gaia Fleet Executive Dossier"));
-    assert!(fleet_html.contains("POLICY: PASS (12/12)"), "{fleet_html}");
-    assert!(fleet_html.contains("RELEASE-VERIFY: PASS (1/1)"));
-    assert!(fleet_html.contains("SYM-AUDIT: PASS (1/1)"));
-    assert!(fleet_html.contains("BLOAT: PASS (1/1)"));
-    assert!(fleet_html.contains("MEM-BUDGET: PASS (1/1)"));
-    assert!(fleet_html.contains("FLASH-MAP: 1"));
-    assert!(fleet_html.contains("arm_node"));
-    assert!(fleet_html.contains("rv_node"));
-    assert!(fleet_html.contains("Gaia ELF Memory Region Headroom"));
-    assert!(fleet_html.contains("Gaia ELF Flash Bloat Waterfall"));
-    assert!(fleet_html.contains("Gaia Espressif Flash Map"));
-    assert!(fleet_html.contains("firmware-sbom.cdx.json"));
-    assert!(fleet_html.contains("mem-budget"));
-    assert!(fleet_html.contains("cdx-sbom"));
-    assert!(!fleet_html.contains("<script"));
-    assert!(!fleet_html.contains("http://"));
-    assert!(!fleet_html.contains("https://"));
-    assert!(!fleet_html.contains("MIN (us)"));
-    assert!(!fleet_html.contains("min (us)"));
-    assert!(!fleet_html.contains(&root.display().to_string()));
-
-    // Verify `gaia.firmware.proof-ingest` + `gaia.firmware.changelog` drop straight into
-    // `gaia.report.fleet-html` with ZERO glue scripts and reproduce across fresh stores!
-    let proof_dir = root.join("proof-bundle");
-    std::fs::create_dir_all(proof_dir.join("captures")).expect("mkdir cap");
+    // Populate verified hardware proof bundle inside `components/release-fixtures/files/proof/`.
     std::fs::write(proof_dir.join("captures/rv.log"), b"seq=1 boot ok\n").expect("w log");
     std::fs::write(
         proof_dir.join("soak-gate.json"),
@@ -8443,87 +8380,238 @@ target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
     )
     .expect("w proof sum");
 
-    let run_exec = |store_path: &Path| {
-        let store = Store::open(store_path).expect("open store");
-        let sp = store_path.display().to_string();
-        let proof_tree = Tree {
-            object: store.put_tree(&proof_dir).expect("put proof").into(),
-            entries: Vec::new(),
-        };
-        let (hw, soak, bench) =
-            firmware_proof_ingest(&sp, proof_tree, "", "", true, &Ctx::new()).expect("ingest");
-        let mat_art = Artifact {
-            kind: ArtifactKind::parse("report"),
-            object: store
-                .put_file(&out_a["fleet.fleet_matrix"])
-                .expect("put mat")
-                .into(),
-        };
-        let bd_art = Artifact {
-            kind: ArtifactKind::parse("report"),
-            object: store
-                .put_file(&out_a["fleet.bloat_diff"])
-                .expect("put bd")
-                .into(),
-        };
-        let sbom_art = Artifact {
-            kind: ArtifactKind::parse("report"),
-            object: store
-                .put_file(&out_a["fleet.firmware_sbom"])
-                .expect("put sbom")
-                .into(),
-        };
-        let pol_art = Artifact {
-            kind: ArtifactKind::parse("report"),
-            object: store
-                .put_file(&out_a["fleet.policy_report"])
-                .expect("put pol")
-                .into(),
-        };
-        let (cl_json, cl_md) = firmware_changelog(
-            &sp,
-            mat_art.clone(),
-            mat_art.clone(),
-            "v3.0.0",
-            Some(&bd_art),
-            Some(&sbom_art),
-            Some(&sbom_art),
-            Some(&bench),
-            Some(&pol_art),
-            &Ctx::new(),
-        )
-        .expect("changelog");
-        let exec_html = build_fleet_html(
-            &sp,
-            &mat_art,
-            &FleetHtmlArtifacts {
-                policy_report: Some(&pol_art),
-                hardware_proof: Some(&hw),
-                bench_compare: Some(&bench),
-                soak_summary: Some(&soak),
-                changelog: Some(&cl_json),
-                ..Default::default()
-            },
-            &Ctx::new(),
-        )
-        .expect("fleet html w/ proof-ingest + changelog");
-        (hw, soak, bench, cl_json, cl_md, exec_html)
+    std::fs::write(
+        root.join("components/release-fixtures/component.toml"),
+        "version = 1\nname = \"release-fixtures\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("fixtures comp");
+
+    let part_spec = r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"128K"},{"name":"coredump","type":"data","subtype":"coredump","size":"64K"}]"#;
+    let mem_regions = r#"[{"name":"flash","limit_bytes":"64K","warn_pct":75,"fail_pct":95},{"name":"dram","limit_bytes":"16K","warn_pct":75,"fail_pct":95}]"#;
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("gaia.lock");
+
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "multi-target-fleet-release"
+
+[components]
+arm_fw = "components/arm-fw/component.toml"
+rv_fw = "components/rv-fw/component.toml"
+release_fixtures = "components/release-fixtures/component.toml"
+
+[[images]]
+name = "arm_node"
+board = "boards/arm-mcu/board.toml"
+components = ["arm_fw"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+elf = "bin/app.elf"
+target_triple = "thumbv7em-none-eabihf"
+chip = "cortex-m4"
+
+[[images]]
+name = "rv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["rv_fw"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+elf = "bin/app.elf"
+target_triple = "riscv32imac-unknown-none-elf"
+chip = "rv32-soc"
+
+[[images]]
+name = "fleet"
+board = "boards/rv-mcu/board.toml"
+components = ["release_fixtures"]
+recipe = "firmware-fleet-release"
+
+[images.settings]
+firmware_version = "3.0.0"
+release_tag = "v3.0.0"
+sbom_target_triple = "riscv32imac-unknown-none-elf"
+sbom_chip = "rv32-soc"
+sbom_forbid_git_sources = true
+sbom_require_registry_checksums = true
+sbom_require_symbol_audit_pass = true
+flash_size_bytes = 524288
+table_offset = 32768
+partition_spec = '{part_spec}'
+bootloader_offset = 0
+expected_bootloader_offset = "0x0"
+expected_chip_id = 9
+memory_regions_json = '{mem_regions}'
+stack_max_function_bytes = 2048
+stack_warn_function_bytes = 1536
+stack_require_section = true
+strings_forbid_host_paths = true
+strings_forbidden_substrings = "SECRET_KEY"
+bloat_max_flash_growth_bytes = 512
+bloat_max_ram_growth_bytes = 128
+ota_base_version = "2.9.0"
+ota_target_version = "3.0.0"
+ota_require_version_bump = true
+proof_subdir = "proof"
+proof_strict_manifest = true
+target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
+"#
+        ),
+    )
+    .expect("product.toml");
+
+    let run_build = |store: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed with PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
     };
 
-    let (hw1, sk1, bn1, cl1, clm1, eh1) = run_exec(&root.join("exec-a/store"));
-    let (hw2, sk2, bn2, cl2, clm2, eh2) = run_exec(&root.join("exec-b/store"));
-    assert_eq!(hw1.object, hw2.object);
-    assert_eq!(sk1.object, sk2.object);
-    assert_eq!(bn1.object, bn2.object);
-    assert_eq!(cl1.object, cl2.object);
-    assert_eq!(clm1.object, clm2.object);
-    assert_eq!(eh1.object, eh2.object);
+    let out_a = run_build(&root.join("a/store"));
+    let out_b = run_build(&root.join("b/store"));
 
-    let es = Store::open(root.join("exec-a/store")).expect("open exec a");
-    let cl_parsed: ChangelogReport = serde_json::from_slice(
-        &std::fs::read(cl1.object.path_in(&es).expect("cl")).expect("read cl"),
-    )
-    .expect("parse cl");
+    // Verify EVERY single file output of the 16-gate `firmware-fleet-release` recipe is
+    // byte-identical across fresh stores with PATH=""!
+    for key in [
+        "fleet.composed_image",
+        "fleet.compose_manifest",
+        "fleet.partitions_bin",
+        "fleet.partitions_csv",
+        "fleet.partition_plan",
+        "fleet.partition_verify",
+        "fleet.esp_merged_verify",
+        "fleet.image_inspect",
+        "fleet.image_inspect_md",
+        "fleet.image_inspect_svg",
+        "fleet.memory_budget",
+        "fleet.memory_budget_md",
+        "fleet.memory_budget_svg",
+        "fleet.stack_budget",
+        "fleet.stack_budget_md",
+        "fleet.stack_budget_svg",
+        "fleet.symbol_audit",
+        "fleet.symbol_audit_md",
+        "fleet.elf_strings_audit",
+        "fleet.elf_strings_audit_md",
+        "fleet.bloat_diff",
+        "fleet.bloat_diff_md",
+        "fleet.bloat_diff_svg",
+        "fleet.firmware_sbom",
+        "fleet.firmware_sbom_md",
+        "fleet.sbom_verify",
+        "fleet.ota_delta_manifest",
+        "fleet.ota_delta_verify",
+        "fleet.ota_verify_chain",
+        "fleet.ota_verify_chain_md",
+        "fleet.hardware_proof",
+        "fleet.soak_summary",
+        "fleet.bench_rows",
+        "fleet.bundle",
+        "fleet.summary",
+        "fleet.bundle_verify",
+        "fleet.fleet_budget",
+        "fleet.fleet_budget_md",
+        "fleet.flash_manifest",
+        "fleet.ota_manifest",
+        "fleet.sha256sums",
+        "fleet.release_verify",
+        "fleet.policy_report",
+        "fleet.policy_summary",
+        "fleet.fleet_matrix",
+        "fleet.fleet_matrix_md",
+        "fleet.changelog",
+        "fleet.changelog_md",
+        "fleet.release_html",
+        "fleet.fleet_html",
+    ] {
+        let bytes_a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let bytes_b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(
+            bytes_a, bytes_b,
+            "{key} must be byte-identical across fresh stores with PATH=\"\""
+        );
+    }
+
+    // Verify CycloneDX SBOM, memory-budget, stack-budget, elf-strings-audit, ota-verify-chain, changelog
+    let cdx: FirmwareSbom =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.firmware_sbom"]).expect("cdx"))
+            .expect("parse cdx");
+    assert_eq!(cdx.format, FIRMWARE_SBOM_FORMAT);
+    assert_eq!(cdx.version, FIRMWARE_SBOM_VERSION);
+    assert_eq!(cdx.bom_format, "CycloneDX");
+    assert_eq!(cdx.spec_version, "1.5");
+    assert_eq!(cdx.components.len(), 2);
+    assert_eq!(cdx.gaia.symbol_audit_passed, Some(true));
+    assert_eq!(
+        std::fs::read(&out_a["fleet.firmware_sbom"]).expect("cdx a"),
+        std::fs::read(out_a["fleet.release"].join("firmware-sbom.cdx.json")).expect("rel cdx")
+    );
+
+    let mb: MemoryBudgetReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.memory_budget"]).expect("mb"))
+            .expect("parse mb");
+    assert_eq!(mb.format, MEMORY_BUDGET_FORMAT);
+    assert_eq!(mb.version, MEMORY_BUDGET_VERSION);
+    assert!(mb.passed);
+    assert_eq!(mb.region_count, 2);
+
+    let sb: StackBudgetReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.stack_budget"]).expect("sb"))
+            .expect("parse sb");
+    assert_eq!(sb.format, STACK_BUDGET_FORMAT);
+    assert_eq!(sb.version, STACK_BUDGET_VERSION);
+    assert!(sb.passed);
+    assert_eq!(sb.status, StackBudgetStatus::Ok);
+    assert_eq!(sb.max_stack_bytes, 1024);
+
+    let esa: ElfStringsAuditReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.elf_strings_audit"]).expect("esa"))
+            .expect("parse esa");
+    assert_eq!(esa.format, ELF_STRINGS_AUDIT_FORMAT);
+    assert_eq!(esa.version, ELF_STRINGS_AUDIT_VERSION);
+    assert!(esa.passed);
+    assert_eq!(esa.host_path_leak_count, 0);
+    assert_eq!(esa.offending_count, 0);
+
+    let ovc: OtaVerifyChainReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.ota_verify_chain"]).expect("ovc"))
+            .expect("parse ovc");
+    assert_eq!(ovc.format, OTA_VERIFY_CHAIN_FORMAT);
+    assert_eq!(ovc.version, OTA_VERIFY_CHAIN_VERSION);
+    assert!(ovc.verified);
+    assert!(ovc.bit_for_bit_match);
+    assert!(ovc.crc32c_all_blocks_verified);
+    assert_eq!(ovc.version_comparison, VersionComparison::Upgrade);
+
+    let cl_parsed: ChangelogReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.changelog"]).expect("cl"))
+            .expect("parse cl");
     assert_eq!(cl_parsed.format, CHANGELOG_FORMAT);
     assert_eq!(cl_parsed.version, CHANGELOG_VERSION);
     assert_eq!(cl_parsed.release_tag.as_deref(), Some("v3.0.0"));
@@ -8531,18 +8619,84 @@ target_caps = "arm_node:flash=64K,ram=16K; rv_node:flash=1M,ram=256K"
     assert_eq!(cl_parsed.benchmarks.len(), 1);
     assert_eq!(cl_parsed.benchmarks[0].fps_ratio.as_deref(), Some("1.25x"));
 
-    let eh_txt = std::fs::read_to_string(eh1.object.path_in(&es).expect("eh")).expect("read eh");
-    assert!(eh_txt.contains("HW-PROOF: PASS"));
-    assert!(eh_txt.contains("SOAK: PASS (30000 ms, 0 faults)"));
-    assert!(eh_txt.contains("CHANGELOG: v3.0.0"));
-    assert!(eh_txt.contains("Release Changelog"));
-    assert!(eh_txt.contains("1.25x"));
-    assert!(!eh_txt.contains("<script"));
-    assert!(!eh_txt.contains("http://"));
-    assert!(!eh_txt.contains("https://"));
-    assert!(!eh_txt.contains("MIN (us)"));
-    assert!(!eh_txt.contains("min (us)"));
-    assert!(!eh_txt.contains(&root.display().to_string()));
+    let rel_ver: ReleaseVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.release_verify"]).expect("rv"))
+            .expect("parse rv");
+    assert!(rel_ver.verified);
+    assert!(rel_ver.image_inspect_verified);
+    assert!(rel_ver.image_inspect_svg_verified);
+    assert!(rel_ver.bloat_diff_verified);
+    assert!(rel_ver.bloat_diff_svg_verified);
+    assert!(rel_ver.symbol_audit_verified);
+    assert_eq!(rel_ver.symbol_audit_offending_count, Some(0));
+    assert!(rel_ver.firmware_sbom_verified);
+    assert_eq!(rel_ver.firmware_sbom_component_count, Some(2));
+    assert!(rel_ver.memory_budget_verified);
+    assert!(rel_ver.memory_budget_svg_verified);
+    assert!(rel_ver.stack_budget_verified);
+    assert!(rel_ver.stack_budget_svg_verified);
+    assert!(rel_ver.elf_strings_audit_verified);
+    assert_eq!(rel_ver.elf_strings_audit_offending_count, Some(0));
+
+    let pol: FleetPolicyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["fleet.policy_report"]).expect("pol"))
+            .expect("parse pol");
+    assert!(pol.passed);
+    assert_eq!(pol.total_gates, 16);
+    assert_eq!(pol.passed_gates, 16);
+
+    let rel_html = std::fs::read_to_string(&out_a["fleet.release_html"]).expect("rel html");
+    assert!(rel_html.contains("POLICY PASS (16/16)"), "{rel_html}");
+    assert!(rel_html.contains("HW-PROOF: PASS"));
+    assert!(rel_html.contains("SOAK: PASS (30000 ms, 0 faults)"));
+    assert!(rel_html.contains("CDX-SBOM: 2 components"));
+    assert!(rel_html.contains("MEM-BUDGET: PASS (2 regions, 0 warn)"));
+    assert!(rel_html.contains("STACK: PASS (max 1024 B)"));
+    assert!(rel_html.contains("STRINGS: PASS (0 leaks)"));
+    assert!(rel_html.contains("Gaia ELF Memory Region Headroom"));
+    assert!(rel_html.contains("Gaia ELF Stack Frame Budget"));
+    assert!(rel_html.contains("ELF Strings &amp; Leak Audit"));
+    assert!(rel_html.contains("Gaia ELF Flash Bloat Waterfall"));
+    assert!(rel_html.contains("Gaia Espressif Flash Map"));
+    assert!(!rel_html.contains("<script"));
+    assert!(!rel_html.contains("http://"));
+    assert!(!rel_html.contains("https://"));
+    assert!(!rel_html.contains("MIN (us)"));
+    assert!(!rel_html.contains(&root.display().to_string()));
+
+    let fleet_html = std::fs::read_to_string(&out_a["fleet.fleet_html"]).expect("fleet html");
+    assert!(fleet_html.contains("Gaia Fleet Executive Dossier"));
+    assert!(fleet_html.contains("POLICY: PASS (16/16)"), "{fleet_html}");
+    assert!(fleet_html.contains("HW-PROOF: PASS"));
+    assert!(fleet_html.contains("SOAK: PASS (30000 ms, 0 faults)"));
+    assert!(fleet_html.contains("RELEASE-VERIFY: PASS (1/1)"));
+    assert!(fleet_html.contains("SYM-AUDIT: PASS (1/1)"));
+    assert!(fleet_html.contains("BLOAT: PASS (1/1)"));
+    assert!(fleet_html.contains("MEM-BUDGET: PASS (1/1)"));
+    assert!(fleet_html.contains("STACK: PASS (1/1)"));
+    assert!(fleet_html.contains("CHANGELOG: v3.0.0"));
+    assert!(fleet_html.contains("FLASH-MAP: 1"));
+    assert!(fleet_html.contains("arm_node"));
+    assert!(fleet_html.contains("rv_node"));
+    assert!(fleet_html.contains("1.25x"));
+    assert!(fleet_html.contains("Gaia ELF Memory Region Headroom"));
+    assert!(fleet_html.contains("Gaia ELF Stack Frame Budget"));
+    assert!(fleet_html.contains("Gaia ELF Flash Bloat Waterfall"));
+    assert!(fleet_html.contains("Gaia Espressif Flash Map"));
+    assert!(fleet_html.contains("Release Changelog"));
+    assert!(fleet_html.contains("firmware-sbom.cdx.json"));
+    assert!(fleet_html.contains("mem-budget"));
+    assert!(fleet_html.contains("stack-budget"));
+    assert!(fleet_html.contains("strings-audit"));
+    assert!(fleet_html.contains("cdx-sbom"));
+    assert!(fleet_html.contains("gaia.ota-verify-chain"));
+    assert!(fleet_html.contains("gaia.elf-strings-audit"));
+    assert!(!fleet_html.contains("<script"));
+    assert!(!fleet_html.contains("http://"));
+    assert!(!fleet_html.contains("https://"));
+    assert!(!fleet_html.contains("MIN (us)"));
+    assert!(!fleet_html.contains("min (us)"));
+    assert!(!fleet_html.contains(&root.display().to_string()));
 }
 
 #[test]
