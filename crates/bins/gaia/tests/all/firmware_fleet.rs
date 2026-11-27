@@ -8,28 +8,32 @@
 //!   (both pass and over-budget CI regression failure paths).
 
 use gaia_firmware_elf::{
-    ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION, EspAppDescriptor, EspMergedVerifyReport,
-    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT,
-    OTA_BUNDLE_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaManifest,
-    OtaVerifyReport, check_esp_merged, check_firmware_image, check_ota_bundle, crc32c,
-    firmware_ota_bundle, firmware_ota_header, md5_digest, verify_ota_bundle_dir,
+    ELF_REPRO_FORMAT, ELF_REPRO_VERSION, ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION,
+    ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, IMAGE_VERIFY_FORMAT,
+    IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION,
+    OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaManifest, OtaVerifyReport,
+    SectionReproStatus, check_elf_repro, check_esp_merged, check_firmware_image, check_ota_bundle,
+    crc32c, firmware_ota_bundle, firmware_ota_header, md5_digest, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
-    BundleVerifyReport, CargoSbom, CargoSbomDiff, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT,
-    FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT,
-    FLEET_DIFF_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest,
-    FlashManifestVerifyReport, FleetPolicyReport, FleetSizeDiff, OTA_CATALOG_FILE,
-    OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
-    OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
+    BundleVerifyReport, CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT,
+    CLIP_VERIFY_VERSION, CargoSbom, CargoSbomDiff, ClipManifest, ClipVerifyReport,
+    FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT,
+    FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FLEET_POLICY_FORMAT,
+    FLEET_POLICY_VERSION, FirmwareBundle, FlashManifest, FlashManifestVerifyReport,
+    FleetPolicyReport, FleetSizeDiff, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT,
+    OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog,
+    OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
     RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
     ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
     SbomPresenceChange, UsbMatch, build_firmware_release, build_firmware_release_full,
     build_firmware_release_with_section_map, build_flash_manifest_artifact,
-    build_ota_manifest_artifact, bundle_manifests, check_flash_manifest, check_ota_manifest,
-    check_release_verify, evaluate_fleet_policy, report_cargo_sbom, report_release_diff,
-    report_release_html, report_sbom_diff, size_fleet_diff, verify_firmware_bundle,
-    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
+    build_ota_manifest_artifact, bundle_manifests, check_clip_bundle, check_flash_manifest,
+    check_ota_manifest, check_release_verify, evaluate_fleet_policy, firmware_clip_bundle,
+    report_cargo_sbom, report_release_diff, report_release_html, report_sbom_diff, size_fleet_diff,
+    verify_clip_bundle_dir, verify_firmware_bundle, verify_flash_manifest_in_tree,
+    verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -5473,4 +5477,379 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
     assert!(!html_text.contains("http://"));
     assert!(!html_text.contains("https://"));
     assert!(!html_text.contains(&root.display().to_string()));
+}
+
+#[test]
+fn elf_repro_and_clip_bundle_gates_verify_and_aggregate_into_fleet_policy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let build_elf_with_comment = |text: &[u8], rodata: &[u8], comment: &[u8]| -> Vec<u8> {
+        let mut shstrtab = vec![0u8];
+        let mut add = |s: &str| -> u32 {
+            let off = shstrtab.len() as u32;
+            shstrtab.extend_from_slice(s.as_bytes());
+            shstrtab.push(0);
+            off
+        };
+        let n_text = add(".text");
+        let n_rodata = add(".rodata");
+        let n_comment = add(".comment");
+        let n_shstrtab = add(".shstrtab");
+
+        let mut out = vec![0u8; 52 + 32];
+        let off_text = out.len() as u32;
+        out.extend_from_slice(text);
+        let off_rodata = out.len() as u32;
+        out.extend_from_slice(rodata);
+        let load_end = out.len() as u32;
+        let off_comment = out.len() as u32;
+        out.extend_from_slice(comment);
+        let off_shstrtab = out.len() as u32;
+        out.extend_from_slice(&shstrtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let shoff = out.len() as u32;
+
+        // 0: NULL, 1: .text, 2: .rodata, 3: .comment, 4: .shstrtab
+        let shdrs: [[u32; 6]; 5] = [
+            [0, 0, 0, 0, 0, 0],
+            [n_text, 1, 0x6, 0x4200_0000, off_text, text.len() as u32],
+            [
+                n_rodata,
+                1,
+                0x2,
+                0x4200_0000 + text.len() as u32,
+                off_rodata,
+                rodata.len() as u32,
+            ],
+            [n_comment, 1, 0x0, 0, off_comment, comment.len() as u32],
+            [n_shstrtab, 3, 0x0, 0, off_shstrtab, shstrtab.len() as u32],
+        ];
+        for [name, kind, flags, addr, off, size] in shdrs {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&addr.to_le_bytes());
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&4u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+
+        let mut hdr = Vec::with_capacity(52);
+        hdr.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        hdr.extend_from_slice(&2u16.to_le_bytes());
+        hdr.extend_from_slice(&EM_RISCV.to_le_bytes());
+        hdr.extend_from_slice(&1u32.to_le_bytes());
+        hdr.extend_from_slice(&0x4200_0000u32.to_le_bytes());
+        hdr.extend_from_slice(&52u32.to_le_bytes());
+        hdr.extend_from_slice(&shoff.to_le_bytes());
+        hdr.extend_from_slice(&0u32.to_le_bytes());
+        hdr.extend_from_slice(&52u16.to_le_bytes());
+        hdr.extend_from_slice(&32u16.to_le_bytes());
+        hdr.extend_from_slice(&1u16.to_le_bytes());
+        hdr.extend_from_slice(&40u16.to_le_bytes());
+        hdr.extend_from_slice(&(shdrs.len() as u16).to_le_bytes());
+        hdr.extend_from_slice(&4u16.to_le_bytes());
+        out[..52].copy_from_slice(&hdr);
+
+        let load_len = load_end - off_text;
+        let mut ph = Vec::with_capacity(32);
+        ph.extend_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        ph.extend_from_slice(&off_text.to_le_bytes());
+        ph.extend_from_slice(&0x4200_0000u32.to_le_bytes());
+        ph.extend_from_slice(&0x4200_0000u32.to_le_bytes());
+        ph.extend_from_slice(&load_len.to_le_bytes());
+        ph.extend_from_slice(&load_len.to_le_bytes());
+        ph.extend_from_slice(&5u32.to_le_bytes());
+        ph.extend_from_slice(&4u32.to_le_bytes());
+        out[52..84].copy_from_slice(&ph);
+        out
+    };
+
+    let text = vec![0x13u8; 512];
+    let rodata = vec![0x5Au8; 128];
+    let elf_a_path = root.join("build-a.elf");
+    let elf_b_path = root.join("build-b.elf");
+    let elf_drift_path = root.join("build-drift.elf");
+    std::fs::write(
+        &elf_a_path,
+        build_elf_with_comment(&text, &rodata, b"ci-host-1"),
+    )
+    .expect("w a");
+    std::fs::write(
+        &elf_b_path,
+        build_elf_with_comment(&text, &rodata, b"ci-host-2"),
+    )
+    .expect("w b");
+    let mut drift_text = text.clone();
+    drift_text[123] ^= 0x80;
+    std::fs::write(
+        &elf_drift_path,
+        build_elf_with_comment(&drift_text, &rodata, b"ci-host-2"),
+    )
+    .expect("w drift");
+
+    // Raw 160x120 R8 clip (2 frames = 38,400 B), 64x48 RGGB clip (2 frames = 6,144 B),
+    // and 64x48 BTC4X4 clip (16x12 = 192 blocks * 4 B = 768 B/frame, 2 frames = 1,536 B).
+    let r8_path = root.join("corridor_r8.bin");
+    let r8_bytes: Vec<u8> = (0..(160 * 120 * 2))
+        .map(|i| ((i * 37 + 11) & 0xFF) as u8)
+        .collect();
+    std::fs::write(&r8_path, &r8_bytes).expect("w r8");
+
+    let rggb_path = root.join("sensor_rggb.bin");
+    let rggb_bytes: Vec<u8> = (0..(64 * 48 * 2))
+        .map(|i| ((i * 17 + 3) & 0xFF) as u8)
+        .collect();
+    std::fs::write(&rggb_path, &rggb_bytes).expect("w rggb");
+
+    let btc_path = root.join("tags_btc4x4.bin");
+    let btc_bytes: Vec<u8> = (0..(768 * 2))
+        .map(|i| ((i * 53 + 19) & 0xFF) as u8)
+        .collect();
+    std::fs::write(&btc_path, &btc_bytes).expect("w btc");
+
+    let store_a_path = root.join("a/store");
+    let store_b_path = root.join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    let run = |store: &Store, sp: &str| {
+        let a_elf = Artifact {
+            kind: ArtifactKind::parse("elf"),
+            object: store.put_file(&elf_a_path).expect("put a").into(),
+        };
+        let b_elf = Artifact {
+            kind: ArtifactKind::parse("elf"),
+            object: store.put_file(&elf_b_path).expect("put b").into(),
+        };
+        let (repro_rep, repro_md) = check_elf_repro(
+            sp,
+            a_elf,
+            b_elf,
+            ".debug_*,.comment",
+            true,
+            true,
+            &Ctx::new(),
+        )
+        .expect("elf repro pass");
+
+        let r8_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&r8_path).expect("put r8").into(),
+        };
+        let (r8_bun, r8_man) = firmware_clip_bundle(
+            sp,
+            r8_art,
+            "corridor-r8",
+            160,
+            120,
+            "r8",
+            2,
+            300,
+            &Ctx::new(),
+        )
+        .expect("r8 bundle");
+        let exp_name = "corridor-r8".to_string();
+        let exp_fc = "R8".to_string();
+        let r8_ver = check_clip_bundle(
+            sp,
+            r8_bun.clone(),
+            Some(&exp_name),
+            Some(&exp_fc),
+            160,
+            120,
+            &Ctx::new(),
+        )
+        .expect("r8 verify");
+
+        let rggb_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&rggb_path).expect("put rggb").into(),
+        };
+        let (rggb_bun, _) = firmware_clip_bundle(
+            sp,
+            rggb_art,
+            "sensor-rggb",
+            64,
+            48,
+            "RGGB",
+            2,
+            600,
+            &Ctx::new(),
+        )
+        .expect("rggb bundle");
+        let exp_rggb = "RGGB".to_string();
+        check_clip_bundle(sp, rggb_bun, None, Some(&exp_rggb), 64, 48, &Ctx::new())
+            .expect("rggb verify");
+
+        let btc_art = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&btc_path).expect("put btc").into(),
+        };
+        let (btc_bun, _) = firmware_clip_bundle(
+            sp,
+            btc_art,
+            "tags-btc4x4",
+            64,
+            48,
+            "btc4x4",
+            2,
+            1200,
+            &Ctx::new(),
+        )
+        .expect("btc bundle");
+        let exp_btc = "BTC4X4".to_string();
+        check_clip_bundle(sp, btc_bun, None, Some(&exp_btc), 64, 48, &Ctx::new())
+            .expect("btc verify");
+
+        let (pol, pol_md) = evaluate_fleet_policy(
+            sp,
+            "repro-and-clip-fleet",
+            &[repro_rep.clone(), r8_ver.clone()],
+            "gaia.elf-repro,gaia.clip-bundle-verify",
+            true,
+            &Ctx::new(),
+        )
+        .expect("fleet policy pass");
+
+        (repro_rep, repro_md, r8_bun, r8_man, r8_ver, pol, pol_md)
+    };
+
+    let (rep_a, rep_md_a, bun_a, man_a, ver_a, pol_a, pol_md_a) = run(&store_a, &sa);
+    let (rep_b, rep_md_b, bun_b, man_b, ver_b, pol_b, pol_md_b) = run(&store_b, &sb);
+
+    // Byte-for-byte cross-store reproducibility across every emitted artifact!
+    assert_eq!(rep_a.object, rep_b.object);
+    assert_eq!(rep_md_a.object, rep_md_b.object);
+    assert_eq!(bun_a.object, bun_b.object);
+    assert_eq!(man_a.object, man_b.object);
+    assert_eq!(ver_a.object, ver_b.object);
+    assert_eq!(pol_a.object, pol_b.object);
+    assert_eq!(pol_md_a.object, pol_md_b.object);
+
+    let repro: ElfReproReport = serde_json::from_slice(
+        &std::fs::read(rep_a.object.path_in(&store_a).expect("in store")).expect("read repro"),
+    )
+    .expect("parse repro");
+    assert_eq!(repro.format, ELF_REPRO_FORMAT);
+    assert_eq!(repro.version, ELF_REPRO_VERSION);
+    assert!(repro.reproducible);
+    assert!(!repro.whole_file_identical);
+    assert_eq!(repro.load_segments_identical, Some(true));
+    assert_eq!(repro.diff_sections, 0);
+    assert_eq!(repro.ignored_diff_sections, 1);
+    assert!(
+        repro
+            .sections
+            .iter()
+            .any(|s| s.name == ".comment" && s.status == SectionReproStatus::IgnoredDiff)
+    );
+
+    let man: ClipManifest = serde_json::from_slice(
+        &std::fs::read(man_a.object.path_in(&store_a).expect("in store")).expect("read man"),
+    )
+    .expect("parse clip manifest");
+    assert_eq!(man.format, CLIP_BUNDLE_FORMAT);
+    assert_eq!(man.version, CLIP_BUNDLE_VERSION);
+    assert_eq!(man.frame_count, 2);
+    assert_eq!(man.frame_bytes, 160 * 120);
+    assert_eq!(man.frames.len(), 2);
+
+    let clip_ver: ClipVerifyReport = serde_json::from_slice(
+        &std::fs::read(ver_a.object.path_in(&store_a).expect("in store")).expect("read ver"),
+    )
+    .expect("parse clip verify");
+    assert_eq!(clip_ver.format, CLIP_VERIFY_FORMAT);
+    assert_eq!(clip_ver.version, CLIP_VERIFY_VERSION);
+    assert!(clip_ver.verified);
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(pol_a.object.path_in(&store_a).expect("in store")).expect("read pol"),
+    )
+    .expect("parse policy");
+    assert_eq!(pol.format, FLEET_POLICY_FORMAT);
+    assert_eq!(pol.version, FLEET_POLICY_VERSION);
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 2);
+    assert_eq!(pol.failed_gates, 0);
+    let pol_md = std::fs::read_to_string(pol_md_a.object.path_in(&store_a).expect("in store"))
+        .expect("read pol md");
+    assert!(pol_md.contains("PASS (2/2 gates passed"), "{pol_md}");
+    assert!(
+        pol_md.contains("corridor-r8 (160x120 R8, 2 frames @ 30.0 fps)"),
+        "{pol_md}"
+    );
+    assert!(
+        pol_md.contains("3/4 sections identical, 1 ignored"),
+        "{pol_md}"
+    );
+    assert!(!pol_md.contains(&root.display().to_string()));
+
+    // Fail-closed: 1-bit .text drift fails gaia.check.elf-repro AND fails gaia.check.fleet-policy!
+    let a_elf = Artifact {
+        kind: ArtifactKind::parse("elf"),
+        object: store_a.put_file(&elf_a_path).expect("put a").into(),
+    };
+    let drift_elf = Artifact {
+        kind: ArtifactKind::parse("elf"),
+        object: store_a.put_file(&elf_drift_path).expect("put d").into(),
+    };
+    let err_repro = check_elf_repro(
+        &sa,
+        a_elf.clone(),
+        drift_elf.clone(),
+        ".debug_*,.comment",
+        true,
+        true,
+        &Ctx::new(),
+    )
+    .expect_err("1-bit .text drift must fail closed");
+    assert!(err_repro.to_string().contains(".text"), "{err_repro}");
+
+    let (drift_rep, _) = check_elf_repro(
+        &sa,
+        a_elf,
+        drift_elf,
+        ".debug_*,.comment",
+        true,
+        false,
+        &Ctx::new(),
+    )
+    .expect("non-fatal drift report");
+    let err_pol = evaluate_fleet_policy(
+        &sa,
+        "repro-and-clip-fleet",
+        &[drift_rep, ver_a],
+        "gaia.elf-repro,gaia.clip-bundle-verify",
+        true,
+        &Ctx::new(),
+    )
+    .expect_err("failing elf-repro must fail fleet policy");
+    assert!(err_pol.to_string().contains("gaia.elf-repro"), "{err_pol}");
+
+    // Fail-closed: single-bit tamper in bundled R8 clip fails verify_clip_bundle_dir!
+    let tamper_dir = root.join("tampered-clip");
+    std::fs::create_dir_all(&tamper_dir).expect("mkdir tamper");
+    let src_bun = bun_a.object.path_in(&store_a).expect("bun in store");
+    gaia_store::copy_file(src_bun.join("frames.bin"), tamper_dir.join("frames.bin"))
+        .expect("copy bin");
+    gaia_store::copy_file(
+        src_bun.join("clip-manifest.json"),
+        tamper_dir.join("clip-manifest.json"),
+    )
+    .expect("copy man");
+    let mut raw = std::fs::read(tamper_dir.join("frames.bin")).expect("read raw");
+    raw[20_000] ^= 0x01;
+    std::fs::write(tamper_dir.join("frames.bin"), raw).expect("write tampered");
+    let err_clip = verify_clip_bundle_dir(&tamper_dir, None, None, None, None)
+        .expect_err("tampered clip frame must fail");
+    assert!(err_clip.contains("SHA-256 mismatch"), "{err_clip}");
 }

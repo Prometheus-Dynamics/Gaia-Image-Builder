@@ -39,6 +39,8 @@ pub const FLEET_POLICY_VERSION: u32 = 1;
 pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.bench-trend",
     "gaia.cargo-sbom-diff",
+    "gaia.clip-bundle-verify",
+    "gaia.elf-repro",
     "gaia.esp-merged-verify",
     "gaia.firmware-bundle-verify",
     "gaia.firmware-image-verify",
@@ -406,6 +408,63 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Pass,
                     format!("{images} images, {bytes_total} B"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.elf-repro" => match val.get("reproducible").and_then(Value::as_bool) {
+            Some(true) => {
+                let identical = val
+                    .get("identical_sections")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total = val
+                    .get("total_sections")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ignored = val
+                    .get("ignored_diff_sections")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{identical}/{total} sections identical, {ignored} ignored"),
+                )
+            }
+            Some(false) => {
+                let diffs = val
+                    .get("diff_sections")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("reproducible=false ({diffs} differing section(s))"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `reproducible` field".into(),
+            ),
+        },
+        "gaia.clip-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let name = val.get("name").and_then(Value::as_str).unwrap_or("?");
+                let w = val.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let h = val.get("height").and_then(Value::as_u64).unwrap_or(0);
+                let fc = val.get("fourcc").and_then(Value::as_str).unwrap_or("?");
+                let n = val.get("frame_count").and_then(Value::as_u64).unwrap_or(0);
+                let fps = val.get("fps_x10").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{name} ({w}x{h} {fc}, {n} frames @ {}.{} fps)",
+                        fps / 10,
+                        fps % 10
+                    ),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),

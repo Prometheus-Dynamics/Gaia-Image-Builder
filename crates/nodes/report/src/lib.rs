@@ -19,6 +19,7 @@
 
 mod bundle;
 mod bundle_check;
+mod clip_bundle;
 mod collect;
 mod delta;
 mod firmware;
@@ -43,6 +44,11 @@ pub use bundle::{
 pub use bundle_check::{
     BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVerifyReport, VerifiedFleetImage,
     check_firmware_bundle, verify_firmware_bundle,
+};
+pub use clip_bundle::{
+    CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION,
+    ClipFrameEntry, ClipManifest, ClipVerifyReport, build_clip_manifest, check_clip_bundle,
+    firmware_clip_bundle, normalize_fourcc, validate_frame_geometry, verify_clip_bundle_dir,
 };
 pub use firmware::{
     ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
@@ -133,13 +139,15 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 16] = [
+pub const NODES: [&NodeRecord; 18] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
     &flash_manifest::CHECK_FLASH_MANIFEST_NODE,
     &ota_manifest::FIRMWARE_OTA_MANIFEST_NODE,
     &ota_manifest::CHECK_OTA_MANIFEST_NODE,
+    &clip_bundle::FIRMWARE_CLIP_BUNDLE_NODE,
+    &clip_bundle::CHECK_CLIP_BUNDLE_NODE,
     &bundle::REPORT_FIRMWARE_BUNDLE_NODE,
     &bundle_check::CHECK_FIRMWARE_BUNDLE_NODE,
     &release::REPORT_FIRMWARE_RELEASE_NODE,
