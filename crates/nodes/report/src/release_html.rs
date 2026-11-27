@@ -22,7 +22,8 @@ use crate::flash_manifest::{FLASH_MANIFEST_FILE, FlashManifest};
 use crate::fleet_policy::FleetPolicyReport;
 use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
 use crate::release::{
-    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
+    IMAGE_INSPECT_SVG_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
 use crate::release_verify::parse_sha256sums;
 use crate::sbom::CargoSbom;
@@ -37,7 +38,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 5;
+const RECIPE_VERSION: u32 = 6;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -165,6 +166,8 @@ pub struct ReleaseHtmlInputs<'a> {
     pub hardware_proof: Option<&'a Value>,
     pub soak_summary: Option<&'a SoakSummaryReport>,
     pub web_bundle_manifest: Option<&'a WebBundleManifest>,
+    pub image_inspect: Option<&'a Value>,
+    pub image_inspect_svg: Option<&'a str>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -299,6 +302,30 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
                 web.asset_count, web.total_bytes
             );
         }
+    }
+    if let Some(insp) = inputs.image_inspect {
+        let pop = insp
+            .get("populated_partition_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total = insp
+            .get("partition_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let used = insp
+            .get("total_used_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flash = insp
+            .get("flash_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = write!(
+            out,
+            "<span class=\"pill info\">FLASH-MAP: {pop}/{total} parts ({} / {})</span> ",
+            escape_html(&fmt_bytes(used)),
+            escape_html(&fmt_bytes(flash))
+        );
     }
     if let Some(sbom) = inputs.sbom {
         let _ = write!(
@@ -969,6 +996,102 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6f) Flash Partition Utilization & Visual Map (`gaia.image-inspect` v1 + `image-inspect.svg`)
+    if inputs.image_inspect.is_some() || inputs.image_inspect_svg.is_some() {
+        out.push_str("<section class=\"card\">\n<h2>Flash Partition Utilization &amp; Visual Map (<code>gaia.image-inspect</code> v1)</h2>\n");
+        if let Some(insp) = inputs.image_inspect {
+            let chip = insp
+                .get("bootloader_chip_id")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let boot_off = insp
+                .get("bootloader_offset_hex")
+                .and_then(Value::as_str)
+                .unwrap_or("0x0");
+            let boot_sz = insp
+                .get("bootloader_size_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let md5_ok = insp
+                .get("partition_table_md5_verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let pop = insp
+                .get("populated_partition_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let total = insp
+                .get("partition_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let used = insp
+                .get("total_used_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let alloc = insp
+                .get("total_partition_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let free = insp
+                .get("total_free_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let _ = writeln!(
+                out,
+                "<p class=\"note\">Chip ID: {chip} | Bootloader: <code>{}</code> ({boot_sz} B) | Partition Table MD5: <code>{}</code> | Populated: {pop}/{total} | Used: {} / {} ({} free)</p>",
+                escape_html(boot_off),
+                if md5_ok { "verified" } else { "absent" },
+                escape_html(&fmt_bytes(used)),
+                escape_html(&fmt_bytes(alloc)),
+                escape_html(&fmt_bytes(free))
+            );
+            if let Some(parts) = insp.get("partitions").and_then(Value::as_array) {
+                out.push_str("<table><thead><tr><th>Partition</th><th>Type/SubType</th><th>Offset</th><th class=\"num\">Size (B)</th><th class=\"num\">Used (B)</th><th class=\"num\">Free (B)</th><th class=\"num\">Util %</th><th>Detected Payload</th></tr></thead><tbody>\n");
+                for p in parts {
+                    let lbl = p.get("label").and_then(Value::as_str).unwrap_or("-");
+                    let kind = p.get("kind").and_then(Value::as_str).unwrap_or("-");
+                    let sub = p.get("subtype").and_then(Value::as_str).unwrap_or("-");
+                    let off = p.get("offset_hex").and_then(Value::as_str).unwrap_or("-");
+                    let sz = p.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let pu = p.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let pf = p.get("free_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let ux10 = p
+                        .get("utilization_pct_x10")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let det = p
+                        .get("detected_payload")
+                        .and_then(|d| {
+                            let dk = d.get("kind").and_then(Value::as_str)?;
+                            let dd = d.get("detail").and_then(Value::as_str).unwrap_or("");
+                            Some(format!("{dk}: {dd}"))
+                        })
+                        .unwrap_or_else(|| "-".into());
+                    let _ = writeln!(
+                        out,
+                        "<tr><td><code>{}</code></td><td><code>{}/{}</code></td><td><code>{}</code></td><td class=\"num\">{sz}</td><td class=\"num\">{pu}</td><td class=\"num\">{pf}</td><td class=\"num\">{}.{}%</td><td>{}</td></tr>",
+                        escape_html(lbl),
+                        escape_html(kind),
+                        escape_html(sub),
+                        escape_html(off),
+                        ux10 / 10,
+                        ux10 % 10,
+                        escape_html(&det)
+                    );
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        if let Some(svg_raw) = inputs.image_inspect_svg
+            && let Ok(clean_svg) = sanitize_inline_svg(svg_raw)
+        {
+            out.push_str("<div class=\"svg-wrap\">\n");
+            out.push_str(&clean_svg);
+            out.push_str("\n</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -1008,7 +1131,9 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         bench_compare_svg,
         hardware_proof,
         soak_summary,
-        web_bundle_manifest
+        web_bundle_manifest,
+        image_inspect,
+        image_inspect_svg
     ),
     outputs(html)
 )]
@@ -1026,6 +1151,8 @@ pub fn report_release_html(
     hardware_proof: Option<&Artifact>,
     soak_summary: Option<&Artifact>,
     web_bundle_manifest: Option<&Artifact>,
+    image_inspect: Option<&Artifact>,
+    image_inspect_svg: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -1053,6 +1180,8 @@ pub fn report_release_html(
     let hw_obj = opt_obj("hardware_proof", hardware_proof)?;
     let soak_obj = opt_obj("soak_summary", soak_summary)?;
     let web_obj = opt_obj("web_bundle_manifest", web_bundle_manifest)?;
+    let insp_obj = opt_obj("image_inspect", image_inspect)?;
+    let insp_svg_obj = opt_obj("image_inspect_svg", image_inspect_svg)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -1084,6 +1213,12 @@ pub fn report_release_html(
     }
     if let Some(o) = web_obj {
         key = key.input("web_bundle_manifest", o.digest);
+    }
+    if let Some(o) = insp_obj {
+        key = key.input("image_inspect", o.digest);
+    }
+    if let Some(o) = insp_svg_obj {
+        key = key.input("image_inspect_svg", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -1325,6 +1460,49 @@ pub fn report_release_html(
                 None
             };
 
+            let insp_val: Option<Value> = if let Some(o) = insp_obj {
+                let raw = std::fs::read(store.path(&o))
+                    .map_err(|e| fail(format!("reading image_inspect: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing image_inspect: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.image-inspect")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(
+                        "image_inspect has invalid format/version (expected `gaia.image-inspect` v1)"
+                            .into(),
+                    ));
+                }
+                Some(parsed)
+            } else if root.join(IMAGE_INSPECT_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(IMAGE_INSPECT_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {IMAGE_INSPECT_RELEASE_FILE}: {e}")))?;
+                let parsed: Value = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {IMAGE_INSPECT_RELEASE_FILE}: {e}")))?;
+                if parsed.get("format").and_then(Value::as_str) != Some("gaia.image-inspect")
+                    || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                {
+                    return Err(fail(format!(
+                        "{IMAGE_INSPECT_RELEASE_FILE} has invalid format/version (expected `gaia.image-inspect` v1)"
+                    )));
+                }
+                Some(parsed)
+            } else {
+                None
+            };
+
+            let insp_svg_text: Option<String> = if let Some(o) = insp_svg_obj {
+                let raw = std::fs::read_to_string(store.path(&o))
+                    .map_err(|e| fail(format!("reading image_inspect_svg: {e}")))?;
+                Some(sanitize_inline_svg(&raw).map_err(fail)?)
+            } else if root.join(IMAGE_INSPECT_SVG_RELEASE_FILE).is_file() {
+                let raw = std::fs::read_to_string(root.join(IMAGE_INSPECT_SVG_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {IMAGE_INSPECT_SVG_RELEASE_FILE}: {e}")))?;
+                Some(sanitize_inline_svg(&raw).map_err(fail)?)
+            } else {
+                None
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -1341,6 +1519,8 @@ pub fn report_release_html(
                 hardware_proof: hw_val.as_ref(),
                 soak_summary: soak_val.as_ref(),
                 web_bundle_manifest: web_manifest.as_ref(),
+                image_inspect: insp_val.as_ref(),
+                image_inspect_svg: insp_svg_text.as_deref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -1539,6 +1719,8 @@ mod tests {
             hardware_proof: Some(&hw_ver),
             soak_summary: None,
             web_bundle_manifest: Some(&web_man),
+            image_inspect: None,
+            image_inspect_svg: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));

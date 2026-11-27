@@ -22,8 +22,10 @@ use crate::clip_bundle::{
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
 use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
 use crate::release::{
-    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
+    CLIP_MANIFEST_RELEASE_FILE, ELF_REPRO_RELEASE_FILE, IMAGE_INSPECT_RELEASE_FILE,
+    IMAGE_INSPECT_SVG_RELEASE_FILE, WEB_BUNDLE_MANIFEST_RELEASE_FILE,
 };
+use crate::release_html::sanitize_inline_svg;
 use crate::sbom::{CargoSbom, SBOM_FORMAT, SBOM_VERSION};
 use crate::web_bundle::{WebBundleManifest, validate_web_bundle_manifest};
 use daedalus::prelude::*;
@@ -36,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 6;
+const RECIPE_VERSION: u32 = 7;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -93,6 +95,10 @@ pub struct ReleaseVerifyReport {
     pub web_bundle_asset_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_bundle_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub image_inspect_verified: bool,
+    #[serde(default)]
+    pub image_inspect_svg_verified: bool,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -493,6 +499,38 @@ pub fn verify_release_dir(
             (false, None, None)
         };
 
+    let image_inspect_verified = if expected.contains_key(IMAGE_INSPECT_RELEASE_FILE) {
+        let raw = std::fs::read(root.join(IMAGE_INSPECT_RELEASE_FILE))
+            .map_err(|e| format!("reading `{IMAGE_INSPECT_RELEASE_FILE}`: {e}"))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| format!("invalid `{IMAGE_INSPECT_RELEASE_FILE}`: {e}"))?;
+        if val.get("format").and_then(serde_json::Value::as_str) != Some("gaia.image-inspect")
+            || val.get("version").and_then(serde_json::Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "`{IMAGE_INSPECT_RELEASE_FILE}` has invalid format/version (expected `gaia.image-inspect` v1)"
+            ));
+        }
+        if val.get("verified").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(format!(
+                "`{IMAGE_INSPECT_RELEASE_FILE}` is not marked `verified: true`"
+            ));
+        }
+        true
+    } else {
+        false
+    };
+
+    let image_inspect_svg_verified = if expected.contains_key(IMAGE_INSPECT_SVG_RELEASE_FILE) {
+        let raw = std::fs::read_to_string(root.join(IMAGE_INSPECT_SVG_RELEASE_FILE))
+            .map_err(|e| format!("reading `{IMAGE_INSPECT_SVG_RELEASE_FILE}`: {e}"))?;
+        sanitize_inline_svg(&raw)
+            .map_err(|e| format!("invalid `{IMAGE_INSPECT_SVG_RELEASE_FILE}`: {e}"))?;
+        true
+    } else {
+        false
+    };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -516,6 +554,8 @@ pub fn verify_release_dir(
         web_bundle_manifest_verified,
         web_bundle_asset_count,
         web_bundle_total_bytes,
+        image_inspect_verified,
+        image_inspect_svg_verified,
         files: verified_files,
     })
 }

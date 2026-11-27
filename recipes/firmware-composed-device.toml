@@ -184,6 +184,14 @@ from = "web_bundle.manifest"
 to = "release.web_bundle_manifest"
 
 [[connects]]
+from = "image_inspect.report"
+to = "release.image_inspect"
+
+[[connects]]
+from = "image_inspect.svg"
+to = "release.image_inspect_svg"
+
+[[connects]]
 from = "release.release"
 to = "release_verify.release"
 

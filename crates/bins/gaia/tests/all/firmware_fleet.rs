@@ -5460,6 +5460,8 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6194,6 +6196,8 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
                 clip_bundle_manifest: Some(&clip_man),
                 elf_repro: Some(&repro_rep),
                 web_bundle_manifest: Some(&web_man),
+                image_inspect: None,
+                image_inspect_svg: None,
             },
             &Ctx::new(),
         )
@@ -6252,6 +6256,8 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None,
             None,
             None, // auto-loaded from release/web-bundle.json
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -7028,6 +7034,8 @@ trusted = "{pub_line}"
         Some(&hw_ver),
         Some(&soak_rep),
         None,
+        None,
+        None,
         &Ctx::new(),
     )
     .expect("unified dark release html");
@@ -7661,12 +7669,24 @@ flash_hints = '{{"device":{{"flash_offset_hex":"0x0","image_format":"esp-merged"
     assert!(svg.contains("gcal-v1"));
     assert!(!svg.contains(&root.display().to_string()));
 
+    let rel_ver: ReleaseVerifyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["device.release_verify"]).expect("rv"))
+            .expect("parse rv");
+    assert!(rel_ver.verified);
+    assert!(rel_ver.image_inspect_verified);
+    assert!(rel_ver.image_inspect_svg_verified);
+
     let html = std::fs::read_to_string(&out_a["device.release_html"]).expect("html");
     assert!(html.contains("POLICY PASS (9/9)"));
     assert!(html.contains("FLASH-MANIFEST"));
+    assert!(html.contains("FLASH-MAP: 4/7 parts"));
+    assert!(html.contains("Flash Partition Utilization &amp; Visual Map"));
+    assert!(html.contains("Gaia Espressif Flash Map"));
+    assert!(html.contains("gcal-v1"));
     assert!(html.contains("CLIP: corridor-r8 (160x120 R8, 2f)"));
     assert!(html.contains("WEB-UI: 2 assets"));
     assert!(html.contains("Embedded Web UI Bundle"));
+    assert!(!html.contains("<script"));
     assert!(!html.contains("http://"));
     assert!(!html.contains("https://"));
     assert!(!html.contains("MIN (us)"));

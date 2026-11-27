@@ -41,7 +41,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 8;
+const RECIPE_VERSION: u32 = 9;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
@@ -53,8 +53,14 @@ pub const CLIP_MANIFEST_RELEASE_FILE: &str = "clip-manifest.json";
 pub const ELF_REPRO_RELEASE_FILE: &str = "elf-repro.json";
 /// Canonical filename of an embedded `gaia.web-bundle` v1 manifest inside a release tree.
 pub const WEB_BUNDLE_MANIFEST_RELEASE_FILE: &str = "web-bundle.json";
+/// Canonical filename of an embedded `gaia.image-inspect` v1 report inside a release tree.
+pub const IMAGE_INSPECT_RELEASE_FILE: &str = "image-inspect.json";
+/// Canonical filename of an embedded visual flash-map SVG inside a release tree.
+pub const IMAGE_INSPECT_SVG_RELEASE_FILE: &str = "image-inspect.svg";
 const ELF_REPRO_FORMAT: &str = "gaia.elf-repro";
 const ELF_REPRO_VERSION: u32 = 1;
+const IMAGE_INSPECT_FORMAT: &str = "gaia.image-inspect";
+const IMAGE_INSPECT_VERSION: u32 = 1;
 
 /// Optional companion manifests and verification reports embedded into a
 /// `gaia.report.firmware-release` tree and covered by `SHA256SUMS`.
@@ -67,6 +73,8 @@ pub struct ReleaseExtras<'a> {
     pub clip_bundle_manifest: Option<&'a Artifact>,
     pub elf_repro: Option<&'a Artifact>,
     pub web_bundle_manifest: Option<&'a Artifact>,
+    pub image_inspect: Option<&'a Artifact>,
+    pub image_inspect_svg: Option<&'a Artifact>,
 }
 
 fn parse_names(text: &str) -> Vec<String> {
@@ -125,7 +133,9 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         section_map,
         clip_bundle_manifest,
         elf_repro,
-        web_bundle_manifest
+        web_bundle_manifest,
+        image_inspect,
+        image_inspect_svg
     ),
     outputs(release, sha256sums)
 )]
@@ -144,6 +154,8 @@ pub fn report_firmware_release(
     clip_bundle_manifest: Option<&Artifact>,
     elf_repro: Option<&Artifact>,
     web_bundle_manifest: Option<&Artifact>,
+    image_inspect: Option<&Artifact>,
+    image_inspect_svg: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
@@ -162,6 +174,8 @@ pub fn report_firmware_release(
             clip_bundle_manifest,
             elf_repro,
             web_bundle_manifest,
+            image_inspect,
+            image_inspect_svg,
         },
         cx,
     )
@@ -316,6 +330,8 @@ pub fn build_firmware_release_with_extras(
         clip_bundle_manifest,
         elf_repro,
         web_bundle_manifest,
+        image_inspect,
+        image_inspect_svg,
     } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
@@ -599,6 +615,51 @@ pub fn build_firmware_release_with_extras(
             None
         };
 
+    let inspect_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> = if let Some(insp_art) =
+        image_inspect
+    {
+        let obj = insp_art
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("`image_inspect` artifact is not in the store".into()))?;
+        let raw = std::fs::read(store.path(&obj))
+            .map_err(|e| fail(format!("reading image_inspect: {e}")))?;
+        let val: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| fail(format!("parsing image_inspect: {e}")))?;
+        let fmt = val.get("format").and_then(serde_json::Value::as_str);
+        let ver = val.get("version").and_then(serde_json::Value::as_u64);
+        if fmt != Some(IMAGE_INSPECT_FORMAT) || ver != Some(u64::from(IMAGE_INSPECT_VERSION)) {
+            return Err(fail(format!(
+                "image_inspect has format {fmt:?} version {ver:?}, expected `{IMAGE_INSPECT_FORMAT}` version {IMAGE_INSPECT_VERSION}"
+            )));
+        }
+        if val.get("verified").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(fail(
+                "image_inspect report is not marked `verified: true`".into(),
+            ));
+        }
+        Some((obj, raw))
+    } else {
+        None
+    };
+
+    let inspect_svg_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> =
+        if let Some(svg_art) = image_inspect_svg {
+            let obj = svg_art
+                .object
+                .object_ref()
+                .ok_or_else(|| fail("`image_inspect_svg` artifact is not in the store".into()))?;
+            let raw = std::fs::read(store.path(&obj))
+                .map_err(|e| fail(format!("reading image_inspect_svg: {e}")))?;
+            let text = std::str::from_utf8(&raw)
+                .map_err(|_| fail("image_inspect_svg is not valid UTF-8".into()))?;
+            crate::release_html::sanitize_inline_svg(text)
+                .map_err(|e| fail(format!("image_inspect_svg invalid: {e}")))?;
+            Some((obj, raw))
+        } else {
+            None
+        };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -623,6 +684,12 @@ pub fn build_firmware_release_with_extras(
     }
     if let Some((web_obj, _)) = &web_checked {
         key = key.input("web_bundle_manifest", web_obj.digest);
+    }
+    if let Some((insp_obj, _)) = &inspect_checked {
+        key = key.input("image_inspect", insp_obj.digest);
+    }
+    if let Some((svg_obj, _)) = &inspect_svg_checked {
+        key = key.input("image_inspect_svg", svg_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -742,6 +809,15 @@ pub fn build_firmware_release_with_extras(
                     WEB_BUNDLE_MANIFEST_RELEASE_FILE.into(),
                     web_obj.digest.hex(),
                 );
+            }
+            if let Some((insp_obj, insp_raw)) = &inspect_checked {
+                write_file_0644(&root.join(IMAGE_INSPECT_RELEASE_FILE), insp_raw).map_err(fail)?;
+                checksums.insert(IMAGE_INSPECT_RELEASE_FILE.into(), insp_obj.digest.hex());
+            }
+            if let Some((svg_obj, svg_raw)) = &inspect_svg_checked {
+                write_file_0644(&root.join(IMAGE_INSPECT_SVG_RELEASE_FILE), svg_raw)
+                    .map_err(fail)?;
+                checksums.insert(IMAGE_INSPECT_SVG_RELEASE_FILE.into(), svg_obj.digest.hex());
             }
 
             let mut sums = String::new();
