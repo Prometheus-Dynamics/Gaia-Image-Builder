@@ -11,6 +11,7 @@ pub mod elf_repro;
 pub mod esp_merged;
 pub mod ofw1;
 pub mod ota;
+pub mod ota_delta;
 pub mod verify;
 
 pub use convert::{
@@ -38,6 +39,12 @@ pub use ota::{
     OTA_VERIFY_VERSION, OtaChunkEntry, OtaManifest, OtaVerifyReport, build_ota_manifest,
     check_ota_bundle, crc32c, firmware_ota_bundle, verify_ota_bundle_dir,
 };
+pub use ota_delta::{
+    DEFAULT_DELTA_BLOCK_SIZE, OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION,
+    OTA_DELTA_VERSION, OtaDeltaManifest, OtaDeltaOp, OtaDeltaVerifyReport,
+    apply_and_verify_ota_delta_dir, apply_ota_delta, build_ota_delta, check_ota_delta,
+    firmware_ota_delta,
+};
 pub use verify::{
     EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
     PartitionVerifyEntry, check_firmware_image, detect_format, md5_digest, parse_esp_app_desc,
@@ -58,7 +65,7 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 7] = [
+pub const NODES: [&NodeRecord; 9] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
@@ -66,6 +73,8 @@ pub const NODES: [&NodeRecord; 7] = [
     &ofw1::FIRMWARE_OTA_HEADER_NODE,
     &ota::FIRMWARE_OTA_BUNDLE_NODE,
     &ota::CHECK_OTA_BUNDLE_NODE,
+    &ota_delta::FIRMWARE_OTA_DELTA_NODE,
+    &ota_delta::CHECK_OTA_DELTA_NODE,
 ];
 
 fn plain_relative(rel: &str) -> Result<PathBuf, String> {

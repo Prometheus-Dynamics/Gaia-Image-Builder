@@ -11,9 +11,11 @@ use gaia_firmware_elf::{
     ELF_REPRO_FORMAT, ELF_REPRO_VERSION, ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION,
     ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, IMAGE_VERIFY_FORMAT,
     IMAGE_VERIFY_VERSION, ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION,
-    OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaManifest, OtaVerifyReport,
-    SectionReproStatus, check_elf_repro, check_esp_merged, check_firmware_image, check_ota_bundle,
-    crc32c, firmware_ota_bundle, firmware_ota_header, md5_digest, verify_ota_bundle_dir,
+    OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION,
+    OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport,
+    OtaManifest, OtaVerifyReport, SectionReproStatus, check_elf_repro, check_esp_merged,
+    check_firmware_image, check_ota_bundle, check_ota_delta, crc32c, firmware_ota_bundle,
+    firmware_ota_delta, firmware_ota_header, md5_digest, verify_ota_bundle_dir,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -6928,4 +6930,73 @@ trusted = "{pub_line}"
     assert!(!uhtml.contains("MIN (us)"));
     assert!(!uhtml.contains("min (us)"));
     assert!(!uhtml.contains(&root.display().to_string()));
+
+    // 6) Pure-Rust 4 KiB block-diff OTA patch (`gaia.firmware.ota-delta` ->
+    //    `gaia.check.ota-delta`) + `gaia.check.fleet-policy` aggregation!
+    let mut base_fw = vec![0x22u8; 6 * 4096];
+    for (i, b) in base_fw.iter_mut().enumerate() {
+        *b = ((i * 19 + 7) & 0xFF) as u8;
+    }
+    let mut target_fw = base_fw.clone();
+    // Mutate only block 3 -> 5/6 blocks copied (83.3% OTA payload savings).
+    for b in &mut target_fw[3 * 4096..4 * 4096] {
+        *b ^= 0x3C;
+    }
+    let base_fw_p = root.join("ota-base.bin");
+    let target_fw_p = root.join("ota-target.bin");
+    std::fs::write(&base_fw_p, &base_fw).expect("w base fw");
+    std::fs::write(&target_fw_p, &target_fw).expect("w target fw");
+
+    let run_delta = |store: &Store, sp: &str| {
+        let b = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&base_fw_p).expect("put base fw").into(),
+        };
+        let t = Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&target_fw_p).expect("put target fw").into(),
+        };
+        let (dtree, dman) =
+            firmware_ota_delta(sp, b.clone(), t.clone(), 4096, &Ctx::new()).expect("ota delta");
+        let dver = check_ota_delta(sp, b, dtree, Some(&t), &Ctx::new()).expect("check ota delta");
+        (dman, dver)
+    };
+    let (dm_a, dv_a) = run_delta(&store_pa, &ps_a.display().to_string());
+    let (dm_b, dv_b) = run_delta(&store_pb, &ps_b.display().to_string());
+    assert_eq!(dm_a.object, dm_b.object);
+    assert_eq!(dv_a.object, dv_b.object);
+
+    let dm_parsed: OtaDeltaManifest = serde_json::from_slice(
+        &std::fs::read(dm_a.object.path_in(&store_pa).expect("dm")).expect("read dm"),
+    )
+    .expect("parse dm");
+    assert_eq!(dm_parsed.format, OTA_DELTA_FORMAT);
+    assert_eq!(dm_parsed.version, OTA_DELTA_VERSION);
+    assert_eq!(dm_parsed.copied_blocks, 5);
+    assert_eq!(dm_parsed.written_blocks, 1);
+    assert_eq!(dm_parsed.savings_pct_x10, 833);
+
+    let dv_parsed: OtaDeltaVerifyReport = serde_json::from_slice(
+        &std::fs::read(dv_a.object.path_in(&store_pa).expect("dv")).expect("read dv"),
+    )
+    .expect("parse dv");
+    assert_eq!(dv_parsed.format, OTA_DELTA_VERIFY_FORMAT);
+    assert_eq!(dv_parsed.version, OTA_DELTA_VERIFY_VERSION);
+    assert!(dv_parsed.verified);
+    assert!(dv_parsed.target_bytes_matched);
+
+    let (delta_pol, delta_pol_md) = evaluate_fleet_policy(
+        &ps_a.display().to_string(),
+        "full-modern-fleet",
+        &[dv_a],
+        "gaia.ota-delta-verify",
+        true,
+        &Ctx::new(),
+    )
+    .expect("ota-delta policy pass");
+    let _ = delta_pol;
+    let dmd =
+        std::fs::read_to_string(delta_pol_md.object.path_in(&store_pa).expect("dmd")).expect("dmd");
+    assert!(dmd.contains("5 copy / 1 write blocks"), "{dmd}");
+    assert!(dmd.contains("83.3% saved"), "{dmd}");
 }

@@ -52,6 +52,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.hardware-proof",
     "gaia.hardware-proof-verify",
     "gaia.ota-bundle-verify",
+    "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
     "gaia.release-verify",
     "gaia.soak-summary",
@@ -565,6 +566,39 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                         "{imgs} flashed image(s), {rows} bench row(s), clip={}, sig={}",
                         if clip { "yes" } else { "no" },
                         if sig { "yes" } else { "no" }
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.ota-delta-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let copied = val
+                    .get("copied_blocks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let written = val
+                    .get("written_blocks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pay = val
+                    .get("payload_size_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pct = val
+                    .get("savings_pct_x10")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{copied} copy / {written} write blocks, payload {pay} B ({}.{}% saved)",
+                        pct / 10,
+                        pct.unsigned_abs() % 10
                     ),
                 )
             }
