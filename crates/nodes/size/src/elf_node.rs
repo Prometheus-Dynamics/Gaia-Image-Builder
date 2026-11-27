@@ -7,8 +7,8 @@
 //! `elf-size.txt` (`summary`).
 
 use crate::elf::{
-    analyze, check_budget, check_forbidden_symbols, check_section_caps, check_target,
-    parse_forbid_patterns, parse_section_caps, render_text,
+    analyze, check_budget, check_float_abi, check_forbidden_symbols, check_section_caps,
+    check_target, parse_forbid_patterns, parse_section_caps, render_text,
 };
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -81,10 +81,10 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
     }
 }
 
-/// Checks an ELF file's target architecture (when `target_triple` is
-/// non-empty), forbidden symbols (when `forbid_symbols` is non-empty),
-/// per-section memory-bank caps (when `section_caps` is non-empty), and
-/// flash/static-RAM budgets, and emits JSON + text size reports.
+/// Checks an ELF file's target architecture (`target_triple`), float ABI
+/// (`expected_float_abi`), forbidden symbols (`forbid_symbols`), per-section
+/// memory-bank caps (`section_caps`), and flash/static-RAM budgets, and emits
+/// JSON + text size reports.
 #[node(
     id = "gaia.size.elf",
     inputs(
@@ -92,6 +92,7 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
         tree,
         elf,
         target_triple,
+        expected_float_abi,
         forbid_symbols,
         section_caps,
         max_flash_bytes,
@@ -106,6 +107,7 @@ pub fn size_elf(
     tree: Tree,
     elf: &str,
     target_triple: &str,
+    expected_float_abi: &str,
     forbid_symbols: &str,
     section_caps: &str,
     max_flash_bytes: u64,
@@ -123,6 +125,7 @@ pub fn size_elf(
     let digest = file_digest(&elf_path).map_err(|e| fail(format!("elf `{elf_rel}`: {e}")))?;
     let top_n = usize::try_from(top_symbols).unwrap_or(usize::MAX);
     let triple = target_triple.trim();
+    let float_abi = expected_float_abi.trim().to_ascii_lowercase();
     let forbidden = parse_forbid_patterns(forbid_symbols);
     let caps = parse_section_caps(section_caps).map_err(fail)?;
 
@@ -134,6 +137,9 @@ pub fn size_elf(
         .input("elf", digest);
     if !triple.is_empty() {
         key = key.config("target_triple", triple);
+    }
+    if !float_abi.is_empty() {
+        key = key.config("expected_float_abi", &float_abi);
     }
     if !forbidden.is_empty() {
         key = key.config("forbid_symbols", forbidden.join(","));
@@ -156,6 +162,7 @@ pub fn size_elf(
                 std::fs::read(&elf_path).map_err(|e| fail(format!("reading `{elf_rel}`: {e}")))?;
             let report = analyze(&elf_rel, &digest.hex(), &bytes, top_n).map_err(fail)?;
             check_target(&report, triple).map_err(fail)?;
+            check_float_abi(&report, &float_abi).map_err(fail)?;
             check_forbidden_symbols(&elf_rel, &bytes, &forbidden).map_err(fail)?;
             check_section_caps(&elf_rel, &report, &bytes, &caps).map_err(fail)?;
             check_budget(&report, max_flash_bytes, max_ram_bytes).map_err(fail)?;

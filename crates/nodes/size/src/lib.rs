@@ -34,10 +34,10 @@ pub use diff::{
 };
 pub use elf::{
     EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA, ElfReport, ExpectedElfTarget,
-    SectionCap, SectionCategory, SectionSummary, SymbolSummary, check_forbidden_symbols,
-    check_section_caps, check_target, expected_elf_target, machine_name, parse_forbid_patterns,
-    parse_riscv_arch_attr, parse_section_caps, render_text, section_matches_pattern,
-    symbol_matches_pattern,
+    SectionCap, SectionCategory, SectionSummary, SymbolSummary, check_float_abi,
+    check_forbidden_symbols, check_section_caps, check_target, expected_elf_target, machine_name,
+    parse_forbid_patterns, parse_riscv_arch_attr, parse_section_caps, render_text,
+    section_matches_pattern, symbol_matches_pattern,
 };
 pub use elf_node::size_elf;
 

@@ -6,9 +6,9 @@
 use gaia_size::{
     C_ASM_CRATE, CrateSummary, EM_386, EM_AARCH64, EM_ARM, EM_RISCV, EM_X86_64, EM_XTENSA,
     ElfReport, ExpectedElfTarget, SectionCap, SectionCategory, SymbolSummary, aggregate_crates,
-    check_forbidden_symbols, check_section_caps, check_target, expected_elf_target,
-    extract_crate_name, parse_forbid_patterns, parse_riscv_arch_attr, parse_section_caps, size_elf,
-    symbol_matches_pattern,
+    check_float_abi, check_forbidden_symbols, check_section_caps, check_target,
+    expected_elf_target, extract_crate_name, parse_forbid_patterns, parse_riscv_arch_attr,
+    parse_section_caps, size_elf, symbol_matches_pattern,
 };
 use gaia_step::{Ctx, logs_dir, step_records};
 use gaia_store::Store;
@@ -413,6 +413,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
             tree,
             "",
             triple,
+            "",
             forbid,
             sec_caps,
             max_flash,
@@ -566,6 +567,7 @@ fn forbid_symbols_checks_exact_prefix_and_stripped_elfs() {
     let err0 = size_elf(
         &store_path.display().to_string(),
         tree,
+        "",
         "",
         "",
         "FRAMEBUFFER",
@@ -925,6 +927,14 @@ fn extracts_riscv_attributes_isa_and_float_abi() {
     let rep = gaia_size::elf::analyze("bin/rv", "00", &elf, 5).expect("analyze rv");
     assert_eq!(rep.isa.as_deref(), Some(isa));
     assert_eq!(rep.float_abi.as_deref(), Some("single"));
+    assert!(check_float_abi(&rep, "").is_ok());
+    assert!(check_float_abi(&rep, "single").is_ok());
+    let err_soft = check_float_abi(&rep, "soft").expect_err("single != soft");
+    assert!(
+        err_soft.contains("float ABI mismatch: expected `soft`, got `single`"),
+        "{err_soft}"
+    );
+    assert!(check_float_abi(&rep, "bogus").is_err());
     let txt = gaia_size::render_text(&rep);
     assert!(
         txt.contains("isa:    rv32i2p1_m2p0_a2p1_f2p2_c2p0"),
@@ -954,4 +964,11 @@ fn extracts_riscv_attributes_isa_and_float_abi() {
     let rep_arm = gaia_size::elf::analyze("bin/arm", "00", &elf, 5).expect("arm");
     assert_eq!(rep_arm.isa, None);
     assert_eq!(rep_arm.float_abi.as_deref(), Some("hard"));
+    assert!(check_float_abi(&rep_arm, "hard").is_ok());
+    assert!(check_float_abi(&rep_arm, "soft").is_err());
+
+    // Machine with no e_flags float ABI (e.g. Xtensa) fails when expected_float_abi is non-empty.
+    elf[18..20].copy_from_slice(&EM_XTENSA.to_le_bytes());
+    let rep_xt = gaia_size::elf::analyze("bin/xt", "00", &elf, 5).expect("xt");
+    assert!(check_float_abi(&rep_xt, "single").is_err());
 }

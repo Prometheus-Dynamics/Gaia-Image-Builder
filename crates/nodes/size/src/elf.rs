@@ -151,6 +151,39 @@ pub fn check_target(report: &ElfReport, target_triple: &str) -> Result<(), Strin
     ))
 }
 
+/// Validates that `report`'s ELF `e_flags` float ABI matches
+/// `expected_float_abi` (`soft`, `single`, `double`, `quad`, or `hard`).
+/// Empty `expected_float_abi` disables the check.
+pub fn check_float_abi(report: &ElfReport, expected_float_abi: &str) -> Result<(), String> {
+    let want = expected_float_abi.trim().to_ascii_lowercase();
+    if want.is_empty() {
+        return Ok(());
+    }
+    if !matches!(
+        want.as_str(),
+        "soft" | "single" | "double" | "quad" | "hard"
+    ) {
+        return Err(format!(
+            "unsupported expected_float_abi `{want}` (expected soft, single, double, quad, or hard)"
+        ));
+    }
+    match report.float_abi.as_deref() {
+        Some(actual) if actual == want => Ok(()),
+        Some(actual) => Err(format!(
+            "ELF `{}` float ABI mismatch: expected `{want}`, got `{actual}` (e_machine={} ({}))",
+            report.elf,
+            report.machine,
+            machine_name(report.machine),
+        )),
+        None => Err(format!(
+            "ELF `{}` has no float ABI flag in e_flags (e_machine={} ({})), cannot satisfy expected_float_abi `{want}`",
+            report.elf,
+            report.machine,
+            machine_name(report.machine),
+        )),
+    }
+}
+
 /// Parses a comma- or whitespace-separated list of forbidden symbol patterns
 /// into a sorted, deduplicated list.
 ///

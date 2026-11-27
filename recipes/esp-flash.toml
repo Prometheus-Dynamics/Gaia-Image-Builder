@@ -39,6 +39,12 @@ default = ""
 description = "Optional target triple validated against the ELF header (e_machine, class, endian) and recorded in the firmware manifest."
 sets = ["size.target_triple", "manifest.target_triple"]
 
+[parameters.expected_float_abi]
+type = "string"
+default = ""
+description = "Optional expected ELF e_flags float ABI (soft, single, double, quad, or hard); empty disables the check."
+sets = ["size.expected_float_abi"]
+
 [parameters.elf]
 type = "string"
 default = ""
