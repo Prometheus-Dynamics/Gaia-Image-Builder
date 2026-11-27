@@ -12,15 +12,16 @@ use gaia_firmware_elf::{
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
-    BundleVerifyReport, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FirmwareBundle, FleetSizeDiff,
-    build_firmware_release, bundle_manifests, size_fleet_diff, verify_firmware_bundle,
+    BundleVerifyReport, CargoSbom, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FirmwareBundle,
+    FleetSizeDiff, PackageSourceKind, SBOM_FORMAT, SBOM_VERSION, build_firmware_release,
+    bundle_manifests, report_cargo_sbom, size_fleet_diff, verify_firmware_bundle,
 };
-use gaia_sign::minisign::SecretKey;
+use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify};
 use gaia_size::{DIFF_FORMAT, DIFF_VERSION, EM_ARM, EM_RISCV, EM_XTENSA, ElfDiffReport, size_diff};
 use gaia_step::Ctx;
 use gaia_store::Store;
-use gaia_types::{Artifact, ArtifactKind};
+use gaia_types::{Artifact, ArtifactKind, Tree};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2023,4 +2024,304 @@ max_total_ram_bytes = 1024
             && bad_stderr.contains("none of the 0 prior image(s)"),
         "{bad_stderr}"
     );
+}
+
+#[test]
+fn cargo_sbom_parses_real_workspace_cargo_lock_deterministically() {
+    let lock_src = repo().join("Cargo.lock");
+    let work = tempfile::tempdir().expect("tempdir");
+    let src_dir = work.path().join("workspace");
+    std::fs::create_dir_all(&src_dir).expect("mkdir");
+    gaia_store::copy_file(&lock_src, src_dir.join("Cargo.lock")).expect("copy Cargo.lock");
+
+    let store_a_path = work.path().join("a/store");
+    let store_b_path = work.path().join("b/store");
+    let store_a = Store::open(&store_a_path).expect("store a");
+    let store_b = Store::open(&store_b_path).expect("store b");
+    let sa = store_a_path.display().to_string();
+    let sb = store_b_path.display().to_string();
+
+    let tree_a = Tree {
+        object: store_a.put_tree(&src_dir).expect("put tree a").into(),
+        entries: Vec::new(),
+    };
+    let tree_b = Tree {
+        object: store_b.put_tree(&src_dir).expect("put tree b").into(),
+        entries: Vec::new(),
+    };
+
+    let (sbom_a, md_a) = report_cargo_sbom(&sa, tree_a, "", &Ctx::new()).expect("sbom a");
+    let (sbom_b, md_b) = report_cargo_sbom(&sb, tree_b, "Cargo.lock", &Ctx::new()).expect("sbom b");
+    assert_eq!(
+        sbom_a.object, sbom_b.object,
+        "sbom.json must be byte-identical across fresh stores"
+    );
+    assert_eq!(
+        md_a.object, md_b.object,
+        "sbom.md must be byte-identical across fresh stores"
+    );
+
+    let json_bytes =
+        std::fs::read(sbom_a.object.path_in(&store_a).expect("sbom in store")).expect("read sbom");
+    let sbom: CargoSbom = serde_json::from_slice(&json_bytes).expect("parse sbom json");
+    assert_eq!(sbom.format, SBOM_FORMAT);
+    assert_eq!(sbom.version, SBOM_VERSION);
+    assert_eq!(sbom.lockfile, "Cargo.lock");
+    assert!(matches!(sbom.lockfile_version, 3 | 4));
+    assert_eq!(
+        sbom.counts.total,
+        sbom.counts.registry + sbom.counts.git + sbom.counts.workspace_path
+    );
+    assert!(sbom.counts.registry > 50, "expected crates.io packages");
+    assert!(sbom.counts.git > 0, "expected git packages (daedalus)");
+    assert!(
+        sbom.counts.workspace_path > 10,
+        "expected workspace path packages (gaia-*)"
+    );
+    assert!(
+        sbom.packages
+            .iter()
+            .any(|p| p.name == "daedalus" && p.source_kind == PackageSourceKind::Git),
+        "expected daedalus git package"
+    );
+    assert!(
+        sbom.packages
+            .iter()
+            .any(|p| p.name == "gaia-report" && p.source_kind == PackageSourceKind::WorkspacePath),
+        "expected gaia-report workspace-path package"
+    );
+    for pair in sbom.packages.windows(2) {
+        assert!(
+            (&pair[0].name, &pair[0].version) <= (&pair[1].name, &pair[1].version),
+            "unsorted SBOM packages: {:?} > {:?}",
+            pair[0].name,
+            pair[1].name
+        );
+    }
+
+    let md = std::fs::read_to_string(md_a.object.path_in(&store_a).expect("md in store"))
+        .expect("read md");
+    assert!(md.contains("# Cargo SBOM: `Cargo.lock`"), "{md}");
+    assert!(md.contains("| gaia-report |"), "{md}");
+    assert!(
+        !md.contains(&work.path().display().to_string()),
+        "no host paths in sbom.md"
+    );
+    assert!(
+        !String::from_utf8_lossy(&json_bytes).contains(&work.path().display().to_string()),
+        "no host paths in sbom.json"
+    );
+}
+
+#[test]
+fn firmware_fleet_signed_recipe_signs_verifies_and_refuses_untrusted_key() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let secret = SecretKey::from_seed(&[33; 32], [9, 8, 7, 6, 5, 4, 3, 2]);
+    let other_secret = SecretKey::from_seed(&[44; 32], [2, 3, 4, 5, 6, 7, 8, 9]);
+    let key_path = root.join("release.key");
+    std::fs::write(&key_path, secret.to_file().as_str()).expect("write secret key");
+    let pub_line = secret.public().to_line();
+    let other_pub_line = other_secret.public().to_line();
+
+    std::fs::create_dir_all(root.join("boards/arm-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/arm-mcu/board.toml"),
+        "version = 1\nname = \"arm-mcu\"\n[target]\narch = \"arm\"\nos = \"none\"\ntriple = \"thumbv7em-none-eabihf\"\n",
+    )
+    .expect("board arm");
+    std::fs::create_dir_all(root.join("boards/rv-mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/rv-mcu/board.toml"),
+        "version = 1\nname = \"rv-mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("board rv");
+
+    std::fs::create_dir_all(root.join("components/fw-arm/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-arm/elf/app"),
+        build_sized_mcu_elf32(EM_ARM, 0x0800_0000, 0x2000_0000, 128, 32, 256),
+    )
+    .expect("arm elf");
+    std::fs::write(
+        root.join("components/fw-arm/component.toml"),
+        "version = 1\nname = \"fw-arm\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp arm");
+
+    std::fs::create_dir_all(root.join("components/fw-rv/elf")).expect("mkdir");
+    std::fs::write(
+        root.join("components/fw-rv/elf/app"),
+        build_sized_mcu_elf32(EM_RISCV, 0x2000_0000, 0x3000_0000, 192, 16, 128),
+    )
+    .expect("rv elf");
+    std::fs::write(
+        root.join("components/fw-rv/component.toml"),
+        "version = 1\nname = \"fw-rv\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("comp rv");
+
+    let write_product = |trusted_key: &str| {
+        std::fs::write(
+            root.join("product.toml"),
+            format!(
+                r#"version = 1
+name = "signed-fleet-recipe"
+
+[components]
+fw_arm = "components/fw-arm/component.toml"
+fw_rv = "components/fw-rv/component.toml"
+
+[[images]]
+name = "cortex_node"
+board = "boards/arm-mcu/board.toml"
+components = ["fw_arm"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "cortex-m4"
+target_triple = "thumbv7em-none-eabihf"
+
+[[images]]
+name = "riscv_node"
+board = "boards/rv-mcu/board.toml"
+components = ["fw_rv"]
+recipe = "mcu-firmware-prebuilt"
+
+[images.settings]
+chip = "rv32-generic"
+target_triple = "riscv32imac-unknown-none-elf"
+
+[[images]]
+name = "fleet"
+board = "boards/arm-mcu/board.toml"
+recipe = "firmware-fleet-signed"
+
+[images.settings]
+max_total_flash_bytes = 1024
+max_total_ram_bytes = 1024
+public_key = "{pub_line}"
+key_env = "GAIA_TEST_FLEET_RECIPE_KEY"
+trusted = "{trusted_key}"
+"#
+            ),
+        )
+        .expect("product");
+    };
+    write_product(&format!("{other_pub_line},{pub_line}"));
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    // 1) `gaia plan` includes sign + verify stages for both bundle and sha256sums.
+    let plan = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "plan",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("plan-store"))
+        .env("PATH", "")
+        .output()
+        .expect("gaia plan");
+    assert!(
+        plan.status.success(),
+        "gaia plan failed:\n{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan_stdout = String::from_utf8_lossy(&plan.stdout);
+    for stage in [
+        "fleet::sign_bundle",
+        "fleet::verify_bundle",
+        "fleet::sign_sums",
+        "fleet::verify_sums",
+    ] {
+        assert!(
+            plan_stdout.contains(stage),
+            "missing {stage}:\n{plan_stdout}"
+        );
+    }
+
+    // 2) `gaia build` across two fresh stores produces byte-identical signed artifacts & signatures.
+    let run_build = |store: &Path, with_key: bool| -> Result<BTreeMap<String, PathBuf>, String> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gaia"));
+        cmd.args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", store)
+        .env("PATH", "")
+        .env_remove("GAIA_TEST_FLEET_RECIPE_KEY");
+        if with_key {
+            cmd.env("GAIA_TEST_FLEET_RECIPE_KEY", &key_path);
+        }
+        let out = cmd.output().expect("gaia build");
+        if !out.status.success() {
+            return Err(format!(
+                "stdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        Ok(map)
+    };
+
+    let out_a = run_build(&root.join("a/store"), true).expect("signed build a");
+    let out_b = run_build(&root.join("b/store"), true).expect("signed build b");
+
+    let bundle_bytes = std::fs::read(&out_a["fleet.bundle"]).expect("bundle");
+    let bundle_sig_a =
+        std::fs::read_to_string(&out_a["fleet.bundle_signature"]).expect("bundle sig a");
+    let bundle_sig_b =
+        std::fs::read_to_string(&out_b["fleet.bundle_signature"]).expect("bundle sig b");
+    assert_eq!(bundle_sig_a, bundle_sig_b);
+
+    let sums_bytes = std::fs::read(&out_a["fleet.sha256sums"]).expect("sums");
+    let sums_sig_a =
+        std::fs::read_to_string(&out_a["fleet.sha256sums_signature"]).expect("sums sig a");
+    let sums_sig_b =
+        std::fs::read_to_string(&out_b["fleet.sha256sums_signature"]).expect("sums sig b");
+    assert_eq!(sums_sig_a, sums_sig_b);
+
+    let pk = PublicKey::parse(&pub_line).expect("parse pubkey");
+    let (_, bundle_comment) =
+        minisign_verify(&bundle_bytes, &bundle_sig_a, std::slice::from_ref(&pk))
+            .expect("verify bundle sig");
+    assert!(
+        bundle_comment.starts_with("manifest sha256:"),
+        "{bundle_comment}"
+    );
+    let (_, sums_comment) = minisign_verify(&sums_bytes, &sums_sig_a, std::slice::from_ref(&pk))
+        .expect("verify sums sig");
+    assert!(
+        sums_comment.starts_with("checksums sha256:"),
+        "{sums_comment}"
+    );
+
+    // 3) Missing secret key env var fails cleanly at gaia.sign.
+    let no_key = run_build(&root.join("c/store"), false).expect_err("missing key must fail");
+    assert!(
+        no_key.contains("GAIA_TEST_FLEET_RECIPE_KEY is not set"),
+        "{no_key}"
+    );
+
+    // 4) Untrusted verification key fails deterministically at gaia.verify.
+    write_product(&other_pub_line);
+    let untrusted =
+        run_build(&root.join("d/store"), true).expect_err("untrusted key must fail gaia.verify");
+    assert!(untrusted.contains("is not trusted"), "{untrusted}");
 }

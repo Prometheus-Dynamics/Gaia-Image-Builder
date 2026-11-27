@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 
 const SIGN: &str = "gaia.sign";
 const VERIFY: &str = "gaia.verify";
+const VERIFY_KEY: &str = "gaia.verify.key";
 
 /// The signature of `artifact` by the key `public_key` names, whose secret
 /// key the environment variable `key_env` holds.
@@ -141,5 +142,46 @@ pub fn verify(
     Ok(artifact)
 }
 
+/// `artifact`, once `signature` over it checks against one of the trusted
+/// minisign public keys in `trusted` (one key file's text, or newline/comma-
+/// separated base64 public key lines — a scalar string so recipes can set it
+/// from parameters).
+#[node(
+    id = "gaia.verify.key",
+    inputs(store, artifact, signature, trusted),
+    outputs(artifact)
+)]
+pub fn verify_key(
+    store: &str,
+    artifact: Artifact,
+    signature: Artifact,
+    trusted: &str,
+    cx: &Ctx,
+) -> Result<Artifact, StepError> {
+    let keys: Vec<String> = trusted
+        .lines()
+        .flat_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("untrusted comment:") {
+                Vec::new()
+            } else {
+                trimmed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            }
+        })
+        .collect();
+    if keys.is_empty() {
+        return Err(StepError::body(
+            VERIFY_KEY,
+            "no trusted public key given in `trusted`",
+        ));
+    }
+    verify(store, artifact, signature, keys, cx)
+}
+
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 2] = [&SIGN_NODE, &VERIFY_NODE];
+pub const NODES: [&NodeRecord; 3] = [&SIGN_NODE, &VERIFY_NODE, &VERIFY_KEY_NODE];
