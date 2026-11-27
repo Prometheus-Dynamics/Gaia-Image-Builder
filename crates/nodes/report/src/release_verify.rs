@@ -19,6 +19,9 @@ use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
 use crate::clip_bundle::{
     CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest, validate_frame_geometry,
 };
+use crate::firmware_sbom::{
+    FIRMWARE_SBOM_RELEASE_FILE, FirmwareSbom, SbomVerifyPolicy, validate_firmware_sbom,
+};
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, verify_flash_manifest_in_tree};
 use crate::ota_manifest::{OTA_CATALOG_FILE, verify_ota_manifest_in_tree};
 use crate::release::{
@@ -39,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 const NAME: &str = "gaia.check.release-verify";
-const RECIPE_VERSION: u32 = 8;
+const RECIPE_VERSION: u32 = 9;
 const REPORT_FILE: &str = "release-verify.json";
 const SUMS_NAME: &str = "SHA256SUMS";
 const EMBEDDED_SIG_NAME: &str = "SHA256SUMS.minisig";
@@ -108,6 +111,10 @@ pub struct ReleaseVerifyReport {
     pub symbol_audit_verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol_audit_offending_count: Option<usize>,
+    #[serde(default)]
+    pub firmware_sbom_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_sbom_component_count: Option<usize>,
     pub files: Vec<VerifiedReleaseFile>,
 }
 
@@ -605,6 +612,19 @@ pub fn verify_release_dir(
         (false, None)
     };
 
+    let (firmware_sbom_verified, firmware_sbom_component_count) =
+        if expected.contains_key(FIRMWARE_SBOM_RELEASE_FILE) {
+            let raw = std::fs::read(root.join(FIRMWARE_SBOM_RELEASE_FILE))
+                .map_err(|e| format!("reading `{FIRMWARE_SBOM_RELEASE_FILE}`: {e}"))?;
+            let parsed: FirmwareSbom = serde_json::from_slice(&raw)
+                .map_err(|e| format!("invalid `{FIRMWARE_SBOM_RELEASE_FILE}`: {e}"))?;
+            validate_firmware_sbom(&parsed, None, None, &SbomVerifyPolicy::default())
+                .map_err(|e| format!("`{FIRMWARE_SBOM_RELEASE_FILE}` invalid: {e}"))?;
+            (true, Some(parsed.components.len()))
+        } else {
+            (false, None)
+        };
+
     Ok(ReleaseVerifyReport {
         format: RELEASE_VERIFY_FORMAT.into(),
         version: RELEASE_VERIFY_VERSION,
@@ -634,6 +654,8 @@ pub fn verify_release_dir(
         bloat_diff_svg_verified,
         symbol_audit_verified,
         symbol_audit_offending_count,
+        firmware_sbom_verified,
+        firmware_sbom_component_count,
         files: verified_files,
     })
 }

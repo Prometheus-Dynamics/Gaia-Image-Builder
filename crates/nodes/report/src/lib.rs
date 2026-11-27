@@ -24,6 +24,7 @@ mod clip_bundle;
 mod collect;
 mod delta;
 mod firmware;
+mod firmware_sbom;
 mod flash_manifest;
 mod fleet_diff;
 mod fleet_html;
@@ -68,6 +69,14 @@ pub use clip_bundle::{
 pub use firmware::{
     ElfManifestEntry, FIRMWARE_FORMAT, FIRMWARE_VERSION, FirmwareManifest, FlashMetadata,
     ImageManifestEntry, report_firmware,
+};
+pub use firmware_sbom::{
+    CYCLONEDX_BOM_FORMAT, CYCLONEDX_SPEC_VERSION, CdxComponent, CdxDependency,
+    CdxExternalReference, CdxHash, CdxMetadata, CdxProperty, CdxTool, FIRMWARE_SBOM_FORMAT,
+    FIRMWARE_SBOM_RELEASE_FILE, FIRMWARE_SBOM_VERIFY_FORMAT, FIRMWARE_SBOM_VERIFY_VERSION,
+    FIRMWARE_SBOM_VERSION, FirmwareSbom, FirmwareSbomExtras, FirmwareSbomProvenance,
+    FirmwareSbomVerifyReport, SbomVerifyPolicy, build_firmware_sbom, check_sbom, firmware_sbom,
+    render_firmware_sbom_markdown, validate_firmware_sbom,
 };
 pub use flash_manifest::{
     ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
@@ -188,9 +197,11 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 27] = [
+pub const NODES: [&NodeRecord; 29] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
+    &firmware_sbom::FIRMWARE_SBOM_NODE,
+    &firmware_sbom::CHECK_SBOM_NODE,
     &flash_manifest::FIRMWARE_FLASH_MANIFEST_NODE,
     &flash_manifest::CHECK_FLASH_MANIFEST_NODE,
     &ota_manifest::FIRMWARE_OTA_MANIFEST_NODE,

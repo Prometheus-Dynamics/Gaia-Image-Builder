@@ -860,6 +860,9 @@ pub fn render_fleet_html(inputs: &FleetHtmlInputs<'_>) -> String {
             if r.symbol_audit_verified {
                 flags.push("symbol-audit");
             }
+            if r.firmware_sbom_verified {
+                flags.push("cdx-sbom");
+            }
             let flags_txt = if flags.is_empty() {
                 "core release".into()
             } else {
@@ -1900,6 +1903,8 @@ mod tests {
             bloat_diff_svg_verified: true,
             symbol_audit_verified: true,
             symbol_audit_offending_count: Some(0),
+            firmware_sbom_verified: true,
+            firmware_sbom_component_count: Some(12),
             files: Vec::new(),
         };
         let sa1 = json!({

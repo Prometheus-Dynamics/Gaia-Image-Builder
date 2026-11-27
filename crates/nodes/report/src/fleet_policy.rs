@@ -60,6 +60,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-manifest-verify",
     "gaia.partition-plan-verify",
     "gaia.release-verify",
+    "gaia.sbom",
+    "gaia.sbom-verify",
     "gaia.soak-summary",
     "gaia.symbol-audit",
     "gaia.web-bundle-verify",
@@ -447,6 +449,50 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Pass,
                     format!("{images} images, {bytes_total} B"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.sbom" => {
+            let bom_fmt = val.get("bomFormat").and_then(Value::as_str);
+            let spec = val.get("specVersion").and_then(Value::as_str);
+            let comps = val
+                .get("components")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            if bom_fmt == Some("CycloneDX") && spec.is_some() && comps > 0 {
+                (
+                    PolicyGateStatus::Pass,
+                    format!("CycloneDX {}, {comps} components", spec.unwrap_or("?")),
+                )
+            } else {
+                (
+                    PolicyGateStatus::Fail,
+                    "invalid CycloneDX metadata or zero components".into(),
+                )
+            }
+        }
+        "gaia.sbom-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let comps = val
+                    .get("component_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let elf_ok = val
+                    .get("elf_sha256_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{comps} components, elf={}",
+                        if elf_ok { "verified" } else { "unchecked" }
+                    ),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),

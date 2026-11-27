@@ -20,6 +20,9 @@ use crate::bundle_check::{BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BundleVer
 use crate::clip_bundle::{
     CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest, validate_frame_geometry,
 };
+use crate::firmware_sbom::{
+    FIRMWARE_SBOM_RELEASE_FILE, FirmwareSbom, SbomVerifyPolicy, validate_firmware_sbom,
+};
 use crate::flash_manifest::{
     FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashManifest,
     verify_flash_manifest_in_tree,
@@ -41,7 +44,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.firmware-release";
-const RECIPE_VERSION: u32 = 10;
+const RECIPE_VERSION: u32 = 11;
 const RELEASE_DIR: &str = "release";
 const SUMS_FILE: &str = "SHA256SUMS";
 const SECTION_MAP_FILE: &str = "section-map.json";
@@ -88,6 +91,7 @@ pub struct ReleaseExtras<'a> {
     pub bloat_diff: Option<&'a Artifact>,
     pub bloat_diff_svg: Option<&'a Artifact>,
     pub symbol_audit: Option<&'a Artifact>,
+    pub firmware_sbom: Option<&'a Artifact>,
 }
 
 fn parse_names(text: &str) -> Vec<String> {
@@ -151,7 +155,8 @@ fn mkdir_0755(path: &Path) -> Result<(), String> {
         image_inspect_svg,
         bloat_diff,
         bloat_diff_svg,
-        symbol_audit
+        symbol_audit,
+        firmware_sbom
     ),
     outputs(release, sha256sums)
 )]
@@ -175,6 +180,7 @@ pub fn report_firmware_release(
     bloat_diff: Option<&Artifact>,
     bloat_diff_svg: Option<&Artifact>,
     symbol_audit: Option<&Artifact>,
+    firmware_sbom: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let list: Vec<Artifact> = images.iter().map(|a| (*a).clone()).collect();
@@ -198,6 +204,7 @@ pub fn report_firmware_release(
             bloat_diff,
             bloat_diff_svg,
             symbol_audit,
+            firmware_sbom,
         },
         cx,
     )
@@ -357,6 +364,7 @@ pub fn build_firmware_release_with_extras(
         bloat_diff,
         bloat_diff_svg,
         symbol_audit,
+        firmware_sbom,
     } = *extras;
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |msg: String| StepError::body(NAME, msg);
@@ -755,6 +763,23 @@ pub fn build_firmware_release_with_extras(
         None
     };
 
+    let fw_sbom_checked: Option<(gaia_store::ObjectRef, Vec<u8>)> =
+        if let Some(fs_art) = firmware_sbom {
+            let obj = fs_art
+                .object
+                .object_ref()
+                .ok_or_else(|| fail("`firmware_sbom` artifact is not in the store".into()))?;
+            let raw = std::fs::read(store.path(&obj))
+                .map_err(|e| fail(format!("reading firmware_sbom: {e}")))?;
+            let parsed: FirmwareSbom = serde_json::from_slice(&raw)
+                .map_err(|e| fail(format!("parsing firmware_sbom: {e}")))?;
+            validate_firmware_sbom(&parsed, None, None, &SbomVerifyPolicy::default())
+                .map_err(|e| fail(format!("firmware_sbom invalid: {e}")))?;
+            Some((obj, raw))
+        } else {
+            None
+        };
+
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("bundle", bundle_obj.digest)
         .input("summary", summary_obj.digest)
@@ -794,6 +819,9 @@ pub fn build_firmware_release_with_extras(
     }
     if let Some((sa_obj, _)) = &audit_checked {
         key = key.input("symbol_audit", sa_obj.digest);
+    }
+    if let Some((fs_obj, _)) = &fw_sbom_checked {
+        key = key.input("firmware_sbom", fs_obj.digest);
     }
     for (idx, (name, obj)) in image_map.iter().enumerate() {
         key = key
@@ -935,6 +963,10 @@ pub fn build_firmware_release_with_extras(
             if let Some((sa_obj, sa_raw)) = &audit_checked {
                 write_file_0644(&root.join(SYMBOL_AUDIT_RELEASE_FILE), sa_raw).map_err(fail)?;
                 checksums.insert(SYMBOL_AUDIT_RELEASE_FILE.into(), sa_obj.digest.hex());
+            }
+            if let Some((fs_obj, fs_raw)) = &fw_sbom_checked {
+                write_file_0644(&root.join(FIRMWARE_SBOM_RELEASE_FILE), fs_raw).map_err(fail)?;
+                checksums.insert(FIRMWARE_SBOM_RELEASE_FILE.into(), fs_obj.digest.hex());
             }
 
             let mut sums = String::new();

@@ -18,6 +18,9 @@
 
 use crate::bundle::{BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle};
 use crate::clip_bundle::{CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, ClipManifest};
+use crate::firmware_sbom::{
+    FIRMWARE_SBOM_RELEASE_FILE, FirmwareSbom, SbomVerifyPolicy, validate_firmware_sbom,
+};
 use crate::flash_manifest::{FLASH_MANIFEST_FILE, FlashManifest};
 use crate::fleet_policy::FleetPolicyReport;
 use crate::ota_manifest::{OTA_CATALOG_FILE, OtaCatalog};
@@ -39,7 +42,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 7;
+const RECIPE_VERSION: u32 = 8;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -172,6 +175,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub bloat_diff: Option<&'a Value>,
     pub bloat_diff_svg: Option<&'a str>,
     pub symbol_audit: Option<&'a Value>,
+    pub firmware_sbom: Option<&'a FirmwareSbom>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -370,8 +374,15 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
     if let Some(sbom) = inputs.sbom {
         let _ = write!(
             out,
-            "<span class=\"pill info\">SBOM: {} crates</span>",
+            "<span class=\"pill info\">SBOM: {} crates</span> ",
             sbom.counts.total
+        );
+    }
+    if let Some(cdx) = inputs.firmware_sbom {
+        let _ = write!(
+            out,
+            "<span class=\"pill info\">CDX-SBOM: {} components</span>",
+            cdx.components.len()
         );
     }
     out.push_str("</div></header>\n");
@@ -1312,6 +1323,59 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6i) CycloneDX Firmware SBOM (`gaia.sbom` v1 / `CycloneDX 1.5`)
+    if let Some(cdx) = inputs.firmware_sbom {
+        let root_c = &cdx.metadata.component;
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Firmware SBOM (<code>{} {}</code> / <code>gaia.sbom</code> v{}): <code>{}</code> v{}</h2>",
+            escape_html(&cdx.bom_format),
+            escape_html(&cdx.spec_version),
+            cdx.version,
+            escape_html(&root_c.name),
+            escape_html(&root_c.version)
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Serial: <code>{}</code> | ELF SHA-256: <code>{}</code> ({} B) | Lockfile: <code>{}</code> (v{}, <code>{}</code>) | Components: {} ({} registry, {} git, {} workspace) | Dependencies: {}</p>",
+            escape_html(&cdx.serial_number),
+            escape_html(short_sha(&cdx.gaia.elf_sha256)),
+            cdx.gaia.elf_size_bytes,
+            escape_html(&cdx.gaia.lockfile),
+            cdx.gaia.lockfile_version,
+            escape_html(short_sha(&cdx.gaia.lockfile_sha256)),
+            cdx.gaia.counts.total,
+            cdx.gaia.counts.registry,
+            cdx.gaia.counts.git,
+            cdx.gaia.counts.workspace_path,
+            cdx.dependencies.len()
+        );
+        out.push_str("<table><thead><tr><th>Component</th><th>Version</th><th>Origin</th><th>SHA-256</th></tr></thead><tbody>\n");
+        for c in &cdx.components {
+            let origin = c
+                .properties
+                .iter()
+                .find(|p| p.name == "gaia:source-kind")
+                .map(|p| p.value.as_str())
+                .unwrap_or("-");
+            let sha = c
+                .hashes
+                .iter()
+                .find(|h| h.alg == "SHA-256")
+                .map(|h| short_sha(&h.content))
+                .unwrap_or("-");
+            let _ = writeln!(
+                out,
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                escape_html(&c.name),
+                escape_html(&c.version),
+                escape_html(origin),
+                escape_html(sha)
+            );
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -1815,6 +1879,18 @@ pub fn report_release_html(
                 None
             };
 
+            let fw_sbom: Option<FirmwareSbom> = if root.join(FIRMWARE_SBOM_RELEASE_FILE).is_file() {
+                let raw = std::fs::read(root.join(FIRMWARE_SBOM_RELEASE_FILE))
+                    .map_err(|e| fail(format!("reading {FIRMWARE_SBOM_RELEASE_FILE}: {e}")))?;
+                let parsed: FirmwareSbom = serde_json::from_slice(&raw)
+                    .map_err(|e| fail(format!("parsing {FIRMWARE_SBOM_RELEASE_FILE}: {e}")))?;
+                validate_firmware_sbom(&parsed, None, None, &SbomVerifyPolicy::default())
+                    .map_err(|e| fail(format!("{FIRMWARE_SBOM_RELEASE_FILE} invalid: {e}")))?;
+                Some(parsed)
+            } else {
+                None
+            };
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -1836,6 +1912,7 @@ pub fn report_release_html(
                 bloat_diff: bloat_val.as_ref(),
                 bloat_diff_svg: bloat_svg_text.as_deref(),
                 symbol_audit: audit_val.as_ref(),
+                firmware_sbom: fw_sbom.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -2077,6 +2154,7 @@ mod tests {
             bloat_diff: Some(&bloat),
             bloat_diff_svg: Some(bloat_svg),
             symbol_audit: Some(&audit),
+            firmware_sbom: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));

@@ -28,29 +28,32 @@ use gaia_report::{
     CALIBRATION_BUNDLE_VERSION, CALIBRATION_VERIFY_FORMAT, CALIBRATION_VERIFY_VERSION,
     CLIP_BUNDLE_FORMAT, CLIP_BUNDLE_VERSION, CLIP_VERIFY_FORMAT, CLIP_VERIFY_VERSION,
     CalibrationBundleManifest, CalibrationVerifyReport, CargoSbom, CargoSbomDiff, ClipManifest,
-    ClipVerifyReport, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
-    FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION, FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION,
-    FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION, FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION,
-    FirmwareBundle, FlashManifest, FlashManifestVerifyReport, FleetMatrixReport, FleetPolicyReport,
-    FleetSizeDiff, HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT,
-    HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION, HardwareProofReport,
-    HardwareProofVerifyReport, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT,
-    OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogVerifyReport,
-    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
-    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseExtras,
-    ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
-    SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport, UsbMatch,
-    WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
-    WebBundleManifest, WebBundleVerifyReport, build_firmware_release, build_firmware_release_full,
-    build_firmware_release_with_extras, build_firmware_release_with_section_map,
-    build_flash_manifest_artifact, build_fleet_matrix, build_ota_manifest_artifact,
-    bundle_manifests, check_calibration_bundle, check_clip_bundle, check_flash_manifest,
-    check_hardware_proof, check_ota_manifest, check_release_verify, check_web_bundle,
-    evaluate_fleet_policy, firmware_calibration_bundle, firmware_clip_bundle,
-    firmware_soak_summary, firmware_web_bundle, report_cargo_sbom, report_hardware_proof,
-    report_release_diff, report_release_html, report_sbom_diff, size_fleet_diff,
-    verify_clip_bundle_dir, verify_firmware_bundle, verify_flash_manifest_in_tree,
-    verify_ota_manifest_in_tree, verify_release_dir,
+    ClipVerifyReport, FIRMWARE_SBOM_FORMAT, FIRMWARE_SBOM_VERIFY_FORMAT,
+    FIRMWARE_SBOM_VERIFY_VERSION, FIRMWARE_SBOM_VERSION, FLASH_MANIFEST_FILE,
+    FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FLASH_VERIFY_FORMAT, FLASH_VERIFY_VERSION,
+    FLEET_DIFF_FORMAT, FLEET_DIFF_VERSION, FLEET_MATRIX_FORMAT, FLEET_MATRIX_VERSION,
+    FLEET_POLICY_FORMAT, FLEET_POLICY_VERSION, FirmwareBundle, FirmwareSbom,
+    FirmwareSbomVerifyReport, FlashManifest, FlashManifestVerifyReport, FleetHtmlArtifacts,
+    FleetMatrixReport, FleetPolicyReport, FleetSizeDiff, HARDWARE_PROOF_FORMAT,
+    HARDWARE_PROOF_VERIFY_FORMAT, HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION,
+    HardwareProofReport, HardwareProofVerifyReport, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT,
+    OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog,
+    OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
+    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
+    ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
+    SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
+    UsbMatch, WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION,
+    WEB_BUNDLE_VERSION, WebBundleManifest, WebBundleVerifyReport, build_firmware_release,
+    build_firmware_release_full, build_firmware_release_with_extras,
+    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_html,
+    build_fleet_matrix, build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle,
+    check_clip_bundle, check_flash_manifest, check_hardware_proof, check_ota_manifest,
+    check_release_verify, check_sbom, check_web_bundle, evaluate_fleet_policy,
+    firmware_calibration_bundle, firmware_clip_bundle, firmware_sbom, firmware_soak_summary,
+    firmware_web_bundle, report_cargo_sbom, report_hardware_proof, report_release_diff,
+    report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
+    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
+    verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -6207,7 +6210,45 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         let (_, _, web_man, _) = firmware_web_bundle(sp, web_src_tree, None, 4096, &Ctx::new())
             .expect("matrix web bundle");
 
-        let (rel, _) = build_firmware_release_with_extras(
+        let lock_src_dir = root.join("matrix-cargo-src");
+        std::fs::create_dir_all(&lock_src_dir).expect("mkdir lock src");
+        std::fs::write(
+            lock_src_dir.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"matrix-fw\"\nversion = \"2.1.0\"\ndependencies = [\n \"dsp-core\",\n]\n\n[[package]]\nname = \"dsp-core\"\nversion = \"0.4.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"2222222222222222222222222222222222222222222222222222222222222222\"\n",
+        )
+        .expect("write lock");
+        let lock_src_tree = Tree {
+            object: store.put_tree(&lock_src_dir).expect("put lock src").into(),
+            entries: Vec::new(),
+        };
+        let (fw_sbom_art, _) = firmware_sbom(
+            sp,
+            "matrix-fleet",
+            "2.1.0",
+            lock_src_tree.clone(),
+            "Cargo.lock",
+            rv_elf_art.clone(),
+            "riscv32imac-unknown-none-elf",
+            "rv32-soc",
+            Some(&flash_man),
+            Some(&sym_audit_rep),
+            &Ctx::new(),
+        )
+        .expect("firmware sbom");
+        let fw_sbom_ver = check_sbom(
+            sp,
+            fw_sbom_art.clone(),
+            Some(&rv_elf_art),
+            Some(lock_src_tree),
+            "Cargo.lock",
+            true,
+            true,
+            true,
+            &Ctx::new(),
+        )
+        .expect("check sbom");
+
+        let (rel, sums_art) = build_firmware_release_with_extras(
             sp,
             &bun,
             &sum,
@@ -6227,6 +6268,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
                 bloat_diff: Some(&bloat_rep),
                 bloat_diff_svg: Some(&bloat_svg),
                 symbol_audit: Some(&sym_audit_rep),
+                firmware_sbom: Some(&fw_sbom_art),
             },
             &Ctx::new(),
         )
@@ -6238,12 +6280,17 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         let (pol, _) = evaluate_fleet_policy(
             sp,
             "matrix-fleet",
-            &[rel_ver.clone(), bloat_rep.clone(), sym_audit_rep.clone()],
-            "gaia.release-verify,gaia.bloat-diff,gaia.symbol-audit",
+            &[
+                rel_ver.clone(),
+                bloat_rep.clone(),
+                sym_audit_rep.clone(),
+                fw_sbom_ver.clone(),
+            ],
+            "gaia.release-verify,gaia.bloat-diff,gaia.symbol-audit,gaia.sbom-verify",
             true,
             &Ctx::new(),
         )
-        .expect("matrix policy with bloat-diff & symbol-audit");
+        .expect("matrix policy with bloat-diff, symbol-audit & sbom-verify");
 
         let no_caps = FleetBudgetCaps {
             max_flash_growth_bytes: -1,
@@ -6320,11 +6367,45 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
         )
         .expect("fleet matrix");
 
-        (rel, rel_ver, html, mat_json, mat_md, sym_audit_rep)
+        let mut mixed_reports = vec![
+            rel_ver.clone(),
+            sym_audit_rep.clone(),
+            bloat_rep.clone(),
+            bloat_svg.clone(),
+        ];
+        if reverse_maps {
+            mixed_reports.reverse();
+        }
+        let fleet_dossier = build_fleet_html(
+            sp,
+            &mat_json,
+            &FleetHtmlArtifacts {
+                policy_report: Some(&pol),
+                target_reports: &mixed_reports,
+                sha256sums: Some(&sums_art),
+                ..Default::default()
+            },
+            &Ctx::new(),
+        )
+        .expect("fleet html executive dossier");
+
+        (
+            rel,
+            rel_ver,
+            html,
+            mat_json,
+            mat_md,
+            sym_audit_rep,
+            fw_sbom_art,
+            fw_sbom_ver,
+            fleet_dossier,
+        )
     };
 
-    let (rel_a, rv_a, html_a, mat_a, md_a, sa_a) = run(&store_a, &sa, false);
-    let (rel_b, rv_b, html_b, mat_b, md_b, sa_b) = run(&store_b, &sb, true);
+    let (rel_a, rv_a, html_a, mat_a, md_a, sa_a, sbom_a, sbom_ver_a, dossier_a) =
+        run(&store_a, &sa, false);
+    let (rel_b, rv_b, html_b, mat_b, md_b, sa_b, sbom_b, sbom_ver_b, dossier_b) =
+        run(&store_b, &sb, true);
 
     // Byte-for-byte cross-store & FanIn-order-independent reproducibility!
     assert_eq!(rel_a.object, rel_b.object);
@@ -6333,6 +6414,49 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert_eq!(mat_a.object, mat_b.object);
     assert_eq!(md_a.object, md_b.object);
     assert_eq!(sa_a.object, sa_b.object);
+    assert_eq!(sbom_a.object, sbom_b.object);
+    assert_eq!(sbom_ver_a.object, sbom_ver_b.object);
+    assert_eq!(dossier_a.object, dossier_b.object);
+
+    let cdx: FirmwareSbom = serde_json::from_slice(
+        &std::fs::read(sbom_a.object.path_in(&store_a).expect("cdx")).expect("read cdx"),
+    )
+    .expect("parse cdx");
+    assert_eq!(cdx.format, FIRMWARE_SBOM_FORMAT);
+    assert_eq!(cdx.version, FIRMWARE_SBOM_VERSION);
+    assert_eq!(cdx.bom_format, "CycloneDX");
+    assert_eq!(cdx.spec_version, "1.5");
+    assert_eq!(cdx.components.len(), 2);
+    assert_eq!(cdx.gaia.symbol_audit_passed, Some(true));
+
+    let cdx_ver: FirmwareSbomVerifyReport = serde_json::from_slice(
+        &std::fs::read(sbom_ver_a.object.path_in(&store_a).expect("cdx ver"))
+            .expect("read cdx ver"),
+    )
+    .expect("parse cdx ver");
+    assert_eq!(cdx_ver.format, FIRMWARE_SBOM_VERIFY_FORMAT);
+    assert_eq!(cdx_ver.version, FIRMWARE_SBOM_VERIFY_VERSION);
+    assert!(cdx_ver.verified);
+    assert!(cdx_ver.elf_sha256_verified);
+    assert!(cdx_ver.lockfile_verified);
+
+    let dossier_html =
+        std::fs::read_to_string(dossier_a.object.path_in(&store_a).expect("dossier"))
+            .expect("read dossier");
+    assert!(dossier_html.contains("Gaia Fleet Executive Dossier"));
+    assert!(dossier_html.contains("POLICY: PASS (4/4)"));
+    assert!(dossier_html.contains("RELEASE-VERIFY: PASS (1/1)"));
+    assert!(dossier_html.contains("SYM-AUDIT: PASS (1/1)"));
+    assert!(dossier_html.contains("BLOAT: PASS (1/1)"));
+    assert!(dossier_html.contains("Gaia ELF Flash Bloat Waterfall"));
+    assert!(dossier_html.contains("firmware-sbom.cdx.json"));
+    assert!(dossier_html.contains("cdx-sbom"));
+    assert!(!dossier_html.contains("<script"));
+    assert!(!dossier_html.contains("http://"));
+    assert!(!dossier_html.contains("https://"));
+    assert!(!dossier_html.contains("MIN (us)"));
+    assert!(!dossier_html.contains("min (us)"));
+    assert!(!dossier_html.contains(&root.display().to_string()));
 
     let sa_parsed: SymbolAuditReport = serde_json::from_slice(
         &std::fs::read(sa_a.object.path_in(&store_a).expect("sa")).expect("read sa"),
@@ -6362,10 +6486,14 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert!(rv.bloat_diff_svg_verified);
     assert!(rv.symbol_audit_verified);
     assert_eq!(rv.symbol_audit_offending_count, Some(0));
+    assert!(rv.firmware_sbom_verified);
+    assert_eq!(rv.firmware_sbom_component_count, Some(2));
 
     let html_text =
         std::fs::read_to_string(html_a.object.path_in(&store_a).expect("html")).expect("read html");
-    assert!(html_text.contains("POLICY PASS (3/3)"), "{html_text}");
+    assert!(html_text.contains("POLICY PASS (4/4)"), "{html_text}");
+    assert!(html_text.contains("CDX-SBOM: 2 components"), "{html_text}");
+    assert!(html_text.contains("CycloneDX 1.5"), "{html_text}");
     assert!(html_text.contains("BLOAT: PASS"), "{html_text}");
     assert!(
         html_text.contains("SYM-AUDIT: PASS (0 offending)"),
@@ -6492,6 +6620,18 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
     assert!(
         verify_release_dir(&tamper_audit, None, None).is_err(),
         "tampered symbol-audit.json must fail release verification"
+    );
+
+    let tamper_sbom = root.join("tamper-fw-sbom");
+    copy_rel(&tamper_sbom);
+    std::fs::write(
+        tamper_sbom.join("firmware-sbom.cdx.json"),
+        "{\"bomFormat\":\"CycloneDX\",\"corrupt\":true}",
+    )
+    .expect("tamper sbom");
+    assert!(
+        verify_release_dir(&tamper_sbom, None, None).is_err(),
+        "tampered firmware-sbom.cdx.json must fail release verification"
     );
 
     // Non-failing firmware_symbol_audit reproduces identically to check_symbol_audit on clean ELF:
