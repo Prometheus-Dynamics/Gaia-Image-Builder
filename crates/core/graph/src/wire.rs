@@ -585,7 +585,7 @@ fn rust_shape(
     let triple = if build.settings.contains_key("triple") {
         text("triple")
     } else {
-        target_triple(&board.target)?.to_string()
+        target_triple(board)?.to_string()
     };
     let cpu = if build.settings.contains_key("cpu") {
         text("cpu")
@@ -809,13 +809,14 @@ fn component_build(
     // The target, from the board, for a builder that takes one and a
     // component that does not set its own.
     if g.has_input(node, "triple") && !g.filled[node as usize].contains("triple") {
-        let triple = target_triple(&board.target).ok_or_else(|| {
+        let triple = target_triple(board).ok_or_else(|| {
             Error::at(
                 &board.file,
                 "target.arch",
                 format!(
-                    "no target triple is known for {}; set `triple` in {}'s build settings",
+                    "no target triple is known for {}; set `target.triple` in {} or `triple` in {}'s build settings",
                     board.target.arch.as_str(),
+                    board.file.display(),
                     component.name
                 ),
             )
@@ -837,7 +838,7 @@ fn component_build(
     if id == RUST_BUILD {
         let triple = match build.settings.get("triple").and_then(toml::Value::as_str) {
             Some(triple) => triple.to_string(),
-            None => target_triple(&board.target).unwrap_or_default().to_string(),
+            None => target_triple(board).unwrap_or_default().to_string(),
         };
         let made = rust_toolchain(g, component, &triple, lock, board, &step)?;
         g.edge((made, "tree"), (node, "toolchain"));
@@ -952,15 +953,19 @@ fn rust_toolchain(
     Ok(made)
 }
 
-/// The Rust target triple for a board's Linux target: static musl, so a
-/// binary needs nothing of the image's C library. None for a target with no
+/// The Rust target triple for a board's target: the board's explicit
+/// `[target].triple` when set, else static musl for a Linux target (so a
+/// binary needs nothing of the image's C library). None for a target with no
 /// such triple; the component then names its own.
-fn target_triple(target: &gaia_types::Target) -> Option<&'static str> {
+fn target_triple(board: &gaia_describe::Board) -> Option<&str> {
+    if let Some(triple) = board.target_triple.as_deref() {
+        return Some(triple);
+    }
     use gaia_types::{Arch, Os};
-    if target.os != Os::Linux {
+    if board.target.os != Os::Linux {
         return None;
     }
-    Some(match target.arch {
+    Some(match board.target.arch {
         Arch::AArch64 => "aarch64-unknown-linux-musl",
         Arch::X86_64 => "x86_64-unknown-linux-musl",
         Arch::Arm => "armv7-unknown-linux-musleabihf",

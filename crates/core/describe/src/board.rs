@@ -24,6 +24,11 @@ pub struct Board {
     pub name: String,
     pub description: Option<String>,
     pub target: Target,
+    /// Optional explicit target triple from `[target].triple` (for example,
+    /// `riscv32imac-unknown-none-elf`), used by builders when a component does
+    /// not name its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_triple: Option<String>,
     pub sources: BTreeMap<String, Source>,
     pub kernel: Option<Kernel>,
     pub bootloader: Option<Bootloader>,
@@ -333,6 +338,7 @@ struct TargetText {
     arch: Option<Arch>,
     cpu: Option<String>,
     os: Option<Os>,
+    triple: Option<String>,
 }
 
 impl Board {
@@ -387,6 +393,11 @@ impl Board {
             .name
             .ok_or_else(|| Error::new(path, "name", "missing"))?;
         let target = merged.target.unwrap_or_default();
+        if let Some(triple) = target.triple.as_deref() {
+            crate::common::rust_triple(triple)
+                .map_err(|why| Error::new(path, "target.triple", why))?;
+        }
+        let target_triple = target.triple;
         let target = Target {
             arch: target
                 .arch
@@ -400,6 +411,7 @@ impl Board {
             name,
             description: merged.description,
             target,
+            target_triple,
             sources,
             kernel: merged.kernel,
             bootloader: merged.bootloader,
@@ -570,6 +582,9 @@ fn check_refs(
     file: &BoardFile,
     sources: &BTreeMap<String, Source>,
 ) -> Result<(), Error> {
+    if let Some(triple) = file.target.as_ref().and_then(|t| t.triple.as_deref()) {
+        crate::common::rust_triple(triple).map_err(|why| Error::new(path, "target.triple", why))?;
+    }
     crate::common::check_rust_sources(path, &file.sources, false)?;
     let check = |key: &str, name: &str| check_source(path, key, name, sources.keys());
     let check_ref = |key: String, file_ref: &FileRef| match file_ref {
@@ -866,6 +881,7 @@ fn merge(board: BoardFile, family: BoardFile) -> BoardFile {
                 arch: b.arch.or(f.arch),
                 cpu: b.cpu.or(f.cpu),
                 os: b.os.or(f.os),
+                triple: b.triple.or(f.triple),
             }),
             (b, f) => b.or(f),
         },

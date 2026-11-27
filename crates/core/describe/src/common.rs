@@ -265,7 +265,7 @@ fn rust_version(text: &str) -> Result<(), String> {
 
 /// A target triple: lowercase letters, digits, `_` and `.`, in parts
 /// joined by `-`.
-fn rust_triple(text: &str) -> Result<(), String> {
+pub(crate) fn rust_triple(text: &str) -> Result<(), String> {
     let good = text.split('-').count() >= 2
         && text.split('-').all(|part| {
             !part.is_empty()

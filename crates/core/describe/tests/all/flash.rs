@@ -96,3 +96,37 @@ fn a_board_merges_flash_key_by_key_over_its_family() {
         "the family's files are kept"
     );
 }
+
+#[test]
+fn target_triple_reads_inherits_overrides_and_refuses_bad_values() {
+    let dir = files(&[
+        (
+            "family.toml",
+            "version = 1\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imc-unknown-none-elf\"\n",
+        ),
+        (
+            "inherited/board.toml",
+            "version = 1\nname = \"inherited\"\nextends = \"../family.toml\"\n",
+        ),
+        (
+            "override/board.toml",
+            "version = 1\nname = \"override\"\nextends = \"../family.toml\"\n[target]\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+        ),
+        (
+            "bad/board.toml",
+            "version = 1\nname = \"bad\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"not a triple\"\n",
+        ),
+    ]);
+    let inherited = Board::read(dir.path().join("inherited/board.toml")).expect("inherited");
+    assert_eq!(
+        inherited.target_triple.as_deref(),
+        Some("riscv32imc-unknown-none-elf")
+    );
+    let overridden = Board::read(dir.path().join("override/board.toml")).expect("overridden");
+    assert_eq!(
+        overridden.target_triple.as_deref(),
+        Some("riscv32imac-unknown-none-elf")
+    );
+    let err = Board::read(dir.path().join("bad/board.toml")).expect_err("bad triple refused");
+    assert_eq!(err.key, "target.triple", "{err}");
+}
