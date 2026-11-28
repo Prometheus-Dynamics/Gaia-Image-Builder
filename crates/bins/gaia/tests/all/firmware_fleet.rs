@@ -5516,6 +5516,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6399,6 +6400,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7404,6 +7406,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9106,6 +9109,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12640,6 +12644,66 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w vision budget");
+    std::fs::write(
+        files_dir.join("camera-integrity.json"),
+        r#"{
+  "verdict": "clean",
+  "target_period_us": 20000,
+  "window_samples": 120,
+  "windows_completed": 2,
+  "total_frames": 120,
+  "sof_skip_count": 0,
+  "frame_drop_count": 0,
+  "crc_err_count": 0,
+  "dma_underrun_count": 0,
+  "stale_frame_count": 0,
+  "drop_rate_permille": 0,
+  "crc_err_rate_permille": 0,
+  "clean_streak": 240,
+  "max_clean_streak": 240,
+  "last": {
+    "period_us": 20100,
+    "jitter_us": 100,
+    "clean": true,
+    "sof_skip": false,
+    "frame_drop": false,
+    "crc_err": false,
+    "dma_underrun": false,
+    "stale_frame": false
+  },
+  "window": {
+    "total_frames": 120,
+    "sof_skip_count": 0,
+    "frame_drop_count": 0,
+    "crc_err_count": 0,
+    "dma_underrun_count": 0,
+    "stale_frame_count": 0,
+    "drop_rate_permille": 0,
+    "crc_err_rate_permille": 0
+  },
+  "lifetime": {
+    "total_frames": 240,
+    "sof_skip_count": 0,
+    "frame_drop_count": 0,
+    "crc_err_count": 0,
+    "dma_underrun_count": 0,
+    "stale_frame_count": 0,
+    "drop_rate_permille": 0,
+    "crc_err_rate_permille": 0
+  },
+  "jitter_us": {
+    "samples": 120,
+    "avg": 110,
+    "p50": 100,
+    "p90": 180,
+    "p99": 250,
+    "max": 320,
+    "lifetime_max": 400
+  }
+}
+"#,
+    )
+    .expect("w camera integrity");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12856,12 +12920,15 @@ partition_spec = '''{part_spec}'''
         "mcu.vision_budget_report",
         "mcu.vision_budget_summary",
         "mcu.vision_budget_verify",
+        "mcu.camera_integrity_report",
+        "mcu.camera_integrity_summary",
+        "mcu.camera_integrity_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 124);
+    assert_eq!(repro_keys.len(), 127);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12873,8 +12940,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 40);
-    assert_eq!(pol.total_gates, 40);
+    assert_eq!(pol.passed_gates, 41);
+    assert_eq!(pol.total_gates, 41);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12971,7 +13038,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (40/40)"), "{html}");
+    assert!(html.contains("POLICY PASS (41/41)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13045,6 +13112,11 @@ partition_spec = '''{part_spec}'''
         ),
         "{html}"
     );
+    assert!(
+        html.contains("CAM-INT: PASS (clean, drop 0.0%, crc 0.0%, sof 0, dma 0, jP99 250 us)"),
+        "{html}"
+    );
+    assert!(html.contains("MCU Camera Frame Integrity Gate"), "{html}");
     assert!(html.contains("MCU Vision Pipeline Budget Gate"), "{html}");
     assert!(html.contains("MCU Vision Compliance Gate"));
     assert!(html.contains("MCU Fleet Health Beacons Gate"));
@@ -22316,6 +22388,324 @@ recipe = "vision-budget-proof"
     bad_min["stages"]["pose"]["min"] = serde_json::json!(1500);
     std::fs::write(
         files_dir.join("vision-budget.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_camera_integrity_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_integrity: serde_json::Value = serde_json::from_str(
+        r#"{
+  "verdict": "clean",
+  "target_period_us": 20000,
+  "window_samples": 120,
+  "windows_completed": 2,
+  "total_frames": 120,
+  "sof_skip_count": 0,
+  "frame_drop_count": 0,
+  "crc_err_count": 0,
+  "dma_underrun_count": 0,
+  "stale_frame_count": 0,
+  "drop_rate_permille": 0,
+  "crc_err_rate_permille": 0,
+  "clean_streak": 240,
+  "max_clean_streak": 240,
+  "last": {
+    "period_us": 20100,
+    "jitter_us": 100,
+    "clean": true,
+    "sof_skip": false,
+    "frame_drop": false,
+    "crc_err": false,
+    "dma_underrun": false,
+    "stale_frame": false
+  },
+  "window": {
+    "total_frames": 120,
+    "sof_skip_count": 0,
+    "frame_drop_count": 0,
+    "crc_err_count": 0,
+    "dma_underrun_count": 0,
+    "stale_frame_count": 0,
+    "drop_rate_permille": 0,
+    "crc_err_rate_permille": 0
+  },
+  "lifetime": {
+    "total_frames": 240,
+    "sof_skip_count": 0,
+    "frame_drop_count": 0,
+    "crc_err_count": 0,
+    "dma_underrun_count": 0,
+    "stale_frame_count": 0,
+    "drop_rate_permille": 0,
+    "crc_err_rate_permille": 0
+  },
+  "jitter_us": {
+    "samples": 120,
+    "avg": 110,
+    "p50": 100,
+    "p90": 180,
+    "p99": 250,
+    "max": 320,
+    "lifetime_max": 400
+  }
+}"#,
+    )
+    .expect("parse good integrity");
+    std::fs::write(
+        files_dir.join("camera-integrity.json"),
+        serde_json::to_vec_pretty(&good_integrity).expect("ser good"),
+    )
+    .expect("w good integrity");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/camera-integrity-proof.toml"),
+        r#"version = 1
+name = "camera-integrity-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-camera-integrity-gate"
+verify = "gaia.check.mcu-camera-integrity-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "camera-integrity.json"
+"art.kind" = "report"
+"gate.product" = "camera-integrity-proof"
+"gate.max_drop_rate_permille" = 0
+"gate.max_crc_err_rate_permille" = 0
+"gate.max_sof_skip_count" = 0
+"gate.max_dma_underrun_count" = 0
+"gate.max_jitter_p99_us" = 2000
+"gate.require_clean_or_degraded" = true
+"gate.fail_on_violation" = true
+"verify.max_drop_rate_permille" = 0
+"verify.max_crc_err_rate_permille" = 0
+"verify.max_sof_skip_count" = 0
+"verify.max_dma_underrun_count" = 0
+"verify.max_jitter_p99_us" = 2000
+"verify.require_clean_or_degraded" = true
+"policy.product" = "camera-integrity-proof"
+"policy.required_formats" = "gaia.mcu-camera-integrity-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "camera-integrity-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "camera-integrity-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia build")
+    };
+
+    let parse_out = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Clean pass + cross-store byte reproducibility under PATH="".
+    let res_a = run(&root.join("store-a"));
+    assert!(
+        res_a.status.success(),
+        "clean camera-integrity gate failed:\n{}",
+        String::from_utf8_lossy(&res_a.stderr)
+    );
+    let res_b = run(&root.join("store-b"));
+    assert!(
+        res_b.status.success(),
+        "second camera-integrity gate failed:\n{}",
+        String::from_utf8_lossy(&res_b.stderr)
+    );
+    let out_a = parse_out(&res_a.stdout);
+    let out_b = parse_out(&res_b.stdout);
+    for key in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must reproduce byte-for-byte"
+        );
+    }
+
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.verify"]).expect("read ver"))
+            .expect("parse ver");
+    assert_eq!(ver_json["format"], "gaia.mcu-camera-integrity-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_verdict"], "clean");
+    assert_eq!(ver_json["worst_jitter_p99_us"], 250);
+    assert_eq!(ver_json["worst_jitter_lifetime_max_us"], 400);
+    gaia_report::reject_camera_integrity_forbidden_min_keys(&ver_json, "")
+        .expect("verify receipt must have zero min keys");
+
+    // 2. Fail-closed on policy breach (faulted verdict, drops, CRC errs, SOF skips, DMA underruns, P99 jitter).
+    let mut bad_pol = good_integrity.clone();
+    bad_pol["verdict"] = serde_json::json!("faulted");
+    bad_pol["sof_skip_count"] = serde_json::json!(2);
+    bad_pol["frame_drop_count"] = serde_json::json!(6);
+    bad_pol["crc_err_count"] = serde_json::json!(6);
+    bad_pol["dma_underrun_count"] = serde_json::json!(1);
+    bad_pol["drop_rate_permille"] = serde_json::json!(50);
+    bad_pol["crc_err_rate_permille"] = serde_json::json!(50);
+    bad_pol["window"]["sof_skip_count"] = serde_json::json!(2);
+    bad_pol["window"]["frame_drop_count"] = serde_json::json!(6);
+    bad_pol["window"]["crc_err_count"] = serde_json::json!(6);
+    bad_pol["window"]["dma_underrun_count"] = serde_json::json!(1);
+    bad_pol["window"]["drop_rate_permille"] = serde_json::json!(50);
+    bad_pol["window"]["crc_err_rate_permille"] = serde_json::json!(50);
+    bad_pol["lifetime"]["sof_skip_count"] = serde_json::json!(2);
+    bad_pol["lifetime"]["frame_drop_count"] = serde_json::json!(6);
+    bad_pol["lifetime"]["crc_err_count"] = serde_json::json!(6);
+    bad_pol["lifetime"]["dma_underrun_count"] = serde_json::json!(1);
+    bad_pol["lifetime"]["drop_rate_permille"] = serde_json::json!(25);
+    bad_pol["lifetime"]["crc_err_rate_permille"] = serde_json::json!(25);
+    bad_pol["jitter_us"]["p99"] = serde_json::json!(3000);
+    bad_pol["jitter_us"]["max"] = serde_json::json!(3500);
+    bad_pol["jitter_us"]["lifetime_max"] = serde_json::json!(3500);
+    std::fs::write(
+        files_dir.join("camera-integrity.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy breach must fail");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    for expected in [
+        "require_clean_or_degraded",
+        "max_drop_rate_permille",
+        "max_crc_err_rate_permille",
+        "max_sof_skip_count",
+        "max_dma_underrun_count",
+        "max_jitter_p99_us",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in {stderr}"
+        );
+    }
+
+    // 3. Fail-closed on non-monotonic jitter percentiles (`p90 > p99`).
+    let mut bad_mono = good_integrity.clone();
+    bad_mono["jitter_us"]["p90"] = serde_json::json!(300);
+    bad_mono["jitter_us"]["p99"] = serde_json::json!(250);
+    std::fs::write(
+        files_dir.join("camera-integrity.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic jitter must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("non-monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on permille rate parity mismatch.
+    let mut bad_rate = good_integrity.clone();
+    bad_rate["frame_drop_count"] = serde_json::json!(12);
+    bad_rate["window"]["frame_drop_count"] = serde_json::json!(12);
+    bad_rate["lifetime"]["frame_drop_count"] = serde_json::json!(12);
+    std::fs::write(
+        files_dir.join("camera-integrity.json"),
+        serde_json::to_vec_pretty(&bad_rate).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-rate"));
+    assert!(!res.status.success(), "rate mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("drop_rate_permille"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_integrity;
+    bad_min["jitter_us"]["min"] = serde_json::json!(10);
+    std::fs::write(
+        files_dir.join("camera-integrity.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

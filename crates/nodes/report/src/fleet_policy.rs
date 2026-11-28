@@ -66,6 +66,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-calib-gate-verify",
     "gaia.mcu-calib-session-gate",
     "gaia.mcu-calib-session-gate-verify",
+    "gaia.mcu-camera-integrity-gate",
+    "gaia.mcu-camera-integrity-gate-verify",
     "gaia.mcu-clock-sync-gate",
     "gaia.mcu-clock-sync-gate-verify",
     "gaia.mcu-core-balance-gate",
@@ -3770,6 +3772,121 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 "verified {verdict}, util {}, p99 {p99} us, max {max} us, dom {dom}, ovr {}",
                                 crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(util),
                                 crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(ovr),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-camera-integrity-gate" => {
+            if let Err(err) =
+                crate::mcu_camera_integrity_gate::reject_camera_integrity_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let drop_pm = val
+                            .get("worst_drop_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crc_pm = val
+                            .get("worst_crc_err_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let sof = val
+                            .get("worst_sof_skip_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let dma = val
+                            .get("worst_dma_underrun_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_jitter_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{verdict}, drop {}.{}%, crc {}.{}%, sof {sof}, dma {dma}, jP99 {p99} us",
+                                drop_pm / 10,
+                                drop_pm % 10,
+                                crc_pm / 10,
+                                crc_pm % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("passed=false ({viols} violation(s))"),
+                        )
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-camera-integrity-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_camera_integrity_gate::reject_camera_integrity_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let drop_pm = val
+                            .get("worst_drop_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crc_pm = val
+                            .get("worst_crc_err_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let sof = val
+                            .get("worst_sof_skip_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let dma = val
+                            .get("worst_dma_underrun_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_jitter_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {verdict}, drop {}.{}%, crc {}.{}%, sof {sof}, dma {dma}, jP99 {p99} us",
+                                drop_pm / 10,
+                                drop_pm % 10,
+                                crc_pm / 10,
+                                crc_pm % 10,
                             ),
                         )
                     }

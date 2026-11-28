@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 44;
+const RECIPE_VERSION: u32 = 45;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -239,6 +239,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_fleet_beacons_gate: Option<&'a Value>,
     pub mcu_vision_compliance_gate: Option<&'a Value>,
     pub mcu_vision_budget_gate: Option<&'a Value>,
+    pub mcu_camera_integrity_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1576,6 +1577,44 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(util)),
             escape_html(dom),
             escape_html(&crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(ovr)),
+        );
+    }
+    if let Some(ci) = inputs.mcu_camera_integrity_gate {
+        let ok = ci.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let verdict = ci
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let drop_pm = ci
+            .get("worst_drop_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc_pm = ci
+            .get("worst_crc_err_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sof = ci
+            .get("worst_sof_skip_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dma = ci
+            .get("worst_dma_underrun_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = ci
+            .get("worst_jitter_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">CAM-INT: {txt} ({}, drop {}.{}%, crc {}.{}%, sof {sof}, dma {dma}, jP99 {p99} us)</span> ",
+            escape_html(verdict),
+            drop_pm / 10,
+            drop_pm % 10,
+            crc_pm / 10,
+            crc_pm % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -7292,6 +7331,142 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6au) MCU Camera Frame Integrity Gate
+    if let Some(ci) = inputs.mcu_camera_integrity_gate {
+        let ok = ci.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let verdict = ci
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let drop_pm = ci
+            .get("worst_drop_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc_pm = ci
+            .get("worst_crc_err_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sof = ci
+            .get("worst_sof_skip_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dma = ci
+            .get("worst_dma_underrun_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = ci
+            .get("worst_stale_frame_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let j_p99 = ci
+            .get("worst_jitter_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let j_max = ci
+            .get("worst_jitter_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let j_lmax = ci
+            .get("worst_jitter_lifetime_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let status_cls = if ok { "pass" } else { "fail" };
+        let status_txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU Camera Frame Integrity Gate <span class=\"pill {status_cls}\">{status_txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">Worst verdict: <code>{}</code> &middot; Drop rate: <code>{}.{}%</code> &middot; CRC error rate: <code>{}.{}%</code> &middot; SOF skips: <code>{sof}</code> &middot; DMA underruns: <code>{dma}</code> &middot; Stale frames: <code>{stale}</code> &middot; Jitter P99/MAX/LifeMAX: <code>{j_p99}/{j_max}/{j_lmax} us</code></p>",
+            escape_html(verdict),
+            drop_pm / 10,
+            drop_pm % 10,
+            crc_pm / 10,
+            crc_pm % 10,
+        );
+        if let Some(targets) = ci.get("targets").and_then(Value::as_array)
+            && !targets.is_empty()
+        {
+            out.push_str(
+                "<table><thead><tr><th>Target</th><th>Verdict</th><th>Frames</th><th>Drop</th><th>CRC</th><th>SOF Skip</th><th>DMA Underrun</th><th>Stale</th><th>Streak (Max)</th><th>Jitter AVG/P50/P90/P99/MAX/LifeMAX (us)</th><th>Status</th></tr></thead><tbody>\n",
+            );
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("-");
+                let tv = t.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                let frames = t.get("total_frames").and_then(Value::as_u64).unwrap_or(0);
+                let td_pm = t
+                    .get("drop_rate_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let td_cnt = t
+                    .get("frame_drop_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tc_pm = t
+                    .get("crc_err_rate_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tc_cnt = t.get("crc_err_count").and_then(Value::as_u64).unwrap_or(0);
+                let t_sof = t.get("sof_skip_count").and_then(Value::as_u64).unwrap_or(0);
+                let t_dma = t
+                    .get("dma_underrun_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let t_stale = t
+                    .get("stale_frame_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let t_streak = t.get("clean_streak").and_then(Value::as_u64).unwrap_or(0);
+                let t_mstreak = t
+                    .get("max_clean_streak")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let jit = t.get("jitter_us");
+                let j_avg = jit
+                    .and_then(|j| j.get("avg"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let j_p50 = jit
+                    .and_then(|j| j.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let j_p90 = jit
+                    .and_then(|j| j.get("p90"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tj_p99 = jit
+                    .and_then(|j| j.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tj_max = jit
+                    .and_then(|j| j.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tj_lmax = jit
+                    .and_then(|j| j.get("lifetime_max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let row_ok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let r_cls = if row_ok { "pass" } else { "fail" };
+                let r_txt = if row_ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{frames}</td><td>{}.{}% ({td_cnt})</td><td>{}.{}% ({tc_cnt})</td><td>{t_sof}</td><td>{t_dma}</td><td>{t_stale}</td><td>{t_streak} ({t_mstreak})</td><td>{j_avg}/{j_p50}/{j_p90}/{tj_p99}/{tj_max}/{tj_lmax}</td><td><span class=\"pill {r_cls}\">{r_txt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tv),
+                    td_pm / 10,
+                    td_pm % 10,
+                    tc_pm / 10,
+                    tc_pm % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -7373,7 +7548,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_work_scheduler_gate,
         mcu_fleet_beacons_gate,
         mcu_vision_compliance_gate,
-        mcu_vision_budget_gate
+        mcu_vision_budget_gate,
+        mcu_camera_integrity_gate
     ),
     outputs(html)
 )]
@@ -7433,6 +7609,7 @@ pub fn report_release_html(
     mcu_fleet_beacons_gate: Option<&Artifact>,
     mcu_vision_compliance_gate: Option<&Artifact>,
     mcu_vision_budget_gate: Option<&Artifact>,
+    mcu_camera_integrity_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -7502,6 +7679,7 @@ pub fn report_release_html(
     let fb_obj = opt_obj("mcu_fleet_beacons_gate", mcu_fleet_beacons_gate)?;
     let vc_obj = opt_obj("mcu_vision_compliance_gate", mcu_vision_compliance_gate)?;
     let vb_obj = opt_obj("mcu_vision_budget_gate", mcu_vision_budget_gate)?;
+    let ci_obj = opt_obj("mcu_camera_integrity_gate", mcu_camera_integrity_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -7659,6 +7837,9 @@ pub fn report_release_html(
     }
     if let Some(o) = vb_obj {
         key = key.input("mcu_vision_budget_gate", o.digest);
+    }
+    if let Some(o) = ci_obj {
+        key = key.input("mcu_camera_integrity_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -8397,6 +8578,17 @@ pub fn report_release_html(
                 crate::mcu_vision_budget_gate::reject_vision_budget_forbidden_min_keys(vb, "")
                     .map_err(fail)?;
             }
+            let ci_val = load_checked_json(
+                "mcu_camera_integrity_gate",
+                ci_obj,
+                "gaia.mcu-camera-integrity-gate",
+            )?;
+            if let Some(ref ci) = ci_val {
+                crate::mcu_camera_integrity_gate::reject_camera_integrity_forbidden_min_keys(
+                    ci, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -8462,6 +8654,7 @@ pub fn report_release_html(
                 mcu_fleet_beacons_gate: fb_val.as_ref(),
                 mcu_vision_compliance_gate: vc_val.as_ref(),
                 mcu_vision_budget_gate: vb_val.as_ref(),
+                mcu_camera_integrity_gate: ci_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -9950,6 +10143,42 @@ mod tests {
                 )
                 .expect("vision budget json"),
             ),
+            mcu_camera_integrity_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-camera-integrity-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "passed": true,
+                        "worst_verdict": "clean",
+                        "worst_drop_rate_permille": 0,
+                        "worst_crc_err_rate_permille": 0,
+                        "worst_sof_skip_count": 0,
+                        "worst_dma_underrun_count": 0,
+                        "worst_stale_frame_count": 0,
+                        "worst_jitter_p99_us": 250,
+                        "worst_jitter_max_us": 320,
+                        "worst_jitter_lifetime_max_us": 400,
+                        "targets": [{
+                            "target": "camera",
+                            "verdict": "clean",
+                            "total_frames": 120,
+                            "drop_rate_permille": 0,
+                            "frame_drop_count": 0,
+                            "crc_err_rate_permille": 0,
+                            "crc_err_count": 0,
+                            "sof_skip_count": 0,
+                            "dma_underrun_count": 0,
+                            "stale_frame_count": 0,
+                            "clean_streak": 240,
+                            "max_clean_streak": 240,
+                            "jitter_us": { "samples": 120, "avg": 110, "p50": 100, "p90": 180, "p99": 250, "max": 320, "lifetime_max": 400 },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("camera integrity json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -10013,6 +10242,10 @@ mod tests {
         assert!(html.contains(
             "BUDGET: PASS (on_budget, util 62.0%, p99 12400 us, max 12800 us, dom detect, ovr 0.0%)"
         ));
+        assert!(
+            html.contains("CAM-INT: PASS (clean, drop 0.0%, crc 0.0%, sof 0, dma 0, jP99 250 us)")
+        );
+        assert!(html.contains("MCU Camera Frame Integrity Gate"));
         assert!(html.contains("MCU Vision Pipeline Budget Gate"));
         assert!(html.contains("MCU Vision Compliance Gate"));
         assert!(html.contains("MCU Fleet Health Beacons Gate"));
@@ -10192,6 +10425,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

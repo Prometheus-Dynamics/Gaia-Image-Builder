@@ -37,6 +37,7 @@ mod mcu_alert_gate;
 mod mcu_budget_diff;
 mod mcu_calib_gate;
 mod mcu_calib_session_gate;
+mod mcu_camera_integrity_gate;
 mod mcu_clock_sync_gate;
 mod mcu_core_balance_gate;
 mod mcu_dma_contention_gate;
@@ -186,6 +187,15 @@ pub use mcu_calib_session_gate::{
     fmt_dist_x10000_4dp, fmt_focal_x10_1dp, fmt_grid_mask_hex, fmt_reproj_mpx_3dp,
     reject_calib_session_forbidden_min_keys, render_mcu_calib_session_gate_markdown,
     report_mcu_calib_session_gate, verify_mcu_calib_session_gate_bytes,
+};
+pub use mcu_camera_integrity_gate::{
+    CameraIntegrityLastSnapshot, CameraIntegrityWindowCounts, CameraJitterStats,
+    MCU_CAMERA_INTEGRITY_GATE_FORMAT, MCU_CAMERA_INTEGRITY_GATE_VERIFY_FORMAT,
+    MCU_CAMERA_INTEGRITY_GATE_VERSION, McuCameraIntegrityGateReport,
+    McuCameraIntegrityGateVerifyReceipt, McuCameraIntegrityPolicy, McuCameraIntegrityTargetReport,
+    check_mcu_camera_integrity_gate, evaluate_mcu_camera_integrity_payload,
+    reject_camera_integrity_forbidden_min_keys, render_mcu_camera_integrity_markdown,
+    report_mcu_camera_integrity_gate, verify_mcu_camera_integrity_gate_report,
 };
 pub use mcu_clock_sync_gate::{
     ClockSyncLockState, ClockSyncWindowUs, MCU_CLOCK_SYNC_GATE_FORMAT,
@@ -514,7 +524,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 92] = [
+pub const NODES: [&NodeRecord; 94] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -550,6 +560,8 @@ pub const NODES: [&NodeRecord; 92] = [
     &mcu_calib_gate::CHECK_MCU_CALIB_GATE_NODE,
     &mcu_calib_session_gate::REPORT_MCU_CALIB_SESSION_GATE_NODE,
     &mcu_calib_session_gate::CHECK_MCU_CALIB_SESSION_GATE_NODE,
+    &mcu_camera_integrity_gate::REPORT_MCU_CAMERA_INTEGRITY_GATE_NODE,
+    &mcu_camera_integrity_gate::CHECK_MCU_CAMERA_INTEGRITY_GATE_NODE,
     &mcu_clock_sync_gate::REPORT_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_core_balance_gate::REPORT_MCU_CORE_BALANCE_GATE_NODE,
