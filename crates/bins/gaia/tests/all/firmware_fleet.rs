@@ -5502,6 +5502,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6385,6 +6386,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7376,6 +7378,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9064,6 +9067,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11773,6 +11777,68 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("calib session json"),
     )
     .expect("w calib session");
+    std::fs::write(
+        files_dir.join("power-rails.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "total_power_mw": 3450,
+                    "poe_class_budget_mw": 12950,
+                    "faulted_rail_mask": 0,
+                    "brownout_imminent": false,
+                    "brownout_events": 0,
+                    "rails": [
+                        {
+                            "name": "5V_IN",
+                            "critical": true,
+                            "nominal_mv": 5000,
+                            "lowest_mv": 4940,
+                            "peak_mv": 5040,
+                            "undervolt_floor_mv": 4750,
+                            "overvolt_ceiling_mv": 5250,
+                            "power_mw": { "avg": 3400, "p50": 3380, "p90": 3510, "p99": 3580, "max": 3620 },
+                            "health": "nominal"
+                        }
+                    ]
+                },
+                {
+                    "label": "node-b",
+                    "total_power_mw": 4120,
+                    "poe_class_budget_mw": 12950,
+                    "faulted_rail_mask": "0x00000000",
+                    "brownout_imminent": false,
+                    "brownout_events": 0,
+                    "rails": [
+                        {
+                            "name": "3V3_SOC",
+                            "critical": true,
+                            "nominal_mv": 3300,
+                            "lowest_mv": 3240,
+                            "peak_mv": 3330,
+                            "undervolt_floor_mv": 3135,
+                            "overvolt_ceiling_mv": 3465,
+                            "power_mw": { "avg": 1720, "p50": 1700, "p90": 1820, "p99": 1890, "max": 1920 },
+                            "health": "nominal"
+                        },
+                        {
+                            "name": "5V_IN",
+                            "critical": true,
+                            "nominal_mv": 5000,
+                            "lowest_mv": 4910,
+                            "peak_mv": 5060,
+                            "undervolt_floor_mv": 4750,
+                            "overvolt_ceiling_mv": 5250,
+                            "power_mw": { "avg": 2150, "p50": 2120, "p90": 2250, "p99": 2340, "max": 2400 },
+                            "health": "nominal"
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("power rails json"),
+    )
+    .expect("w power rails");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11947,12 +12013,15 @@ partition_spec = '''{part_spec}'''
         "mcu.calib_session_report",
         "mcu.calib_session_summary",
         "mcu.calib_session_verify",
+        "mcu.power_rails_report",
+        "mcu.power_rails_summary",
+        "mcu.power_rails_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 82);
+    assert_eq!(repro_keys.len(), 85);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11964,8 +12033,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 26);
-    assert_eq!(pol.total_gates, 26);
+    assert_eq!(pol.passed_gates, 27);
+    assert_eq!(pol.total_gates, 27);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12062,7 +12131,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (26/26)"), "{html}");
+    assert!(html.contains("POLICY PASS (27/27)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12085,6 +12154,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
     assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
     assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
+    assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
+    assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
     assert!(html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate"));
     assert!(html.contains("Active Diagnostic Alert Readiness Gate"));
     assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
@@ -17220,6 +17291,272 @@ recipe = "calib-session-gate-proof"
     bad_min["targets"][0]["min_shots"] = serde_json::json!(10);
     std::fs::write(
         files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_power_rails_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_rails = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-a",
+                "total_power_mw": 3450,
+                "poe_class_budget_mw": 12950,
+                "faulted_rail_mask": 0,
+                "brownout_imminent": false,
+                "brownout_events": 0,
+                "rails": [
+                    {
+                        "name": "5V_IN",
+                        "critical": true,
+                        "nominal_mv": 5000,
+                        "lowest_mv": 4940,
+                        "peak_mv": 5040,
+                        "undervolt_floor_mv": 4750,
+                        "overvolt_ceiling_mv": 5250,
+                        "power_mw": { "avg": 3400, "p50": 3380, "p90": 3510, "p99": 3580, "max": 3620 },
+                        "health": "nominal"
+                    }
+                ]
+            },
+            {
+                "label": "node-b",
+                "total_power_mw": 4120,
+                "poe_class_budget_mw": 12950,
+                "faulted_rail_mask": "0x00000000",
+                "brownout_imminent": false,
+                "brownout_events": 0,
+                "rails": [
+                    {
+                        "name": "3V3_SOC",
+                        "critical": true,
+                        "nominal_mv": 3300,
+                        "lowest_mv": 3240,
+                        "peak_mv": 3330,
+                        "undervolt_floor_mv": 3135,
+                        "overvolt_ceiling_mv": 3465,
+                        "power_mw": { "avg": 1720, "p50": 1700, "p90": 1820, "p99": 1890, "max": 1920 },
+                        "health": "nominal"
+                    },
+                    {
+                        "name": "5V_IN",
+                        "critical": true,
+                        "nominal_mv": 5000,
+                        "lowest_mv": 4910,
+                        "peak_mv": 5060,
+                        "undervolt_floor_mv": 4750,
+                        "overvolt_ceiling_mv": 5250,
+                        "power_mw": { "avg": 2150, "p50": 2120, "p90": 2250, "p99": 2340, "max": 2400 },
+                        "health": "nominal"
+                    }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("power-rails.json"),
+        serde_json::to_vec_pretty(&good_rails).expect("rails json"),
+    )
+    .expect("w rails");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/power-rails-gate-proof.toml"),
+        r#"version = 1
+name = "power-rails-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-power-rails-gate"
+verify = "gaia.check.mcu-power-rails-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "power-rails.json"
+"art.kind" = "report"
+"gate.product" = "rails-demo"
+"gate.max_poe_utilization_permille" = 850
+"gate.require_zero_faulted_rails" = true
+"gate.require_zero_brownouts" = true
+"gate.fail_on_violation" = true
+"verify.max_poe_utilization_permille" = 850
+"verify.require_zero_faulted_rails" = true
+"verify.require_zero_brownouts" = true
+"policy.product" = "rails-demo"
+"policy.required_formats" = "gaia.mcu-power-rails-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.power_rails_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "power-rails-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "power-rails-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean power-rails gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on PoE budget overrun, non-zero faulted mask, brownout events, and faulted health.
+    let mut bad_poe = good_rails.clone();
+    bad_poe["targets"][0]["total_power_mw"] = serde_json::json!(11500);
+    bad_poe["targets"][0]["faulted_rail_mask"] = serde_json::json!("0x00000001");
+    bad_poe["targets"][0]["brownout_events"] = serde_json::json!(1);
+    bad_poe["targets"][0]["brownout_imminent"] = serde_json::json!(true);
+    bad_poe["targets"][0]["rails"][0]["health"] = serde_json::json!("brownout");
+    std::fs::write(
+        files_dir.join("power-rails.json"),
+        serde_json::to_vec_pretty(&bad_poe).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-poe"));
+    assert!(!res.status.success(), "PoE/fault/brownout must fail");
+    let err_poe = String::from_utf8_lossy(&res.stderr);
+    assert!(err_poe.contains("PoE utilization"), "{err_poe}");
+    assert!(err_poe.contains("faulted_rail_mask"), "{err_poe}");
+    assert!(err_poe.contains("brownout event"), "{err_poe}");
+    assert!(err_poe.contains("brownout_imminent=true"), "{err_poe}");
+    assert!(err_poe.contains("health is `brownout`"), "{err_poe}");
+
+    // 3. Fail-closed on per-rail undervolt droop & overvolt spike.
+    let mut bad_v = good_rails.clone();
+    bad_v["targets"][1]["rails"][0]["lowest_mv"] = serde_json::json!(3020);
+    bad_v["targets"][1]["rails"][1]["peak_mv"] = serde_json::json!(5340);
+    std::fs::write(
+        files_dir.join("power-rails.json"),
+        serde_json::to_vec_pretty(&bad_v).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-v"));
+    assert!(!res.status.success(), "undervolt/overvolt must fail");
+    let err_v = String::from_utf8_lossy(&res.stderr);
+    assert!(err_v.contains("below undervolt_floor_mv"), "{err_v}");
+    assert!(err_v.contains("exceeds overvolt_ceiling_mv"), "{err_v}");
+
+    // 4. Fail-closed on non-monotonic power_mw window.
+    let mut bad_win = good_rails.clone();
+    bad_win["targets"][0]["rails"][0]["power_mw"]["p99"] = serde_json::json!(3700);
+    std::fs::write(
+        files_dir.join("power-rails.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic power_mw must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_rails;
+    bad_min["targets"][0]["rails"][0]["min_mv"] = serde_json::json!(4900);
+    std::fs::write(
+        files_dir.join("power-rails.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

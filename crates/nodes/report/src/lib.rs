@@ -46,6 +46,7 @@ mod mcu_link_health_gate;
 mod mcu_nvram_health_gate;
 mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
+mod mcu_power_rails_gate;
 mod mcu_quad_stability_gate;
 mod mcu_thermal_power_gate;
 mod mcu_watchdog_gate;
@@ -249,6 +250,15 @@ pub use mcu_ota_rollout_gate::{
     render_mcu_ota_rollout_gate_markdown, report_mcu_ota_rollout_gate,
     verify_mcu_ota_rollout_gate_bytes,
 };
+pub use mcu_power_rails_gate::{
+    MCU_POWER_RAILS_GATE_FORMAT, MCU_POWER_RAILS_GATE_VERIFY_FORMAT,
+    MCU_POWER_RAILS_GATE_VERIFY_VERSION, MCU_POWER_RAILS_GATE_VERSION, McuPowerRailEntry,
+    McuPowerRailsCeilings, McuPowerRailsGateReport, McuPowerRailsGateVerifyReport,
+    McuPowerRailsRow, PowerRailHealth, PowerRailWindowMw, check_mcu_power_rails_gate,
+    compute_poe_utilization_permille, evaluate_mcu_power_rails_gate, fmt_poe_permille_1dp,
+    fmt_rail_mask_hex, reject_power_rails_forbidden_min_keys, render_mcu_power_rails_gate_markdown,
+    report_mcu_power_rails_gate, verify_mcu_power_rails_gate_bytes,
+};
 pub use mcu_quad_stability_gate::{
     MCU_QUAD_STABILITY_GATE_FORMAT, MCU_QUAD_STABILITY_GATE_VERIFY_FORMAT,
     MCU_QUAD_STABILITY_GATE_VERIFY_VERSION, MCU_QUAD_STABILITY_GATE_VERSION,
@@ -370,7 +380,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 64] = [
+pub const NODES: [&NodeRecord; 66] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -424,6 +434,8 @@ pub const NODES: [&NodeRecord; 64] = [
     &mcu_optics_gate::CHECK_MCU_OPTICS_GATE_NODE,
     &mcu_ota_rollout_gate::REPORT_MCU_OTA_ROLLOUT_GATE_NODE,
     &mcu_ota_rollout_gate::CHECK_MCU_OTA_ROLLOUT_GATE_NODE,
+    &mcu_power_rails_gate::REPORT_MCU_POWER_RAILS_GATE_NODE,
+    &mcu_power_rails_gate::CHECK_MCU_POWER_RAILS_GATE_NODE,
     &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_thermal_power_gate::REPORT_MCU_THERMAL_POWER_GATE_NODE,

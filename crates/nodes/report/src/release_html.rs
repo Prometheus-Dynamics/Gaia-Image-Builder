@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 30;
+const RECIPE_VERSION: u32 = 31;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -225,6 +225,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_nvram_health_gate: Option<&'a Value>,
     pub mcu_alert_gate: Option<&'a Value>,
     pub mcu_calib_session_gate: Option<&'a Value>,
+    pub mcu_power_rails_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1020,6 +1021,33 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">CALIB-SES: {txt} ({cells}/48 cells, {shots} shots, RMS {}, MAX {})</span> ",
             escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rms)),
             escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(max))
+        );
+    }
+    if let Some(pr) = inputs.mcu_power_rails_gate {
+        let ok = pr.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && pr.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let pwr = pr
+            .get("worst_total_power_mw")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let util = pr
+            .get("worst_poe_utilization_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faulted = pr
+            .get("total_faulted_rails")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bo = pr
+            .get("total_brownout_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">RAILS: {txt} ({pwr}mW, PoE {}, {faulted} faulted, {bo} bo)</span> ",
+            escape_html(&crate::mcu_power_rails_gate::fmt_poe_permille_1dp(util))
         );
     }
     out.push_str("</div></header>\n");
@@ -4665,6 +4693,113 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ag) Multi-Rail Power, Brownout & PoE Budget Readiness Gate
+    if let Some(pr) = inputs.mcu_power_rails_gate {
+        let ok = pr.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && pr.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let tcount = pr.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let rcount = pr.get("total_rails").and_then(Value::as_u64).unwrap_or(0);
+        let faulted = pr
+            .get("total_faulted_rails")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let pwr = pr
+            .get("worst_total_power_mw")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let util = pr
+            .get("worst_poe_utilization_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = pr
+            .get("combined_faulted_rail_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bo = pr
+            .get("total_brownout_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let health = pr
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("nominal");
+        out.push_str("<section class=\"card\">\n<h2>Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate (<code>gaia.mcu-power-rails-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> &nbsp; Targets: <code>{tcount}</code> &nbsp; Rails: <code>{rcount}</code> &nbsp; Faulted: <code>{faulted}</code> &nbsp; Worst Power: <code>{pwr} mW</code> &nbsp; PoE Util: <code>{}</code> &nbsp; Fault Mask: <code>{}</code> &nbsp; Brownouts: <code>{bo}</code> &nbsp; Health: <code>{}</code></p>",
+            escape_html(&crate::mcu_power_rails_gate::fmt_poe_permille_1dp(util)),
+            escape_html(&crate::mcu_power_rails_gate::fmt_rail_mask_hex(mask)),
+            escape_html(health)
+        );
+        if let Some(targets) = pr.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Rail</th><th class=\"num\">Nom (mV)</th><th class=\"num\">Lowest / Peak (mV)</th><th class=\"num\">Floor / Ceil (mV)</th><th class=\"num\">Power P50 / P99 / MAX (mW)</th><th class=\"num\">PoE Util</th><th>Health</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let rutil = row
+                    .get("poe_utilization_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let util_s = crate::mcu_power_rails_gate::fmt_poe_permille_1dp(rutil);
+                if let Some(rails) = row.get("rails").and_then(Value::as_array) {
+                    for rail in rails {
+                        let rname = rail.get("name").and_then(Value::as_str).unwrap_or("?");
+                        let nom = rail.get("nominal_mv").and_then(Value::as_u64).unwrap_or(0);
+                        let low = rail.get("lowest_mv").and_then(Value::as_u64).unwrap_or(0);
+                        let peak = rail.get("peak_mv").and_then(Value::as_u64).unwrap_or(0);
+                        let floor = rail
+                            .get("undervolt_floor_mv")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ceil = rail
+                            .get("overvolt_ceiling_mv")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let pw = rail.get("power_mw");
+                        let p50 = pw
+                            .and_then(|w| w.get("p50"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = pw
+                            .and_then(|w| w.get("p99"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let pmax = pw
+                            .and_then(|w| w.get("max"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let rhealth = rail
+                            .get("health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("nominal");
+                        let rok = rail.get("passed").and_then(Value::as_bool).unwrap_or(false)
+                            && row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                        let rcls = if rok { "pass" } else { "fail" };
+                        let rtxt = if rok { "PASS" } else { "FAIL" };
+                        let bounds = match (floor, ceil) {
+                            (0, 0) => "- / -".to_string(),
+                            (f, 0) => format!("{f} / -"),
+                            (0, c) => format!("- / {c}"),
+                            (f, c) => format!("{f} / {c}"),
+                        };
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{nom}</td><td class=\"num\">{low} / {peak}</td><td class=\"num\">{}</td><td class=\"num\">{p50} / {p99} / {pmax}</td><td class=\"num\"><code>{}</code></td><td><code>{}</code></td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                            escape_html(label),
+                            escape_html(rname),
+                            escape_html(&bounds),
+                            escape_html(&util_s),
+                            escape_html(rhealth)
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4732,7 +4867,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_thermal_power_gate,
         mcu_nvram_health_gate,
         mcu_alert_gate,
-        mcu_calib_session_gate
+        mcu_calib_session_gate,
+        mcu_power_rails_gate
     ),
     outputs(html)
 )]
@@ -4778,6 +4914,7 @@ pub fn report_release_html(
     mcu_nvram_health_gate: Option<&Artifact>,
     mcu_alert_gate: Option<&Artifact>,
     mcu_calib_session_gate: Option<&Artifact>,
+    mcu_power_rails_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4833,6 +4970,7 @@ pub fn report_release_html(
     let nvram_health_obj = opt_obj("mcu_nvram_health_gate", mcu_nvram_health_gate)?;
     let alert_obj = opt_obj("mcu_alert_gate", mcu_alert_gate)?;
     let calib_session_obj = opt_obj("mcu_calib_session_gate", mcu_calib_session_gate)?;
+    let power_rails_obj = opt_obj("mcu_power_rails_gate", mcu_power_rails_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4948,6 +5086,9 @@ pub fn report_release_html(
     }
     if let Some(o) = calib_session_obj {
         key = key.input("mcu_calib_session_gate", o.digest);
+    }
+    if let Some(o) = power_rails_obj {
+        key = key.input("mcu_power_rails_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -5558,6 +5699,15 @@ pub fn report_release_html(
                 crate::mcu_calib_session_gate::reject_calib_session_forbidden_min_keys(cs, "")
                     .map_err(fail)?;
             }
+            let power_rails_val = load_checked_json(
+                "mcu_power_rails_gate",
+                power_rails_obj,
+                "gaia.mcu-power-rails-gate",
+            )?;
+            if let Some(ref pr) = power_rails_val {
+                crate::mcu_power_rails_gate::reject_power_rails_forbidden_min_keys(pr, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -5609,6 +5759,7 @@ pub fn report_release_html(
                 mcu_nvram_health_gate: nvram_health_val.as_ref(),
                 mcu_alert_gate: alert_val.as_ref(),
                 mcu_calib_session_gate: calib_session_val.as_ref(),
+                mcu_power_rails_gate: power_rails_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -6473,6 +6624,54 @@ mod tests {
                 )
                 .expect("calib session json"),
             ),
+            mcu_power_rails_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-power-rails-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 2,
+                        "passed_targets": 2,
+                        "failed_targets": 0,
+                        "total_rails": 3,
+                        "total_faulted_rails": 0,
+                        "worst_total_power_mw": 4120,
+                        "worst_poe_utilization_permille": 318,
+                        "combined_faulted_rail_mask": 0,
+                        "total_brownout_events": 0,
+                        "worst_health": "nominal",
+                        "targets": [{
+                            "label": "node-b",
+                            "total_power_mw": 4120,
+                            "poe_class_budget_mw": 12950,
+                            "poe_utilization_permille": 318,
+                            "faulted_rail_mask": 0,
+                            "brownout_imminent": false,
+                            "brownout_events": 0,
+                            "worst_health": "nominal",
+                            "rail_count": 2,
+                            "faulted_rail_count": 0,
+                            "passed": true,
+                            "rails": [{
+                                "name": "3V3_SOC",
+                                "critical": true,
+                                "nominal_mv": 3300,
+                                "lowest_mv": 3240,
+                                "peak_mv": 3330,
+                                "undervolt_floor_mv": 3135,
+                                "overvolt_ceiling_mv": 3465,
+                                "power_mw": { "avg": 1720, "p50": 1700, "p90": 1820, "p99": 1890, "max": 1920 },
+                                "health": "nominal",
+                                "passed": true
+                            }]
+                        }]
+                    }"#,
+                )
+                .expect("power rails json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -6504,6 +6703,8 @@ mod tests {
         assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
         assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
         assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
+        assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
+        assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
         assert!(
             html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate")
         );
@@ -6667,6 +6868,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
