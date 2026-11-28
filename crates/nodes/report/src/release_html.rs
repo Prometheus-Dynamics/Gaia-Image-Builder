@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 11;
+const RECIPE_VERSION: u32 = 12;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -71,10 +71,15 @@ th{color:var(--muted);font-weight:600;white-space:nowrap}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.84em;background:#0b0f14;padding:1px 5px;border-radius:4px;border:1px solid #21262d}
 .bar{display:flex;height:12px;min-width:120px;background:#0b0f14;border:1px solid var(--border);border-radius:4px;overflow:hidden}
-.bar .s-text{background:var(--text-seg)}
-.bar .s-rodata{background:var(--rodata-seg)}
-.bar .s-data{background:var(--data-seg)}
-.bar .s-bss{background:var(--bss-seg)}
+.bar-lg{display:flex;height:22px;width:100%;background:#0b0f14;border:1px solid var(--border);border-radius:6px;overflow:hidden;margin:10px 0}
+.bar .s-text,.bar-lg .s-text{background:var(--text-seg)}
+.bar .s-rodata,.bar-lg .s-rodata{background:var(--rodata-seg)}
+.bar .s-data,.bar-lg .s-data{background:var(--data-seg)}
+.bar .s-bss,.bar-lg .s-bss{background:var(--bss-seg)}
+.bar .s-pass,.bar-lg .s-pass{background:var(--pass)}
+.bar .s-warn,.bar-lg .s-warn{background:var(--warn)}
+.bar .s-fail,.bar-lg .s-fail{background:var(--fail)}
+.bar .s-free,.bar-lg .s-free{background:#21262d}
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:.8rem;color:var(--muted);margin-bottom:10px}
 .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
 .note{color:var(--muted);font-size:.84rem;margin:6px 0 0 0}
@@ -183,6 +188,10 @@ pub struct ReleaseHtmlInputs<'a> {
     pub stack_budget: Option<&'a Value>,
     pub stack_budget_svg: Option<&'a str>,
     pub elf_strings_audit: Option<&'a Value>,
+    pub partition_table: Option<&'a Value>,
+    pub mcu_image_pack: Option<&'a Value>,
+    pub flash_image_compose: Option<&'a Value>,
+    pub ota_sector_diff: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1712,6 +1721,392 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6j) Flash Partition Layout Bar (`gaia.partition-table` v1)
+    if let Some(pt) = inputs.partition_table {
+        let profile = pt.get("profile").and_then(Value::as_str).unwrap_or("mcu");
+        let flash_sz = pt
+            .get("flash_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let used = pt.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let tail_free = pt
+            .get("tail_free_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ab_ota = pt
+            .get("ab_ota_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let ota_cnt = pt
+            .get("ota_slot_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let md5 = pt.get("table_md5").and_then(Value::as_str).unwrap_or("-");
+        let sha = pt.get("bin_sha256").and_then(Value::as_str).unwrap_or("-");
+        let crc = pt.get("bin_crc32c").and_then(Value::as_str).unwrap_or("-");
+        let ab_cls = if ab_ota { "pass" } else { "info" };
+        let ab_txt = if ab_ota {
+            format!("A/B OTA ({ota_cnt} slots)")
+        } else {
+            format!("OTA slots: {ota_cnt}")
+        };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Flash Partition Layout (<code>gaia.partition-table</code> v1: <code>{}</code>) <span class=\"pill {ab_cls}\">{ab_txt}</span></h2>",
+            escape_html(profile)
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Flash: {} | Allocated: {} | Tail Free: {} | MD5: <code>{}</code> | SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
+            escape_html(&fmt_bytes(flash_sz)),
+            escape_html(&fmt_bytes(used)),
+            escape_html(&fmt_bytes(tail_free)),
+            escape_html(md5),
+            escape_html(short_sha(sha)),
+            escape_html(crc)
+        );
+        out.push_str("<div class=\"legend\"><span><i class=\"swatch\" style=\"background:var(--text-seg)\"></i>app/OTA</span><span><i class=\"swatch\" style=\"background:var(--data-seg)\"></i>otadata</span><span><i class=\"swatch\" style=\"background:var(--bss-seg)\"></i>readonly/web</span><span><i class=\"swatch\" style=\"background:var(--rodata-seg)\"></i>data/nvs</span><span><i class=\"swatch\" style=\"background:#21262d\"></i>unallocated</span></div>\n");
+        if let Some(parts) = pt.get("partitions").and_then(Value::as_array)
+            && flash_sz > 0
+        {
+            out.push_str("<div class=\"bar-lg\">");
+            for p in parts {
+                let name = p.get("name").and_then(Value::as_str).unwrap_or("?");
+                let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
+                let sub = p.get("subtype").and_then(Value::as_str).unwrap_or("");
+                let sz = p.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let flags = p
+                    .get("flag_names")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                let cls = if kind == "app" {
+                    "s-text"
+                } else if sub == "ota" {
+                    "s-data"
+                } else if flags.contains("readonly") {
+                    "s-bss"
+                } else {
+                    "s-rodata"
+                };
+                let w = pct_width(sz, flash_sz);
+                let _ = write!(
+                    out,
+                    "<span class=\"{cls}\" style=\"width:{w:.2}%\" title=\"{}: {}\"></span>",
+                    escape_html(name),
+                    escape_html(&fmt_bytes(sz))
+                );
+            }
+            if tail_free > 0 {
+                let w = pct_width(tail_free, flash_sz);
+                let _ = write!(
+                    out,
+                    "<span class=\"s-free\" style=\"width:{w:.2}%\" title=\"unallocated: {}\"></span>",
+                    escape_html(&fmt_bytes(tail_free))
+                );
+            }
+            out.push_str("</div>\n");
+            out.push_str("<table><thead><tr><th>Name</th><th>Type/SubType</th><th>Offset</th><th class=\"num\">Size</th><th>Flags</th></tr></thead><tbody>\n");
+            for p in parts {
+                let name = p.get("name").and_then(Value::as_str).unwrap_or("-");
+                let kind = p.get("kind").and_then(Value::as_str).unwrap_or("-");
+                let sub = p.get("subtype").and_then(Value::as_str).unwrap_or("-");
+                let off = p.get("offset_hex").and_then(Value::as_str).unwrap_or("-");
+                let sz = p.get("size_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let flags = p
+                    .get("flag_names")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        let v: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                        if v.is_empty() {
+                            "-".to_string()
+                        } else {
+                            v.join(",")
+                        }
+                    })
+                    .unwrap_or_else(|| "-".into());
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}/{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td><code>{}</code></td></tr>",
+                    escape_html(name),
+                    escape_html(kind),
+                    escape_html(sub),
+                    escape_html(off),
+                    escape_html(&fmt_bytes(sz)),
+                    escape_html(&flags)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
+    // 6k) MCU Flash / SRAM / PSRAM Budget Headroom Bars (`gaia.mcu-ota-bundle` v1)
+    if let Some(pack) = inputs.mcu_image_pack {
+        let profile = pack.get("profile").and_then(Value::as_str).unwrap_or("mcu");
+        let mode = pack
+            .get("web_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("paired");
+        let passed = pack.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let bsha = pack
+            .get("bundle_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let bcrc = pack
+            .get("bundle_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let sym_ok = pack
+            .get("symbol_hygiene")
+            .and_then(|s| s.get("passed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sym_off = pack
+            .get("symbol_hygiene")
+            .and_then(|s| s.get("offending_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if passed { "pass" } else { "fail" };
+        let txt = if passed { "PASS" } else { "FAIL" };
+        let scls = if sym_ok { "pass" } else { "fail" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>MCU Flash / SRAM / PSRAM Budget Headroom (<code>gaia.mcu-ota-bundle</code> v1: <code>{}</code>) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill {scls}\">SYMBOLS: {sym_off} offending</span></h2>",
+            escape_html(profile)
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Web Mode: <code>{}</code> | Bundle SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
+            escape_html(mode),
+            escape_html(short_sha(bsha)),
+            escape_html(bcrc)
+        );
+        out.push_str("<table><thead><tr><th>Region</th><th>Utilization</th><th class=\"num\">Used</th><th class=\"num\">Budget</th><th class=\"num\">Headroom</th><th class=\"num\">Free %</th><th>Status</th></tr></thead><tbody>\n");
+        for (label, key) in [
+            ("Flash (Total)", "flash_total"),
+            ("Flash (App)", "flash_app"),
+            ("Flash (Web)", "flash_web"),
+            ("SRAM (Static)", "sram"),
+            ("PSRAM (Static)", "psram"),
+        ] {
+            if let Some(m) = pack.get(key) {
+                let used = m.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let budget = m.get("budget_bytes").and_then(Value::as_u64);
+                let headroom = m.get("headroom_bytes").and_then(Value::as_i64);
+                let used_pct = m.get("used_pct_x10").and_then(Value::as_u64).unwrap_or(0);
+                let free_pct = m.get("headroom_pct_x10").and_then(Value::as_u64);
+                let ok = m.get("passed").and_then(Value::as_bool).unwrap_or(true);
+                let b_cls = if !ok {
+                    "s-fail"
+                } else if used_pct >= 800 {
+                    "s-warn"
+                } else {
+                    "s-pass"
+                };
+                let w = match budget {
+                    Some(b) if b > 0 => pct_width(used.min(b), b),
+                    _ => 0.0,
+                };
+                let bud_str = budget.map(fmt_bytes).unwrap_or_else(|| "-".into());
+                let hr_str = headroom
+                    .map(|h| {
+                        if h >= 0 {
+                            fmt_bytes(h as u64)
+                        } else {
+                            format!("-{}", fmt_bytes(h.unsigned_abs()))
+                        }
+                    })
+                    .unwrap_or_else(|| "-".into());
+                let fp_str = free_pct
+                    .map(|p| format!("{}.{}%", p / 10, p % 10))
+                    .unwrap_or_else(|| "-".into());
+                let p_cls = if ok { "pass" } else { "fail" };
+                let p_txt = if ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><strong>{label}</strong></td><td><div class=\"bar\"><span class=\"{b_cls}\" style=\"width:{w:.2}%\"></span></div></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{fp_str}</td><td><span class=\"pill {p_cls}\">{p_txt}</span></td></tr>",
+                    escape_html(&fmt_bytes(used)),
+                    escape_html(&bud_str),
+                    escape_html(&hr_str)
+                );
+            }
+        }
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
+    // 6l) Factory Flash Image Composition (`gaia.flash-image-compose` v1)
+    if let Some(fic) = inputs.flash_image_compose {
+        let profile = fic.get("profile").and_then(Value::as_str).unwrap_or("mcu");
+        let img_sz = fic
+            .get("image_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let pay_sz = fic
+            .get("payload_total_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let gap_sz = fic
+            .get("erased_gap_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sha = fic
+            .get("image_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let crc = fic
+            .get("image_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let md5 = fic.get("table_md5").and_then(Value::as_str).unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Factory Flash Image Composition (<code>gaia.flash-image-compose</code> v1: <code>{}</code>)</h2>",
+            escape_html(profile)
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Image: {} | Payload: {} | Erased <code>0xFF</code> Gaps: {} | Table MD5: <code>{}</code> | SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
+            escape_html(&fmt_bytes(img_sz)),
+            escape_html(&fmt_bytes(pay_sz)),
+            escape_html(&fmt_bytes(gap_sz)),
+            escape_html(md5),
+            escape_html(short_sha(sha)),
+            escape_html(crc)
+        );
+        if let Some(segs) = fic.get("segments").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Role</th><th>Label</th><th>Offset</th><th class=\"num\">Payload</th><th class=\"num\">Slot</th><th class=\"num\">Headroom</th><th>CRC-32C</th><th>SHA-256</th></tr></thead><tbody>\n");
+            for s in segs {
+                let role = s.get("role").and_then(Value::as_str).unwrap_or("-");
+                let lbl = s.get("label").and_then(Value::as_str).unwrap_or("-");
+                let off = s.get("offset_hex").and_then(Value::as_str).unwrap_or("-");
+                let pl = s
+                    .get("payload_size_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sl = s
+                    .get("partition_size_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let hr = s.get("headroom_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let scrc = s.get("crc32c").and_then(Value::as_str).unwrap_or("-");
+                let ssha = s.get("sha256").and_then(Value::as_str).unwrap_or("-");
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                    escape_html(role),
+                    escape_html(lbl),
+                    escape_html(off),
+                    escape_html(&fmt_bytes(pl)),
+                    escape_html(&fmt_bytes(sl)),
+                    escape_html(&fmt_bytes(hr)),
+                    escape_html(scrc),
+                    escape_html(short_sha(ssha))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
+    // 6m) 4 KiB OTA Sector Delta Wire Savings (`gaia.ota-sector-diff` v1)
+    if let Some(ota) = inputs.ota_sector_diff {
+        let sec_sz = ota
+            .get("sector_size")
+            .and_then(Value::as_u64)
+            .unwrap_or(4096);
+        let total = ota
+            .get("total_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let unch = ota
+            .get("unchanged_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let modified = ota
+            .get("modified_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let erased = ota
+            .get("erased_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tgt_sz = ota
+            .get("target_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let pat_sz = ota
+            .get("patch_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let saved = ota
+            .get("wire_bytes_saved")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let pct = ota
+            .get("wire_savings_pct_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let psha = ota
+            .get("patch_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let pcrc = ota
+            .get("patch_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let pct_str = if pct < 0 {
+            format!("-{}.{}%", pct.unsigned_abs() / 10, pct.unsigned_abs() % 10)
+        } else {
+            format!("{}.{}%", pct / 10, pct % 10)
+        };
+        let pcls = if pct >= 500 { "pass" } else { "info" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>4 KiB OTA Sector Delta Wire Savings (<code>gaia.ota-sector-diff</code> v1) <span class=\"pill {pcls}\">{pct_str} SAVED</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Sector Size: {sec_sz} B | Sectors: {total} (unchanged: {unch}, modified: {modified}, erased <code>0xFF</code>: {erased}) | Patch: {} vs Target: {} (saved {saved} B) | SHA-256: <code>{}</code> | CRC-32C: <code>{}</code></p>",
+            escape_html(&fmt_bytes(pat_sz)),
+            escape_html(&fmt_bytes(tgt_sz)),
+            escape_html(short_sha(psha)),
+            escape_html(pcrc)
+        );
+        out.push_str("<div class=\"legend\"><span><i class=\"swatch\" style=\"background:var(--pass)\"></i>unchanged (0 B wire)</span><span><i class=\"swatch\" style=\"background:var(--warn)\"></i>erased 0xFF (0 B wire)</span><span><i class=\"swatch\" style=\"background:var(--text-seg)\"></i>modified (sent)</span></div>\n");
+        if total > 0 {
+            let wu = pct_width(unch, total);
+            let we = pct_width(erased, total);
+            let wm = pct_width(modified, total);
+            out.push_str("<div class=\"bar-lg\">");
+            if unch > 0 {
+                let _ = write!(
+                    out,
+                    "<span class=\"s-pass\" style=\"width:{wu:.2}%\" title=\"unchanged: {unch} sectors\"></span>"
+                );
+            }
+            if erased > 0 {
+                let _ = write!(
+                    out,
+                    "<span class=\"s-warn\" style=\"width:{we:.2}%\" title=\"erased 0xFF: {erased} sectors\"></span>"
+                );
+            }
+            if modified > 0 {
+                let _ = write!(
+                    out,
+                    "<span class=\"s-text\" style=\"width:{wm:.2}%\" title=\"modified: {modified} sectors\"></span>"
+                );
+            }
+            out.push_str("</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -1756,7 +2151,11 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         image_inspect_svg,
         bloat_diff,
         bloat_diff_svg,
-        symbol_audit
+        symbol_audit,
+        partition_table,
+        mcu_image_pack,
+        flash_image_compose,
+        ota_sector_diff
     ),
     outputs(html)
 )]
@@ -1779,6 +2178,10 @@ pub fn report_release_html(
     bloat_diff: Option<&Artifact>,
     bloat_diff_svg: Option<&Artifact>,
     symbol_audit: Option<&Artifact>,
+    partition_table: Option<&Artifact>,
+    mcu_image_pack: Option<&Artifact>,
+    flash_image_compose: Option<&Artifact>,
+    ota_sector_diff: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -1811,6 +2214,10 @@ pub fn report_release_html(
     let bloat_obj = opt_obj("bloat_diff", bloat_diff)?;
     let bloat_svg_obj = opt_obj("bloat_diff_svg", bloat_diff_svg)?;
     let audit_obj = opt_obj("symbol_audit", symbol_audit)?;
+    let pt_obj = opt_obj("partition_table", partition_table)?;
+    let mcu_pack_obj = opt_obj("mcu_image_pack", mcu_image_pack)?;
+    let fic_obj = opt_obj("flash_image_compose", flash_image_compose)?;
+    let ota_diff_obj = opt_obj("ota_sector_diff", ota_sector_diff)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -1857,6 +2264,18 @@ pub fn report_release_html(
     }
     if let Some(o) = audit_obj {
         key = key.input("symbol_audit", o.digest);
+    }
+    if let Some(o) = pt_obj {
+        key = key.input("partition_table", o.digest);
+    }
+    if let Some(o) = mcu_pack_obj {
+        key = key.input("mcu_image_pack", o.digest);
+    }
+    if let Some(o) = fic_obj {
+        key = key.input("flash_image_compose", o.digest);
+    }
+    if let Some(o) = ota_diff_obj {
+        key = key.input("ota_sector_diff", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -2304,6 +2723,41 @@ pub fn report_release_html(
                 None
             };
 
+            let load_checked_json =
+                |label: &str,
+                 obj: Option<gaia_store::ObjectRef>,
+                 expected_fmt: &str|
+                 -> Result<Option<Value>, StepError> {
+                    match obj {
+                        Some(o) => {
+                            let raw = std::fs::read(store.path(&o))
+                                .map_err(|e| fail(format!("reading {label}: {e}")))?;
+                            let parsed: Value = serde_json::from_slice(&raw)
+                                .map_err(|e| fail(format!("parsing {label}: {e}")))?;
+                            if parsed.get("format").and_then(Value::as_str) != Some(expected_fmt)
+                                || parsed.get("version").and_then(Value::as_u64) != Some(1)
+                            {
+                                return Err(fail(format!(
+                                    "{label} has invalid format/version (expected `{expected_fmt}` v1)"
+                                )));
+                            }
+                            Ok(Some(parsed))
+                        }
+                        None => Ok(None),
+                    }
+                };
+
+            let pt_val = load_checked_json("partition_table", pt_obj, "gaia.partition-table")?;
+            let mcu_pack_val =
+                load_checked_json("mcu_image_pack", mcu_pack_obj, "gaia.mcu-ota-bundle")?;
+            let fic_val = load_checked_json(
+                "flash_image_compose",
+                fic_obj,
+                "gaia.flash-image-compose",
+            )?;
+            let ota_diff_val =
+                load_checked_json("ota_sector_diff", ota_diff_obj, "gaia.ota-sector-diff")?;
+
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
                 sha256sums: &sha256sums,
@@ -2331,6 +2785,10 @@ pub fn report_release_html(
                 stack_budget: stack_budget_val.as_ref(),
                 stack_budget_svg: stack_budget_svg_text.as_deref(),
                 elf_strings_audit: elf_strings_val.as_ref(),
+                partition_table: pt_val.as_ref(),
+                mcu_image_pack: mcu_pack_val.as_ref(),
+                flash_image_compose: fic_val.as_ref(),
+                ota_sector_diff: ota_diff_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -2585,6 +3043,10 @@ mod tests {
             stack_budget: None,
             stack_budget_svg: None,
             elf_strings_audit: None,
+            partition_table: None,
+            mcu_image_pack: None,
+            flash_image_compose: None,
+            ota_sector_diff: None,
         });
 
         assert!(html.contains("<!DOCTYPE html>"));

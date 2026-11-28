@@ -1,0 +1,476 @@
+# End-to-end zero-external-tool MCU Factory-to-OTA Firmware Recipe.
+#
+# Takes one device source component (holding `bin/app.elf`, `boot.bin`,
+# `app.bin`, `base_app.bin`, and `web/` static UI assets) plus declarative
+# partition-table and MCU memory-budget parameters, and produces with ZERO
+# external tools (`PATH=""`):
+#  1. `gaia.size.elf` (ELF target-arch & footprint report)
+#  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
+#     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
+#  3. `gaia.firmware.web-bundle` (`prefer_gzip = true`) + `gaia.check.web-bundle`
+#     (`assets.bin`, `web-bundle.json`, zero-alloc `no_std` `web_bundle_index.rs`)
+#  4. `gaia.firmware.mcu-image-pack` + `gaia.check.mcu-image-pack`
+#     (Flash/SRAM/PSRAM budget headroom + `no-soft-f64,no-u64-div` symbol hygiene)
+#  5. `gaia.firmware.flash-image-compose` + `gaia.check.flash-image-compose`
+#     (merged `flash-image.bin` w/ `0xFF` erased gaps, `flash-image.json`, `flash-image.md`)
+#  6. `gaia.firmware.ota-sector-diff` + `gaia.check.ota-sector-diff`
+#     (4 KiB `GSPD` v1 `ota-patch.bin`, `ota-patch.json`, `ota-patch.md`, in-memory apply proof)
+#  7. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+#     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
+#  8. `gaia.check.fleet-policy` (unified 7-gate compliance scorecard)
+#  9. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+#     with Flash partition layout bar, MCU budget headroom bars, factory flash map, and
+#     4 KiB OTA sector delta wire-savings summary)
+#
+# Reproduces byte-for-byte across fresh stores under `PATH=""`.
+version = 1
+name = "firmware-mcu-factory-ota"
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, flash-image-compose, ota-sector-diff, all verifiers, fleet-policy, and dark-mode release-html."
+
+[stages]
+size = "gaia.size.elf"
+pick_elf = "gaia.tree.pick"
+art_elf = "gaia.tree.artifact"
+pick_boot = "gaia.tree.pick"
+art_boot = "gaia.tree.artifact"
+pick_app = "gaia.tree.pick"
+art_app = "gaia.tree.artifact"
+pick_base_app = "gaia.tree.pick"
+art_base_app = "gaia.tree.artifact"
+partition_table = "gaia.firmware.partition-table"
+partition_verify = "gaia.check.partition-table"
+web_bundle = "gaia.firmware.web-bundle"
+web_verify = "gaia.check.web-bundle"
+mcu_pack = "gaia.firmware.mcu-image-pack"
+mcu_pack_verify = "gaia.check.mcu-image-pack"
+flash_compose = "gaia.firmware.flash-image-compose"
+flash_verify = "gaia.check.flash-image-compose"
+ota_diff = "gaia.firmware.ota-sector-diff"
+ota_diff_verify = "gaia.check.ota-sector-diff"
+fw_manifest = "gaia.report.firmware"
+bundle = "gaia.report.firmware-bundle"
+bundle_verify = "gaia.check.firmware-bundle"
+release = "gaia.report.firmware-release"
+release_verify = "gaia.check.release-verify"
+policy = "gaia.check.fleet-policy"
+release_html = "gaia.report.release-html"
+
+[consts]
+"art_elf.kind" = "elf"
+"art_boot.kind" = "bin"
+"art_app.kind" = "bin"
+"art_base_app.kind" = "bin"
+"size.expected_float_abi" = ""
+"size.forbid_symbols" = ""
+"size.section_caps" = ""
+"size.top_symbols" = 15
+"fw_manifest.flash_mode" = "dio"
+"fw_manifest.flash_freq" = "80m"
+"fw_manifest.xtal_freq" = ""
+"bundle_verify.max_total_flash_bytes" = 0
+"bundle_verify.max_total_ram_bytes" = 0
+
+[[connects]]
+from = "pick_elf.tree"
+to = "art_elf.tree"
+
+[[connects]]
+from = "pick_boot.tree"
+to = "art_boot.tree"
+
+[[connects]]
+from = "pick_app.tree"
+to = "art_app.tree"
+
+[[connects]]
+from = "pick_base_app.tree"
+to = "art_base_app.tree"
+
+[[connects]]
+from = "partition_table.bundle"
+to = "partition_verify.bundle"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "web_verify.bundle"
+
+[[connects]]
+from = "art_elf.artifact"
+to = "mcu_pack.elf"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "mcu_pack.web_bundle"
+
+[[connects]]
+from = "mcu_pack.bundle"
+to = "mcu_pack_verify.bundle"
+
+[[connects]]
+from = "art_boot.artifact"
+to = "flash_compose.bootloader"
+
+[[connects]]
+from = "partition_table.bin"
+to = "flash_compose.partition_table"
+
+[[connects]]
+from = "art_app.artifact"
+to = "flash_compose.app"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "flash_compose.data_payloads0"
+
+[[connects]]
+from = "flash_compose.bundle"
+to = "flash_verify.bundle"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_diff.base"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_diff.target"
+
+[[connects]]
+from = "ota_diff.bundle"
+to = "ota_diff_verify.bundle"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_diff_verify.base"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_diff_verify.target"
+
+[[connects]]
+from = "size.report"
+to = "fw_manifest.elf_report"
+
+[[connects]]
+from = "flash_compose.image"
+to = "fw_manifest.image"
+
+[[connects]]
+from = "fw_manifest.manifest"
+to = "bundle.manifests0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "bundle_verify.bundle"
+
+[[connects]]
+from = "flash_compose.image"
+to = "bundle_verify.images0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "release.bundle"
+
+[[connects]]
+from = "bundle.summary"
+to = "release.summary"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "release.verify"
+
+[[connects]]
+from = "flash_compose.image"
+to = "release.images0"
+
+[[connects]]
+from = "web_bundle.manifest"
+to = "release.web_bundle_manifest"
+
+[[connects]]
+from = "release.release"
+to = "release_verify.release"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "partition_verify.report"
+to = "policy.gates1"
+
+[[connects]]
+from = "web_verify.report"
+to = "policy.gates2"
+
+[[connects]]
+from = "mcu_pack_verify.report"
+to = "policy.gates3"
+
+[[connects]]
+from = "flash_verify.report"
+to = "policy.gates4"
+
+[[connects]]
+from = "ota_diff_verify.report"
+to = "policy.gates5"
+
+[[connects]]
+from = "release_verify.report"
+to = "policy.gates6"
+
+[[connects]]
+from = "release.release"
+to = "release_html.release"
+
+[[connects]]
+from = "policy.report"
+to = "release_html.policy_report"
+
+[[connects]]
+from = "partition_table.manifest"
+to = "release_html.partition_table"
+
+[[connects]]
+from = "mcu_pack.manifest"
+to = "release_html.mcu_image_pack"
+
+[[connects]]
+from = "flash_compose.manifest"
+to = "release_html.flash_image_compose"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "release_html.ota_sector_diff"
+
+[inputs]
+source = ["size.tree", "pick_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "web_bundle.assets"]
+
+[outputs]
+flash_bundle = "flash_compose.bundle"
+flash_image = "flash_compose.image"
+flash_manifest = "flash_compose.manifest"
+flash_summary = "flash_compose.summary"
+flash_verify = "flash_verify.report"
+partitions_bin = "partition_table.bin"
+partitions_json = "partition_table.manifest"
+partitions_md = "partition_table.summary"
+partition_verify = "partition_verify.report"
+web_bundle = "web_bundle.bundle"
+web_manifest = "web_bundle.manifest"
+web_index_rs = "web_bundle.index_rs"
+web_verify = "web_verify.report"
+ota_bundle_manifest = "mcu_pack.manifest"
+ota_bundle_summary = "mcu_pack.summary"
+mcu_pack_verify = "mcu_pack_verify.report"
+ota_patch_bin = "ota_diff.patch"
+ota_patch_json = "ota_diff.manifest"
+ota_patch_md = "ota_diff.summary"
+ota_diff_verify = "ota_diff_verify.report"
+release = "release.release"
+release_verify = "release_verify.report"
+policy_report = "policy.report"
+policy_summary = "policy.summary"
+release_html = "release_html.html"
+
+[parameters.product_name]
+type = "string"
+default = "mcu-factory-ota"
+description = "Logical product identifier recorded in fleet-manifest.json and policy scorecard."
+sets = ["bundle.product", "policy.product"]
+
+[parameters.image_name]
+type = "string"
+default = "device"
+description = "Logical firmware image name used inside release/images/<name>.bin."
+sets = ["bundle.names", "bundle_verify.names", "release.names"]
+
+[parameters.profile]
+type = "string"
+default = "flash-4m-core"
+description = "Caller-defined MCU flash/memory profile label recorded in partition-table, mcu-image-pack, and flash-image manifests."
+sets = ["partition_table.profile", "mcu_pack.profile", "flash_compose.profile"]
+
+[parameters.chip]
+type = "string"
+default = ""
+description = "MCU family identifier recorded in manifest.json."
+sets = ["fw_manifest.chip"]
+
+[parameters.target_triple]
+type = "string"
+default = ""
+description = "Target triple validated against the ELF header."
+sets = ["size.target_triple", "fw_manifest.target_triple"]
+
+[parameters.elf]
+type = "string"
+default = "bin/app.elf"
+description = "Relative path to the firmware ELF inside the device component."
+sets = ["size.elf", "pick_elf.path"]
+
+[parameters.max_flash_bytes]
+type = "int"
+default = 0
+description = "Optional static ELF flash ceiling checked by gaia.size.elf (0 disables)."
+sets = ["size.max_flash_bytes"]
+
+[parameters.max_ram_bytes]
+type = "int"
+default = 0
+description = "Optional static ELF RAM ceiling checked by gaia.size.elf (0 disables)."
+sets = ["size.max_ram_bytes"]
+
+[parameters.flash_size_bytes]
+type = "int"
+default = 4194304
+description = "Target NOR flash size in bytes (4 KiB aligned; default 4 MiB)."
+sets = ["partition_table.flash_size_bytes", "partition_verify.expected_flash_size_bytes", "flash_compose.flash_size_bytes", "flash_verify.expected_flash_size_bytes"]
+
+[parameters.flash_size_label]
+type = "string"
+default = "4MB"
+description = "Human flash size label recorded in manifest.json."
+sets = ["fw_manifest.flash_size"]
+
+[parameters.table_offset]
+type = "int"
+default = 32768
+description = "Flash partition table offset (default 0x8000 / 32768)."
+sets = ["partition_table.table_offset", "flash_compose.table_offset"]
+
+[parameters.partition_spec]
+type = "string"
+description = "Declarative JSON or CSV partition-table specification compiled by gaia.firmware.partition-table."
+sets = ["partition_table.spec"]
+
+[parameters.require_ab_ota]
+type = "bool"
+default = true
+description = "When true, partition-table and flash-image verifiers require >=2 OTA slots + 8 KiB otadata."
+sets = ["partition_verify.require_ab_ota", "flash_verify.require_ab_ota"]
+
+[parameters.bootloader_path]
+type = "string"
+default = "boot.bin"
+description = "Relative path to the 2nd-stage bootloader .bin inside the device component."
+sets = ["pick_boot.path"]
+
+[parameters.bootloader_offset]
+type = "int"
+default = 0
+description = "Numeric bootloader offset in flash (0, 4096, or 8192)."
+sets = ["flash_compose.bootloader_offset"]
+
+[parameters.app_path]
+type = "string"
+default = "app.bin"
+description = "Relative path to the target firmware app .bin inside the device component."
+sets = ["pick_app.path"]
+
+[parameters.base_app_path]
+type = "string"
+default = "base_app.bin"
+description = "Relative path to the previous/baseline app .bin used by gaia.firmware.ota-sector-diff."
+sets = ["pick_base_app.path"]
+
+[parameters.app_partition]
+type = "string"
+default = "ota_0"
+description = "Target app partition label where app.bin is placed."
+sets = ["flash_compose.app_partition"]
+
+[parameters.data_names]
+type = "string"
+default = "web_ui"
+description = "Data partition label(s) placed by gaia.firmware.flash-image-compose (default: web_ui)."
+sets = ["flash_compose.data_names"]
+
+[parameters.pad_to_flash_size]
+type = "bool"
+default = false
+description = "When true, pads flash-image.bin with 0xFF up to flash_size_bytes; when false, trims to highest written byte."
+sets = ["flash_compose.pad_to_flash_size"]
+
+[parameters.web_subdir]
+type = "string"
+default = "web"
+description = "Relative subdirectory inside the device component holding static Web UI assets."
+sets = ["web_bundle.subdir"]
+
+[parameters.web_max_bytes]
+type = "int"
+default = 786432
+description = "Flash byte budget enforced for the static Web UI bundle (default 768 KiB)."
+sets = ["web_bundle.max_total_bytes", "web_verify.max_total_bytes", "mcu_pack.web_flash_budget_bytes"]
+
+[parameters.web_prefer_gzip]
+type = "bool"
+default = true
+description = "When true, deduplicates precompressed .gz twins under logical routes with content_encoding=gzip."
+sets = ["web_bundle.prefer_gzip"]
+
+[parameters.web_spa_fallback]
+type = "string"
+default = ""
+description = "Optional SPA fallback route (`\"\"` auto-selects `/index.html` when present; `\"none\"` disables)."
+sets = ["web_bundle.spa_fallback"]
+
+[parameters.web_mode]
+type = "string"
+default = "paired"
+description = "Whether web assets are paired in a separate partition (`paired`) or compiled into ELF .rodata (`embedded`)."
+sets = ["mcu_pack.web_mode"]
+
+[parameters.total_flash_budget_bytes]
+type = "int"
+default = 2359296
+description = "Combined active app + web Flash budget enforced by gaia.firmware.mcu-image-pack (default 2.25 MiB)."
+sets = ["mcu_pack.total_flash_budget_bytes", "mcu_pack_verify.max_total_flash_bytes"]
+
+[parameters.app_flash_budget_bytes]
+type = "int"
+default = 1572864
+description = "App partition Flash budget enforced by gaia.firmware.mcu-image-pack (default 1.5 MiB)."
+sets = ["mcu_pack.app_flash_budget_bytes"]
+
+[parameters.sram_budget_bytes]
+type = "int"
+default = 327680
+description = "Static internal SRAM budget enforced by gaia.firmware.mcu-image-pack (default 320 KiB)."
+sets = ["mcu_pack.sram_budget_bytes", "mcu_pack_verify.max_sram_bytes"]
+
+[parameters.psram_budget_bytes]
+type = "int"
+default = 0
+description = "Static external PSRAM budget enforced by gaia.firmware.mcu-image-pack (0 enforces PSRAM-free)."
+sets = ["mcu_pack.psram_budget_bytes", "mcu_pack_verify.max_psram_bytes"]
+
+[parameters.symbol_profiles]
+type = "string"
+default = "no-soft-f64,no-u64-div"
+description = "Comma-separated ELF symbol hygiene profiles enforced by gaia.firmware.mcu-image-pack."
+sets = ["mcu_pack.symbol_profiles", "mcu_pack_verify.required_symbol_profiles"]
+
+[parameters.fail_on_pack_violation]
+type = "bool"
+default = true
+description = "When true, budget or symbol hygiene violations fail gaia.firmware.mcu-image-pack."
+sets = ["mcu_pack.fail_on_violation"]
+
+[parameters.ota_sector_size]
+type = "int"
+default = 4096
+description = "Flash erase sector granularity for gaia.firmware.ota-sector-diff (default 4096 B)."
+sets = ["ota_diff.sector_size"]
+
+[parameters.required_formats]
+type = "string"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.release-verify"
+description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
+sets = ["policy.required_formats"]
+
+[parameters.fail_on_policy_violation]
+type = "bool"
+default = true
+description = "When true, any failed or missing gate fails the build."
+sets = ["policy.fail_on_policy_violation"]

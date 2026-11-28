@@ -5477,6 +5477,10 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6360,6 +6364,10 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
+            None,
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -7328,6 +7336,10 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
+        None,
+        None,
+        None,
         None,
         None,
         None,
@@ -8993,6 +9005,10 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
+            None,
+            None,
+            None,
             None,
             None,
             None,
@@ -11045,4 +11061,336 @@ recipe = "ota-sector-diff-proof"
     let err_corrupt = verify_ota_sector_diff_dir(&tam_bun, &base, &target)
         .expect_err("corrupted ota-patch.bin must fail closed");
     assert!(err_corrupt.contains("SHA-256 mismatch"), "{err_corrupt}");
+}
+
+#[test]
+fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let gz = |tag: &[u8]| -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03];
+        out.extend_from_slice(tag);
+        out
+    };
+
+    // Valid ELF32 RISC-V with .text/.rodata/.data/.bss and zero forbidden symbols.
+    let make_clean_elf32 = || -> Vec<u8> {
+        let secs: [(&str, u32, u32, u32, u32); 4] = [
+            (".text", 1, 0x6, 0x4200_0000, 49152),
+            (".rodata", 1, 0x2, 0x3c00_0000, 12288),
+            (".data", 1, 0x3, 0x3fc8_0000, 1024),
+            (".bss", 8, 0x3, 0x3fc8_1000, 8192),
+        ];
+        let shstrtab_idx = 5u16;
+        let strtab_idx = 6u16;
+        let total_shnum = 8u16;
+
+        let mut shstrtab = vec![0u8];
+        let mut sec_name_offs = Vec::new();
+        for s in secs {
+            sec_name_offs.push(shstrtab.len() as u32);
+            shstrtab.extend_from_slice(s.0.as_bytes());
+            shstrtab.push(0);
+        }
+        let shstrtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".shstrtab\0");
+        let strtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".strtab\0");
+        let symtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".symtab\0");
+
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 16];
+        let name_off = strtab.len() as u32;
+        strtab.extend_from_slice(b"mcu_main\0");
+        let mut ent = [0u8; 16];
+        ent[0..4].copy_from_slice(&name_off.to_le_bytes());
+        ent[4..8].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+        ent[8..12].copy_from_slice(&512u32.to_le_bytes());
+        ent[12] = (1 << 4) | 2;
+        ent[14..16].copy_from_slice(&1u16.to_le_bytes());
+        symtab.extend_from_slice(&ent);
+
+        let mut out = vec![0u8; 52];
+        let mut sec_file_offs = Vec::new();
+        for s in secs {
+            if s.1 == 8 {
+                sec_file_offs.push(52u32);
+            } else {
+                let off = out.len() as u32;
+                sec_file_offs.push(off);
+                out.resize(out.len() + s.4 as usize, 0x13);
+            }
+        }
+        let shstrtab_off = out.len() as u32;
+        out.extend_from_slice(&shstrtab);
+        let strtab_off = out.len() as u32;
+        out.extend_from_slice(&strtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let symtab_off = out.len() as u32;
+        out.extend_from_slice(&symtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let shoff = out.len() as u32;
+
+        let push_shdr = |buf: &mut Vec<u8>,
+                         name: u32,
+                         kind: u32,
+                         flags: u32,
+                         addr: u32,
+                         offset: u32,
+                         size: u32,
+                         link: u32,
+                         entsize: u32| {
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&kind.to_le_bytes());
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&addr.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&size.to_le_bytes());
+            buf.extend_from_slice(&link.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (i, s) in secs.iter().enumerate() {
+            push_shdr(
+                &mut out,
+                sec_name_offs[i],
+                s.1,
+                s.2,
+                s.3,
+                sec_file_offs[i],
+                s.4,
+                0,
+                0,
+            );
+        }
+        push_shdr(
+            &mut out,
+            shstrtab_name_off,
+            3,
+            0,
+            0,
+            shstrtab_off,
+            shstrtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            strtab_name_off,
+            3,
+            0,
+            0,
+            strtab_off,
+            strtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            symtab_name_off,
+            2,
+            0,
+            0,
+            symtab_off,
+            symtab.len() as u32,
+            u32::from(strtab_idx),
+            16,
+        );
+        out[0..4].copy_from_slice(b"\x7fELF");
+        out[4] = 1;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&243u16.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&shoff.to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes());
+        out[46..48].copy_from_slice(&40u16.to_le_bytes());
+        out[48..50].copy_from_slice(&total_shnum.to_le_bytes());
+        out[50..52].copy_from_slice(&shstrtab_idx.to_le_bytes());
+        out
+    };
+
+    // Device component with ELF, bootloader, baseline app, target app (2 modified + 2 erased sectors
+    // out of 16 sectors = >85% OTA wire savings), and precompressed SPA web/ tree.
+    let files_dir = root.join("components/device/files");
+    let web_dir = files_dir.join("web");
+    std::fs::create_dir_all(files_dir.join("bin")).expect("mkdir bin");
+    std::fs::create_dir_all(web_dir.join("_app/immutable/entry")).expect("mkdir web");
+
+    let mut base_app = vec![0x55u8; 16 * 4096];
+    for s in 0..16 {
+        base_app[s * 4096] = s as u8;
+    }
+    let mut target_app = base_app.clone();
+    target_app[3 * 4096..4 * 4096].fill(0xAA);
+    target_app[7 * 4096..8 * 4096].fill(0xFF);
+    target_app[11 * 4096..12 * 4096].fill(0xFF);
+    target_app[15 * 4096..16 * 4096].fill(0xCC);
+
+    std::fs::write(files_dir.join("bin/app.elf"), make_clean_elf32()).expect("w elf");
+    std::fs::write(files_dir.join("boot.bin"), vec![0xB0u8; 4096]).expect("w boot");
+    std::fs::write(files_dir.join("base_app.bin"), &base_app).expect("w base");
+    std::fs::write(files_dir.join("app.bin"), &target_app).expect("w app");
+    std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
+    std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
+    std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
+    std::fs::write(
+        web_dir.join("_app/immutable/entry/app.js"),
+        "export const ready = true;\n",
+    )
+    .expect("w js");
+    std::fs::write(
+        web_dir.join("_app/immutable/entry/app.js.gz"),
+        gz(&vec![b'J'; 8192]),
+    )
+    .expect("w js.gz");
+    std::fs::write(web_dir.join("_app/immutable/entry/app.js.br"), b"skip-br").expect("w js.br");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    let part_spec = r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"1536K"},{"name":"ota_1","type":"app","subtype":"ota_1","size":"1536K"},{"name":"web_ui","type":"data","subtype":"0x40","size":"768K","flags":["readonly"]}]"#;
+    std::fs::write(
+        root.join("product.toml"),
+        format!(
+            r#"version = 1
+name = "mcu-factory-ota-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "firmware-mcu-factory-ota"
+
+[images.settings]
+product_name = "mcu-factory-ota-proof"
+image_name = "device"
+profile = "flash-4m-core"
+chip = "rv32-mcu"
+target_triple = "riscv32imac-unknown-none-elf"
+partition_spec = '''{part_spec}'''
+"#
+        ),
+    )
+    .expect("w product");
+
+    let repo_recipes = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../recipes")
+        .canonicalize()
+        .expect("canonical repo recipes");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &repo_recipes.display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "firmware-mcu-factory-ota recipe failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+
+    let repro_keys = [
+        "mcu.flash_image",
+        "mcu.flash_manifest",
+        "mcu.flash_summary",
+        "mcu.flash_verify",
+        "mcu.partitions_bin",
+        "mcu.partitions_json",
+        "mcu.partitions_md",
+        "mcu.partition_verify",
+        "mcu.web_manifest",
+        "mcu.web_index_rs",
+        "mcu.web_verify",
+        "mcu.ota_bundle_manifest",
+        "mcu.ota_bundle_summary",
+        "mcu.mcu_pack_verify",
+        "mcu.ota_patch_bin",
+        "mcu.ota_patch_json",
+        "mcu.ota_patch_md",
+        "mcu.ota_diff_verify",
+        "mcu.release_verify",
+        "mcu.policy_report",
+        "mcu.policy_summary",
+        "mcu.release_html",
+    ];
+    for key in repro_keys {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["mcu.policy_report"]).expect("read policy_report"),
+    )
+    .expect("parse policy_report");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 7);
+    assert_eq!(pol.total_gates, 7);
+
+    let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
+    assert!(html.contains("<!DOCTYPE html>"));
+    assert!(html.contains("POLICY PASS (7/7)"), "{html}");
+    assert!(html.contains("Flash Partition Layout"));
+    assert!(html.contains("A/B OTA (2 slots)"));
+    assert!(html.contains("class=\"bar-lg\""));
+    assert!(html.contains("MCU Flash / SRAM / PSRAM Budget Headroom"));
+    assert!(html.contains("SYMBOLS: 0 offending"));
+    assert!(html.contains("Factory Flash Image Composition"));
+    assert!(html.contains("4 KiB OTA Sector Delta Wire Savings"));
+    assert!(html.contains("SAVED"));
+    assert!(html.contains("Embedded Web UI Bundle"));
+    assert!(html.contains("gzip"));
+    assert!(html.contains("immutable"));
+    // Strict offline, zero-script, zero-host-path guarantees:
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("http://"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains(&root.display().to_string()));
+    assert!(!html.contains(&repo_recipes.display().to_string()));
 }
