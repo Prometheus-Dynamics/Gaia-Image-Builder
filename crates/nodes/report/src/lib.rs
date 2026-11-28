@@ -46,6 +46,7 @@ mod mcu_frame_pacer_gate;
 mod mcu_image_pack;
 mod mcu_latency_gate;
 mod mcu_link_health_gate;
+mod mcu_max_latency_sla_gate;
 mod mcu_memory_headroom_gate;
 mod mcu_nvram_health_gate;
 mod mcu_optics_gate;
@@ -254,6 +255,15 @@ pub use mcu_link_health_gate::{
     reject_link_forbidden_min_keys, render_mcu_link_health_gate_markdown,
     report_mcu_link_health_gate, verify_mcu_link_health_gate_bytes,
 };
+pub use mcu_max_latency_sla_gate::{
+    LatencySlaActionState, LatencySlaStageRow, LatencySlaVerdictState,
+    MCU_MAX_LATENCY_SLA_GATE_FORMAT, MCU_MAX_LATENCY_SLA_GATE_VERIFY_FORMAT,
+    MCU_MAX_LATENCY_SLA_GATE_VERIFY_VERSION, MCU_MAX_LATENCY_SLA_GATE_VERSION,
+    McuMaxLatencySlaCeilings, McuMaxLatencySlaGateReport, McuMaxLatencySlaGateVerifyReport,
+    McuMaxLatencySlaRow, check_mcu_max_latency_sla_gate, evaluate_mcu_max_latency_sla_gate,
+    reject_sla_forbidden_min_keys, render_mcu_max_latency_sla_gate_markdown,
+    report_mcu_max_latency_sla_gate, verify_mcu_max_latency_sla_gate_bytes,
+};
 pub use mcu_memory_headroom_gate::{
     MCU_MEMORY_HEADROOM_GATE_FORMAT, MCU_MEMORY_HEADROOM_GATE_VERIFY_FORMAT,
     MCU_MEMORY_HEADROOM_GATE_VERIFY_VERSION, MCU_MEMORY_HEADROOM_GATE_VERSION,
@@ -429,7 +439,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 76] = [
+pub const NODES: [&NodeRecord; 78] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -483,6 +493,8 @@ pub const NODES: [&NodeRecord; 76] = [
     &mcu_latency_gate::CHECK_MCU_LATENCY_GATE_NODE,
     &mcu_link_health_gate::REPORT_MCU_LINK_HEALTH_GATE_NODE,
     &mcu_link_health_gate::CHECK_MCU_LINK_HEALTH_GATE_NODE,
+    &mcu_max_latency_sla_gate::REPORT_MCU_MAX_LATENCY_SLA_GATE_NODE,
+    &mcu_max_latency_sla_gate::CHECK_MCU_MAX_LATENCY_SLA_GATE_NODE,
     &mcu_memory_headroom_gate::REPORT_MCU_MEMORY_HEADROOM_GATE_NODE,
     &mcu_memory_headroom_gate::CHECK_MCU_MEMORY_HEADROOM_GATE_NODE,
     &mcu_nvram_health_gate::REPORT_MCU_NVRAM_HEALTH_GATE_NODE,

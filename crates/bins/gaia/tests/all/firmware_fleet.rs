@@ -5508,6 +5508,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6391,6 +6392,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7388,6 +7390,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9082,6 +9085,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12187,6 +12191,77 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("exposure telemetry json"),
     )
     .expect("w exposure telemetry");
+    std::fs::write(
+        files_dir.join("max-latency-sla.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "verdict": "compliant",
+            "action": "none",
+            "loop_max_budget_us": 33333,
+            "window_samples": 120,
+            "windows_completed": 3,
+            "compliance_permille": 1000,
+            "lifetime_compliance_permille": 1000,
+            "frames": 120,
+            "breach_frames": 0,
+            "lifetime_frames": 360,
+            "lifetime_breach_frames": 0,
+            "loop_window_max_us": 24800,
+            "loop_lifetime_max_us": 26100,
+            "loop_worst_excess_us": 0,
+            "max_breach_streak": 0,
+            "clean_streak": 120,
+            "worst_offender_idx": null,
+            "worst_offender_stage": "",
+            "stages": [
+                {
+                    "idx": 0,
+                    "name": "wait",
+                    "max_budget_us": 4000,
+                    "window_max_us": 1500,
+                    "lifetime_max_us": 1800,
+                    "breach_count": 0,
+                    "lifetime_breach_count": 0,
+                    "consecutive_breach_streak": 0,
+                    "worst_breach_excess_us": 0
+                },
+                {
+                    "idx": 1,
+                    "name": "ppa",
+                    "max_budget_us": 3000,
+                    "window_max_us": 1100,
+                    "lifetime_max_us": 1250,
+                    "breach_count": 0,
+                    "lifetime_breach_count": 0,
+                    "consecutive_breach_streak": 0,
+                    "worst_breach_excess_us": 0
+                },
+                {
+                    "idx": 2,
+                    "name": "det",
+                    "max_budget_us": 20000,
+                    "window_max_us": 14200,
+                    "lifetime_max_us": 15000,
+                    "breach_count": 0,
+                    "lifetime_breach_count": 0,
+                    "consecutive_breach_streak": 0,
+                    "worst_breach_excess_us": 0
+                },
+                {
+                    "idx": 3,
+                    "name": "jpeg",
+                    "max_budget_us": 4500,
+                    "window_max_us": 2100,
+                    "lifetime_max_us": 2300,
+                    "breach_count": 0,
+                    "lifetime_breach_count": 0,
+                    "consecutive_breach_streak": 0,
+                    "worst_breach_excess_us": 0
+                }
+            ]
+        }))
+        .expect("max latency sla json"),
+    )
+    .expect("w max latency sla");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12379,12 +12454,15 @@ partition_spec = '''{part_spec}'''
         "mcu.exposure_report",
         "mcu.exposure_summary",
         "mcu.exposure_verify",
+        "mcu.max_latency_sla_report",
+        "mcu.max_latency_sla_summary",
+        "mcu.max_latency_sla_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 100);
+    assert_eq!(repro_keys.len(), 103);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12396,8 +12474,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 32);
-    assert_eq!(pol.total_gates, 32);
+    assert_eq!(pol.passed_gates, 33);
+    assert_eq!(pol.total_gates, 33);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12494,7 +12572,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (32/32)"), "{html}");
+    assert!(html.contains("POLICY PASS (33/33)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12530,6 +12608,11 @@ partition_spec = '''{part_spec}'''
         html.contains("AE: PASS (nominal, p99 9.50 ms, max 10.00 ms, 0 budget, 0 clip, 0 faults)"),
         "{html}"
     );
+    assert!(
+        html.contains("SLA: PASS (compliant, 100.0% comp, 0 breach, streak 0, action none)"),
+        "{html}"
+    );
+    assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
     assert!(html.contains("MCU AE/AWB Exposure Telemetry Gate"));
     assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
     assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
@@ -19430,6 +19513,283 @@ recipe = "exposure-gate-proof"
     bad_min["mean_luma"]["min"] = serde_json::json!(12);
     std::fs::write(
         files_dir.join("exposure-telemetry.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_max_latency_sla_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_sla = serde_json::json!({
+        "verdict": "compliant",
+        "action": "none",
+        "loop_max_budget_us": 33333,
+        "window_samples": 120,
+        "windows_completed": 3,
+        "compliance_permille": 1000,
+        "lifetime_compliance_permille": 1000,
+        "frames": 120,
+        "breach_frames": 0,
+        "lifetime_frames": 360,
+        "lifetime_breach_frames": 0,
+        "loop_window_max_us": 24800,
+        "loop_lifetime_max_us": 26100,
+        "loop_worst_excess_us": 0,
+        "max_breach_streak": 0,
+        "clean_streak": 120,
+        "worst_offender_idx": null,
+        "worst_offender_stage": "",
+        "stages": [
+            {
+                "idx": 0,
+                "name": "wait",
+                "max_budget_us": 4000,
+                "window_max_us": 1500,
+                "lifetime_max_us": 1800,
+                "breach_count": 0,
+                "lifetime_breach_count": 0,
+                "consecutive_breach_streak": 0,
+                "worst_breach_excess_us": 0
+            },
+            {
+                "idx": 1,
+                "name": "det",
+                "max_budget_us": 20000,
+                "window_max_us": 14200,
+                "lifetime_max_us": 15000,
+                "breach_count": 0,
+                "lifetime_breach_count": 0,
+                "consecutive_breach_streak": 0,
+                "worst_breach_excess_us": 0
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("max-latency-sla.json"),
+        serde_json::to_vec_pretty(&good_sla).expect("ser good sla"),
+    )
+    .expect("w good sla");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/max-latency-sla-proof.toml"),
+        r#"version = 1
+name = "max-latency-sla-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-max-latency-sla-gate"
+verify = "gaia.check.mcu-max-latency-sla-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "max-latency-sla.json"
+"art.kind" = "report"
+"gate.product" = "sla-unit"
+"gate.required_compliance_permille" = 1000
+"gate.max_breach_count" = 0
+"gate.max_consecutive_breach_streak" = 0
+"gate.require_no_chronic_breach" = true
+"gate.fail_on_violation" = true
+"verify.required_compliance_permille" = 1000
+"verify.max_breach_count" = 0
+"verify.max_consecutive_breach_streak" = 0
+"verify.require_no_chronic_breach" = true
+"policy.product" = "sla-unit"
+"policy.required_formats" = "gaia.mcu-max-latency-sla-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "max-latency-sla-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "sla"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "max-latency-sla-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean Daedalus latency-guard JSON reproduces byte-for-byte across fresh stores under PATH="".
+    let s1 = root.join("store-a");
+    let s2 = root.join("store-b");
+    let r1 = run(&s1);
+    assert!(
+        r1.status.success(),
+        "clean max-latency SLA gate failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let r2 = run(&s2);
+    assert!(
+        r2.status.success(),
+        "second max-latency SLA gate failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out1 = parse_map(&r1.stdout);
+    let out2 = parse_map(&r2.stdout);
+    for key in ["sla.report", "sla.summary", "sla.verify", "sla.policy"] {
+        assert_eq!(
+            std::fs::read(&out1[key]).expect("ra"),
+            std::fs::read(&out2[key]).expect("rb"),
+            "{key} must reproduce byte-for-byte under PATH=\"\""
+        );
+    }
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out1["sla.verify"]).expect("rv")).expect("pv");
+    assert_eq!(ver_json["format"], "gaia.mcu-max-latency-sla-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_verdict"], "compliant");
+    assert_eq!(ver_json["worst_recommended_action"], "none");
+    assert_eq!(ver_json["floor_compliance_permille"], 1000);
+    assert_eq!(ver_json["worst_loop_window_max_us"], 24800);
+
+    // 2. Fail-closed on compliance, breach count, consecutive breach streak, and chronic_breach.
+    let mut bad_pol = good_sla.clone();
+    bad_pol["verdict"] = serde_json::json!("chronic_breach");
+    bad_pol["action"] = serde_json::json!("step_down_mode");
+    bad_pol["compliance_permille"] = serde_json::json!(950);
+    bad_pol["lifetime_compliance_permille"] = serde_json::json!(983);
+    bad_pol["breach_frames"] = serde_json::json!(6);
+    bad_pol["lifetime_breach_frames"] = serde_json::json!(6);
+    bad_pol["loop_window_max_us"] = serde_json::json!(38333);
+    bad_pol["loop_lifetime_max_us"] = serde_json::json!(38333);
+    bad_pol["loop_worst_excess_us"] = serde_json::json!(5000);
+    bad_pol["max_breach_streak"] = serde_json::json!(4);
+    bad_pol["clean_streak"] = serde_json::json!(0);
+    bad_pol["worst_offender_idx"] = serde_json::json!(1);
+    bad_pol["worst_offender_stage"] = serde_json::json!("det");
+    bad_pol["stages"][1]["window_max_us"] = serde_json::json!(25000);
+    bad_pol["stages"][1]["lifetime_max_us"] = serde_json::json!(25000);
+    bad_pol["stages"][1]["breach_count"] = serde_json::json!(6);
+    bad_pol["stages"][1]["lifetime_breach_count"] = serde_json::json!(6);
+    bad_pol["stages"][1]["consecutive_breach_streak"] = serde_json::json!(4);
+    bad_pol["stages"][1]["worst_breach_excess_us"] = serde_json::json!(5000);
+    std::fs::write(
+        files_dir.join("max-latency-sla.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violation must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_pol.contains("required_compliance_permille"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("max_breach_count"), "{err_pol}");
+    assert!(
+        err_pol.contains("max_consecutive_breach_streak"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("require_no_chronic_breach"), "{err_pol}");
+
+    // 3. Fail-closed on inconsistent per-stage worst_breach_excess_us.
+    let mut bad_excess = good_sla.clone();
+    bad_excess["stages"][1]["window_max_us"] = serde_json::json!(23500);
+    bad_excess["stages"][1]["lifetime_max_us"] = serde_json::json!(23500);
+    bad_excess["stages"][1]["breach_count"] = serde_json::json!(1);
+    bad_excess["stages"][1]["lifetime_breach_count"] = serde_json::json!(1);
+    bad_excess["stages"][1]["worst_breach_excess_us"] = serde_json::json!(999);
+    std::fs::write(
+        files_dir.join("max-latency-sla.json"),
+        serde_json::to_vec_pretty(&bad_excess).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-excess"));
+    assert!(!res.status.success(), "inconsistent excess must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("worst_breach_excess_us"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_sla;
+    bad_min["stages"][0]["min_us"] = serde_json::json!(120);
+    std::fs::write(
+        files_dir.join("max-latency-sla.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

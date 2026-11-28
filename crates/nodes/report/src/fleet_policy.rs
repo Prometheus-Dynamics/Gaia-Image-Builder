@@ -83,6 +83,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-latency-gate-verify",
     "gaia.mcu-link-health-gate",
     "gaia.mcu-link-health-gate-verify",
+    "gaia.mcu-max-latency-sla-gate",
+    "gaia.mcu-max-latency-sla-gate-verify",
     "gaia.mcu-memory-headroom-gate",
     "gaia.mcu-memory-headroom-gate-verify",
     "gaia.mcu-nvram-health-gate",
@@ -2992,6 +2994,106 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 "verified {health}, exp P99 {} / MAX {}, {budget} budget, {clipped} clipped, {faults} faults",
                                 crate::mcu_exposure_gate::fmt_us_compact(p99),
                                 crate::mcu_exposure_gate::fmt_us_compact(max_us),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-max-latency-sla-gate" => {
+            if let Err(err) =
+                crate::mcu_max_latency_sla_gate::reject_sla_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let comp = val
+                            .get("floor_compliance_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let breaches = val
+                            .get("total_breach_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let streak = val
+                            .get("worst_consecutive_breach_streak")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let action = val
+                            .get("worst_recommended_action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{verdict}, {} comp, {breaches} breach, streak {streak}, action {action}",
+                                crate::mcu_max_latency_sla_gate::fmt_permille_pct(comp),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-max-latency-sla-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_max_latency_sla_gate::reject_sla_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let comp = val
+                            .get("floor_compliance_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let breaches = val
+                            .get("total_breach_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let streak = val
+                            .get("worst_consecutive_breach_streak")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let action = val
+                            .get("worst_recommended_action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {verdict}, {} comp, {breaches} breach, streak {streak}, action {action}",
+                                crate::mcu_max_latency_sla_gate::fmt_permille_pct(comp),
                             ),
                         )
                     }

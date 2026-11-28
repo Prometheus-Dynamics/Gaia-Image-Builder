@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 36;
+const RECIPE_VERSION: u32 = 37;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -231,6 +231,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_frame_pacer_gate: Option<&'a Value>,
     pub mcu_memory_headroom_gate: Option<&'a Value>,
     pub mcu_exposure_gate: Option<&'a Value>,
+    pub mcu_max_latency_sla_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1251,6 +1252,42 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(health),
             escape_html(&crate::mcu_exposure_gate::fmt_us_compact(p99)),
             escape_html(&crate::mcu_exposure_gate::fmt_us_compact(max_us)),
+        );
+    }
+    if let Some(sla) = inputs.mcu_max_latency_sla_gate {
+        let ok = sla.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && sla
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let verdict = sla
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let comp = sla
+            .get("floor_compliance_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let breaches = sla
+            .get("total_breach_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let streak = sla
+            .get("worst_consecutive_breach_streak")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let action = sla
+            .get("worst_recommended_action")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">SLA: {txt} ({}, {} comp, {breaches} breach, streak {streak}, action {})</span> ",
+            escape_html(verdict),
+            escape_html(&crate::mcu_max_latency_sla_gate::fmt_permille_pct(comp)),
+            escape_html(action),
         );
     }
     out.push_str("</div></header>\n");
@@ -5699,6 +5736,156 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6am) MCU Hard Worst-Case MAX Latency SLA Guard Gate
+    if let Some(sla) = inputs.mcu_max_latency_sla_gate {
+        let ok = sla.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && sla
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let verdict = sla
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let action = sla
+            .get("worst_recommended_action")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let comp = sla
+            .get("floor_compliance_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let life_comp = sla
+            .get("floor_lifetime_compliance_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(comp);
+        let total_frames = sla.get("total_frames").and_then(Value::as_u64).unwrap_or(0);
+        let breaches = sla
+            .get("total_breach_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let streak = sla
+            .get("worst_consecutive_breach_streak")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let loop_max = sla
+            .get("worst_loop_window_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str(
+            "<section class=\"card\">\n<h2>MCU Hard Worst-Case MAX Latency SLA Guard Gate</h2>\n",
+        );
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> \
+             <span class=\"pill neutral\">verdict {}</span> \
+             <span class=\"pill neutral\">action {}</span> \
+             <span class=\"pill neutral\">compliance {} (life {})</span> \
+             <span class=\"pill neutral\">{total_frames} frames</span> \
+             <span class=\"pill neutral\">breaches {breaches} / streak {streak}</span> \
+             <span class=\"pill neutral\">loop MAX {}</span></p>",
+            escape_html(verdict),
+            escape_html(action),
+            escape_html(&crate::mcu_max_latency_sla_gate::fmt_permille_pct(comp)),
+            escape_html(&crate::mcu_max_latency_sla_gate::fmt_permille_pct(
+                life_comp
+            )),
+            escape_html(&crate::mcu_max_latency_sla_gate::fmt_us_compact(loop_max)),
+        );
+        if let Some(rows) = sla.get("targets").and_then(Value::as_array)
+            && !rows.is_empty()
+        {
+            out.push_str("<table><thead><tr><th>Target</th><th>Verdict</th><th>Action</th><th class=\"num\">Budget (us)</th><th class=\"num\">Loop MAX (us)</th><th class=\"num\">Compliance</th><th class=\"num\">Breaches</th><th class=\"num\">Streak</th><th>Offender</th><th>Status</th></tr></thead><tbody>\n");
+            for row in rows {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let rv = row.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                let ra = row
+                    .get("recommended_action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let bud = row
+                    .get("loop_max_budget_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let lmax = row
+                    .get("loop_window_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rcomp = row
+                    .get("compliance_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rb = row
+                    .get("breach_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rs = row
+                    .get("max_breach_streak")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let off = row
+                    .get("worst_offender_stage")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                let r_ok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let r_cls = if r_ok { "pass" } else { "fail" };
+                let r_txt = if r_ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{bud}</td><td class=\"num\">{lmax}</td><td class=\"num\">{}</td><td class=\"num\">{rb}</td><td class=\"num\">{rs}</td><td><code>{}</code></td><td><span class=\"pill {r_cls}\">{r_txt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(rv),
+                    escape_html(ra),
+                    escape_html(&crate::mcu_max_latency_sla_gate::fmt_permille_pct(rcomp)),
+                    escape_html(off),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            let has_stages = rows.iter().any(|row| {
+                row.get("stages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|s| !s.is_empty())
+            });
+            if has_stages {
+                out.push_str("<table><thead><tr><th>Target</th><th>Stage</th><th class=\"num\">Budget (us)</th><th class=\"num\">Window MAX (us)</th><th class=\"num\">Lifetime MAX (us)</th><th class=\"num\">Breaches</th><th class=\"num\">Streak</th><th class=\"num\">Worst Excess (us)</th></tr></thead><tbody>\n");
+                for row in rows {
+                    let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                    if let Some(stages) = row.get("stages").and_then(Value::as_array) {
+                        for st in stages {
+                            let tag = st.get("tag").and_then(Value::as_str).unwrap_or("?");
+                            let mb = st.get("max_budget_us").and_then(Value::as_u64).unwrap_or(0);
+                            let wm = st.get("window_max_us").and_then(Value::as_u64).unwrap_or(0);
+                            let lm = st
+                                .get("lifetime_max_us")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(wm);
+                            let bc = st.get("breach_count").and_then(Value::as_u64).unwrap_or(0);
+                            let cs = st
+                                .get("consecutive_breach_streak")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let ex = st
+                                .get("worst_breach_excess_us")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let _ = writeln!(
+                                out,
+                                "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{mb}</td><td class=\"num\">{wm}</td><td class=\"num\">{lm}</td><td class=\"num\">{bc}</td><td class=\"num\">{cs}</td><td class=\"num\">{ex}</td></tr>",
+                                escape_html(label),
+                                escape_html(tag),
+                            );
+                        }
+                    }
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -5772,7 +5959,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_stage_profiler_gate,
         mcu_frame_pacer_gate,
         mcu_memory_headroom_gate,
-        mcu_exposure_gate
+        mcu_exposure_gate,
+        mcu_max_latency_sla_gate
     ),
     outputs(html)
 )]
@@ -5824,6 +6012,7 @@ pub fn report_release_html(
     mcu_frame_pacer_gate: Option<&Artifact>,
     mcu_memory_headroom_gate: Option<&Artifact>,
     mcu_exposure_gate: Option<&Artifact>,
+    mcu_max_latency_sla_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -5885,6 +6074,7 @@ pub fn report_release_html(
     let frame_pacer_obj = opt_obj("mcu_frame_pacer_gate", mcu_frame_pacer_gate)?;
     let mem_headroom_obj = opt_obj("mcu_memory_headroom_gate", mcu_memory_headroom_gate)?;
     let exposure_obj = opt_obj("mcu_exposure_gate", mcu_exposure_gate)?;
+    let sla_obj = opt_obj("mcu_max_latency_sla_gate", mcu_max_latency_sla_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -6018,6 +6208,9 @@ pub fn report_release_html(
     }
     if let Some(o) = exposure_obj {
         key = key.input("mcu_exposure_gate", o.digest);
+    }
+    if let Some(o) = sla_obj {
+        key = key.input("mcu_max_latency_sla_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -6682,6 +6875,15 @@ pub fn report_release_html(
                 crate::mcu_exposure_gate::reject_exposure_forbidden_min_keys(ae, "")
                     .map_err(fail)?;
             }
+            let sla_val = load_checked_json(
+                "mcu_max_latency_sla_gate",
+                sla_obj,
+                "gaia.mcu-max-latency-sla-gate",
+            )?;
+            if let Some(ref sla) = sla_val {
+                crate::mcu_max_latency_sla_gate::reject_sla_forbidden_min_keys(sla, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -6739,6 +6941,7 @@ pub fn report_release_html(
                 mcu_frame_pacer_gate: frame_pacer_val.as_ref(),
                 mcu_memory_headroom_gate: mem_headroom_val.as_ref(),
                 mcu_exposure_gate: exposure_val.as_ref(),
+                mcu_max_latency_sla_gate: sla_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -7903,6 +8106,45 @@ mod tests {
                 )
                 .expect("exposure json"),
             ),
+            mcu_max_latency_sla_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-max-latency-sla-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "worst_verdict": "compliant",
+                        "worst_recommended_action": "none",
+                        "floor_compliance_permille": 1000,
+                        "floor_lifetime_compliance_permille": 1000,
+                        "total_frames": 120,
+                        "total_breach_frames": 0,
+                        "total_stage_breach_count": 0,
+                        "worst_consecutive_breach_streak": 0,
+                        "worst_loop_window_max_us": 24800,
+                        "targets": [{
+                            "label": "node-0",
+                            "verdict": "compliant",
+                            "recommended_action": "none",
+                            "loop_max_budget_us": 33333,
+                            "compliance_permille": 1000,
+                            "breach_frames": 0,
+                            "loop_window_max_us": 24800,
+                            "max_breach_streak": 0,
+                            "worst_offender_stage": "",
+                            "stages": [
+                                { "idx": 0, "tag": "wait", "max_budget_us": 4000, "window_max_us": 1500, "lifetime_max_us": 1800, "breach_count": 0, "consecutive_breach_streak": 0, "worst_breach_excess_us": 0 },
+                                { "idx": 1, "tag": "det", "max_budget_us": 20000, "window_max_us": 14200, "lifetime_max_us": 15000, "breach_count": 0, "consecutive_breach_streak": 0, "worst_breach_excess_us": 0 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("sla json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -7948,6 +8190,10 @@ mod tests {
                 "AE: PASS (nominal, p99 9.50 ms, max 10.00 ms, 0 budget, 0 clip, 0 faults)"
             )
         );
+        assert!(
+            html.contains("SLA: PASS (compliant, 100.0% comp, 0 breach, streak 0, action none)")
+        );
+        assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
         assert!(html.contains("MCU AE/AWB Exposure Telemetry Gate"));
         assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
         assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
@@ -8119,6 +8365,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
