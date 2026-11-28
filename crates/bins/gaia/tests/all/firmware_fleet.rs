@@ -5499,6 +5499,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6382,6 +6383,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7370,6 +7372,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9055,6 +9058,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11657,6 +11661,42 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("thermal power json"),
     )
     .expect("w thermal power");
+    std::fs::write(
+        files_dir.join("nvram-health.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "slot_capacity": 32,
+                    "valid_records": 12,
+                    "corrupt_discarded": 0,
+                    "wraps": 1,
+                    "boot_events": 3,
+                    "wdt_starve_events": 0,
+                    "camera_fault_events": 1,
+                    "thermal_critical_events": 0,
+                    "ota_rollback_events": 0,
+                    "link_failover_events": 0
+                },
+                {
+                    "label": "node-b",
+                    "capacity": 32,
+                    "valid": 5,
+                    "corrupt_discarded": 0,
+                    "wrap_count": 0,
+                    "events": [
+                        { "seq": 1, "kind": "boot", "code": 0, "flags": 0, "uptime_ms": 40, "arg0": 0, "arg1": 0 },
+                        { "seq": 2, "kind": "ota_confirm", "code": 0, "flags": 0, "uptime_ms": 100, "arg0": 0, "arg1": 0 },
+                        { "seq": 3, "kind": "calib_saved", "code": 0, "flags": 0, "uptime_ms": 200, "arg0": 0, "arg1": 0 },
+                        { "seq": 4, "kind": "link_failover", "code": 1, "flags": 0, "uptime_ms": 500, "arg0": 0, "arg1": 0 },
+                        { "seq": 5, "kind": "custom", "code": 7, "flags": 0, "uptime_ms": 900, "arg0": 0, "arg1": 0 }
+                    ]
+                }
+            ]
+        }))
+        .expect("nvram health json"),
+    )
+    .expect("w nvram health");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11822,12 +11862,15 @@ partition_spec = '''{part_spec}'''
         "mcu.thermal_power_report",
         "mcu.thermal_power_summary",
         "mcu.thermal_power_verify",
+        "mcu.nvram_health_report",
+        "mcu.nvram_health_summary",
+        "mcu.nvram_health_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 73);
+    assert_eq!(repro_keys.len(), 76);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11839,8 +11882,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 23);
-    assert_eq!(pol.total_gates, 23);
+    assert_eq!(pol.passed_gates, 24);
+    assert_eq!(pol.total_gates, 24);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11937,7 +11980,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (23/23)"), "{html}");
+    assert!(html.contains("POLICY PASS (24/24)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11957,6 +12000,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
     assert!(html.contains("WATCHDOG: PASS (4 tasks, util 65.0%, 0 starve, soak 90000ms)"));
     assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
+    assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
+    assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
     assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
     assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
     assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
@@ -16322,6 +16367,259 @@ recipe = "thermal-power-gate-proof"
     bad_min["targets"][0]["temp_c_x10"]["min_c_x10"] = serde_json::json!(350);
     std::fs::write(
         files_dir.join("thermal-power.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_nvram_health_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_nv = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-a",
+                "slot_capacity": 32,
+                "valid_records": 12,
+                "corrupt_discarded": 0,
+                "wraps": 1,
+                "boot_events": 3,
+                "wdt_starve_events": 0,
+                "camera_fault_events": 1,
+                "thermal_critical_events": 0,
+                "ota_rollback_events": 0,
+                "link_failover_events": 0
+            },
+            {
+                "label": "node-b",
+                "capacity": 32,
+                "valid": 5,
+                "corrupt_discarded": 0,
+                "wrap_count": 0,
+                "events": [
+                    { "seq": 1, "kind": "boot", "code": 0, "flags": 0, "uptime_ms": 40, "arg0": 0, "arg1": 0 },
+                    { "seq": 2, "kind": "ota_confirm", "code": 0, "flags": 0, "uptime_ms": 100, "arg0": 0, "arg1": 0 },
+                    { "seq": 3, "kind": "calib_saved", "code": 0, "flags": 0, "uptime_ms": 200, "arg0": 0, "arg1": 0 },
+                    { "seq": 4, "kind": "link_failover", "code": 1, "flags": 0, "uptime_ms": 500, "arg0": 0, "arg1": 0 },
+                    { "seq": 5, "kind": "custom", "code": 7, "flags": 0, "uptime_ms": 900, "arg0": 0, "arg1": 0 }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("nvram-health.json"),
+        serde_json::to_vec_pretty(&good_nv).expect("nv json"),
+    )
+    .expect("w nv");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/nvram-health-gate-proof.toml"),
+        r#"version = 1
+name = "nvram-health-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-nvram-health-gate"
+verify = "gaia.check.mcu-nvram-health-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "nvram-health.json"
+"art.kind" = "report"
+"gate.product" = "nvram-demo"
+"gate.require_zero_corrupt" = true
+"gate.require_zero_wdt_starves" = true
+"gate.require_zero_thermal_critical" = true
+"gate.require_zero_ota_rollbacks" = true
+"gate.max_camera_fault_events" = 1
+"gate.max_link_failover_events" = 2
+"gate.fail_on_violation" = true
+"verify.require_zero_corrupt" = true
+"verify.require_zero_wdt_starves" = true
+"verify.require_zero_thermal_critical" = true
+"verify.require_zero_ota_rollbacks" = true
+"verify.max_camera_fault_events" = 1
+"verify.max_link_failover_events" = 2
+"policy.product" = "nvram-demo"
+"policy.required_formats" = "gaia.mcu-nvram-health-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.nvram_health_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "nvram-health-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "nvram-health-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean NVRAM health gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on corrupt slot, WDT starve, thermal critical, and OTA rollback.
+    let mut bad_zero = good_nv.clone();
+    bad_zero["targets"][0]["corrupt_discarded"] = serde_json::json!(1);
+    bad_zero["targets"][0]["wdt_starve_events"] = serde_json::json!(1);
+    bad_zero["targets"][0]["thermal_critical_events"] = serde_json::json!(2);
+    bad_zero["targets"][0]["ota_rollback_events"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("nvram-health.json"),
+        serde_json::to_vec_pretty(&bad_zero).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-zero"));
+    assert!(!res.status.success(), "critical NVRAM events must fail");
+    let err_zero = String::from_utf8_lossy(&res.stderr);
+    assert!(err_zero.contains("corrupt_discarded"), "{err_zero}");
+    assert!(err_zero.contains("wdt_starve_events"), "{err_zero}");
+    assert!(err_zero.contains("thermal_critical_events"), "{err_zero}");
+    assert!(err_zero.contains("ota_rollback_events"), "{err_zero}");
+
+    // 3. Fail-closed on camera_fault_events and link_failover_events exceeding ceilings.
+    let mut bad_ceil = good_nv.clone();
+    bad_ceil["targets"][0]["camera_fault_events"] = serde_json::json!(2);
+    bad_ceil["targets"][0]["link_failover_events"] = serde_json::json!(3);
+    std::fs::write(
+        files_dir.join("nvram-health.json"),
+        serde_json::to_vec_pretty(&bad_ceil).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-ceil"));
+    assert!(!res.status.success(), "ceiling violations must fail");
+    let err_ceil = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_ceil.contains("camera_fault_events (2) exceeds ceiling (1)"),
+        "{err_ceil}"
+    );
+    assert!(
+        err_ceil.contains("link_failover_events (3) exceeds ceiling (2)"),
+        "{err_ceil}"
+    );
+
+    // 4. Fail-closed on valid_records > slot_capacity.
+    let mut bad_cap = good_nv.clone();
+    bad_cap["targets"][0]["valid_records"] = serde_json::json!(33);
+    std::fs::write(
+        files_dir.join("nvram-health.json"),
+        serde_json::to_vec_pretty(&bad_cap).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-cap"));
+    assert!(
+        !res.status.success(),
+        "valid_records > slot_capacity must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds slot_capacity"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_nv;
+    bad_min["targets"][0]["min_slot"] = serde_json::json!(0);
+    std::fs::write(
+        files_dir.join("nvram-health.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

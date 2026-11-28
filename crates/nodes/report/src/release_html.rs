@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 27;
+const RECIPE_VERSION: u32 = 28;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -222,6 +222,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_ota_rollout_gate: Option<&'a Value>,
     pub mcu_watchdog_gate: Option<&'a Value>,
     pub mcu_thermal_power_gate: Option<&'a Value>,
+    pub mcu_nvram_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -922,6 +923,40 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&crate::mcu_thermal_power_gate::fmt_throttle_permille_1dp(
                 thr
             ))
+        );
+    }
+    if let Some(nv) = inputs.mcu_nvram_health_gate {
+        let ok = nv.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && nv.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let valid = nv
+            .get("total_valid_records")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cap = nv
+            .get("total_slot_capacity")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let corrupt = nv
+            .get("total_corrupt_discarded")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let wdt = nv
+            .get("total_wdt_starve_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = nv
+            .get("total_thermal_critical_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rb = nv
+            .get("total_ota_rollback_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">NVRAM: {txt} ({valid}/{cap} valid, {corrupt} corrupt, {wdt} wdt, {crit} therm, {rb} rb)</span> "
         );
     }
     out.push_str("</div></header>\n");
@@ -4263,6 +4298,121 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ad) Retention-RAM / NVRAM Crash & Event Ring Readiness Gate (gaia.mcu-nvram-health-gate v1)
+    if let Some(nv) = inputs.mcu_nvram_health_gate {
+        let ok = nv.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && nv.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let passed_t = nv
+            .get("passed_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total_t = nv.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let valid = nv
+            .get("total_valid_records")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cap = nv
+            .get("total_slot_capacity")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let occ = nv
+            .get("worst_occupancy_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let corrupt = nv
+            .get("total_corrupt_discarded")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let wraps = nv.get("total_wraps").and_then(Value::as_u64).unwrap_or(0);
+        let wdt = nv
+            .get("total_wdt_starve_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cam = nv
+            .get("total_camera_fault_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = nv
+            .get("total_thermal_critical_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rb = nv
+            .get("total_ota_rollback_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let fo = nv
+            .get("total_link_failover_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n<h2>Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate (<code>gaia.mcu-nvram-health-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Targets: <code>{passed_t}/{total_t}</code> &middot; Slots: <code>{valid}/{cap}</code> (worst occ <code>{}</code>) &middot; Corrupt: <code>{corrupt}</code> &middot; Wraps: <code>{wraps}</code> &middot; WDT: <code>{wdt}</code> &middot; CamFault: <code>{cam}</code> &middot; ThermCrit: <code>{crit}</code> &middot; OtaRb: <code>{rb}</code> &middot; Failover: <code>{fo}</code></p>",
+            escape_html(&crate::mcu_nvram_health_gate::fmt_occupancy_permille_1dp(
+                occ
+            ))
+        );
+        if let Some(targets) = nv.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Valid / Cap</th><th>Occ</th><th>Corrupt</th><th>Wraps</th><th>Boot</th><th>WDT</th><th>CamFault</th><th>ThermCrit</th><th>OtaRb</th><th>Failover</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("-");
+                let rcap = row
+                    .get("slot_capacity")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rval = row
+                    .get("valid_records")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rocc = row
+                    .get("occupancy_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rcor = row
+                    .get("corrupt_discarded")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rwr = row.get("wraps").and_then(Value::as_u64).unwrap_or(0);
+                let rbt = row.get("boot_events").and_then(Value::as_u64).unwrap_or(0);
+                let rwdt = row
+                    .get("wdt_starve_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rcam = row
+                    .get("camera_fault_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rth = row
+                    .get("thermal_critical_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rrb = row
+                    .get("ota_rollback_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rfo = row
+                    .get("link_failover_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let rcls = if rok { "pass" } else { "fail" };
+                let rtxt = if rok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{rval}/{rcap}</code></td><td><code>{}</code></td><td><code>{rcor}</code></td><td><code>{rwr}</code></td><td><code>{rbt}</code></td><td><code>{rwdt}</code></td><td><code>{rcam}</code></td><td><code>{rth}</code></td><td><code>{rrb}</code></td><td><code>{rfo}</code></td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(&crate::mcu_nvram_health_gate::fmt_occupancy_permille_1dp(
+                        rocc
+                    ))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4327,7 +4477,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_frame_budget_gate,
         mcu_ota_rollout_gate,
         mcu_watchdog_gate,
-        mcu_thermal_power_gate
+        mcu_thermal_power_gate,
+        mcu_nvram_health_gate
     ),
     outputs(html)
 )]
@@ -4370,6 +4521,7 @@ pub fn report_release_html(
     mcu_ota_rollout_gate: Option<&Artifact>,
     mcu_watchdog_gate: Option<&Artifact>,
     mcu_thermal_power_gate: Option<&Artifact>,
+    mcu_nvram_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4422,6 +4574,7 @@ pub fn report_release_html(
     let ota_rollout_obj = opt_obj("mcu_ota_rollout_gate", mcu_ota_rollout_gate)?;
     let watchdog_obj = opt_obj("mcu_watchdog_gate", mcu_watchdog_gate)?;
     let thermal_power_obj = opt_obj("mcu_thermal_power_gate", mcu_thermal_power_gate)?;
+    let nvram_health_obj = opt_obj("mcu_nvram_health_gate", mcu_nvram_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4528,6 +4681,9 @@ pub fn report_release_html(
     }
     if let Some(o) = thermal_power_obj {
         key = key.input("mcu_thermal_power_gate", o.digest);
+    }
+    if let Some(o) = nvram_health_obj {
+        key = key.input("mcu_nvram_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -5116,6 +5272,15 @@ pub fn report_release_html(
                 crate::mcu_thermal_power_gate::reject_thermal_power_forbidden_min_keys(thm, "")
                     .map_err(fail)?;
             }
+            let nvram_health_val = load_checked_json(
+                "mcu_nvram_health_gate",
+                nvram_health_obj,
+                "gaia.mcu-nvram-health-gate",
+            )?;
+            if let Some(ref nv) = nvram_health_val {
+                crate::mcu_nvram_health_gate::reject_nvram_health_forbidden_min_keys(nv, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -5164,6 +5329,7 @@ pub fn report_release_html(
                 mcu_ota_rollout_gate: ota_rollout_val.as_ref(),
                 mcu_watchdog_gate: watchdog_val.as_ref(),
                 mcu_thermal_power_gate: thermal_power_val.as_ref(),
+                mcu_nvram_health_gate: nvram_health_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -5907,6 +6073,48 @@ mod tests {
                 )
                 .expect("thermal power json"),
             ),
+            mcu_nvram_health_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-nvram-health-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 2,
+                        "passed_targets": 2,
+                        "failed_targets": 0,
+                        "total_slot_capacity": 64,
+                        "total_valid_records": 17,
+                        "worst_occupancy_permille": 375,
+                        "total_corrupt_discarded": 0,
+                        "total_wraps": 1,
+                        "total_boot_events": 4,
+                        "total_wdt_starve_events": 0,
+                        "total_camera_fault_events": 1,
+                        "total_thermal_critical_events": 0,
+                        "total_ota_rollback_events": 0,
+                        "total_link_failover_events": 1,
+                        "targets": [{
+                            "label": "node-a",
+                            "slot_capacity": 32,
+                            "valid_records": 12,
+                            "occupancy_permille": 375,
+                            "corrupt_discarded": 0,
+                            "wraps": 1,
+                            "boot_events": 3,
+                            "wdt_starve_events": 0,
+                            "camera_fault_events": 1,
+                            "thermal_critical_events": 0,
+                            "ota_rollback_events": 0,
+                            "link_failover_events": 0,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("nvram health json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -5935,6 +6143,8 @@ mod tests {
         assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
         assert!(html.contains("WATCHDOG: PASS (2 tasks, util 65.0%, 0 starve, soak 90000ms)"));
         assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
+        assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
+        assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
         assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
         assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
         assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
@@ -6093,6 +6303,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

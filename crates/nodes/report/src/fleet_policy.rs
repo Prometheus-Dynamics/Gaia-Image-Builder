@@ -73,6 +73,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-latency-gate-verify",
     "gaia.mcu-link-health-gate",
     "gaia.mcu-link-health-gate-verify",
+    "gaia.mcu-nvram-health-gate",
+    "gaia.mcu-nvram-health-gate-verify",
     "gaia.mcu-optics-gate",
     "gaia.mcu-optics-gate-verify",
     "gaia.mcu-ota-rollout-gate",
@@ -2129,6 +2131,96 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 ),
             }
         }
+        "gaia.mcu-nvram-health-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let valid = val
+                    .get("total_valid_records")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cap = val
+                    .get("total_slot_capacity")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let corrupt = val
+                    .get("total_corrupt_discarded")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let wdt = val
+                    .get("total_wdt_starve_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let crit = val
+                    .get("total_thermal_critical_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rb = val
+                    .get("total_ota_rollback_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "valid {valid}/{cap}, corrupt {corrupt}, wdt {wdt}, therm {crit}, rb {rb}"
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-nvram-health-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let valid = val
+                    .get("total_valid_records")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cap = val
+                    .get("total_slot_capacity")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let corrupt = val
+                    .get("total_corrupt_discarded")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let wdt = val
+                    .get("total_wdt_starve_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let crit = val
+                    .get("total_thermal_critical_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rb = val
+                    .get("total_ota_rollback_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified valid {valid}/{cap}, corrupt {corrupt}, wdt {wdt}, therm {crit}, rb {rb}"
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
         "gaia.boot-health-pack" => match (
             val.get("pass").and_then(Value::as_bool),
             val.get("verified").and_then(Value::as_bool),
