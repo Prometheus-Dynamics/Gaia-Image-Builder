@@ -5496,6 +5496,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6379,6 +6380,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7364,6 +7366,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9046,6 +9049,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11504,6 +11508,41 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("frame budget json"),
     )
     .expect("w frame budget");
+    std::fs::write(
+        files_dir.join("ota-rollout.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "phase": "commit",
+                    "slot_state": "confirmed",
+                    "boot_attempt": 1,
+                    "max_trial_boots": 3,
+                    "uptime_ms": 45000,
+                    "required_uptime_ms": 30000,
+                    "healthy_ticks": 30,
+                    "required_healthy_ticks": 20,
+                    "rollback_reason": "none",
+                    "staged_image_crc32c": "89abcdef"
+                },
+                {
+                    "label": "node-b",
+                    "phase": "commit",
+                    "slot_state": "confirmed",
+                    "boot_attempt": 1,
+                    "max_trial_boots": 3,
+                    "uptime_ms": 48000,
+                    "required_uptime_ms": 30000,
+                    "healthy_ticks": 32,
+                    "required_healthy_ticks": 20,
+                    "rollback_reason": "none",
+                    "staged_image_crc32c": "0x89ABCDEF"
+                }
+            ]
+        }))
+        .expect("ota rollout json"),
+    )
+    .expect("w ota rollout");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11660,12 +11699,15 @@ partition_spec = '''{part_spec}'''
         "mcu.frame_budget_report",
         "mcu.frame_budget_summary",
         "mcu.frame_budget_verify",
+        "mcu.ota_rollout_report",
+        "mcu.ota_rollout_summary",
+        "mcu.ota_rollout_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 64);
+    assert_eq!(repro_keys.len(), 67);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11677,8 +11719,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 20);
-    assert_eq!(pol.total_gates, 20);
+    assert_eq!(pol.passed_gates, 21);
+    assert_eq!(pol.total_gates, 21);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11775,7 +11817,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (20/20)"), "{html}");
+    assert!(html.contains("POLICY PASS (21/21)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11792,6 +11834,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
     assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
     assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
+    assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
+    assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
     assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
     assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
     assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
@@ -15403,6 +15447,255 @@ recipe = "frame-budget-gate-proof"
     bad_min["targets"][0]["detect_us"]["min"] = serde_json::json!(1200);
     std::fs::write(
         files_dir.join("frame-budget.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_ota_rollout_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_rollout = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-a",
+                "phase": "commit",
+                "slot_state": "confirmed",
+                "boot_attempt": 1,
+                "max_trial_boots": 3,
+                "uptime_ms": 45000,
+                "required_uptime_ms": 30000,
+                "healthy_ticks": 30,
+                "required_healthy_ticks": 20,
+                "rollback_reason": "none",
+                "staged_image_crc32c": "89abcdef"
+            },
+            {
+                "label": "node-b",
+                "phase": "commit",
+                "slot_state": "confirmed",
+                "boot_attempt": 1,
+                "max_trial_boots": 3,
+                "uptime_ms": 48000,
+                "required_uptime_ms": 30000,
+                "healthy_ticks": 32,
+                "required_healthy_ticks": 20,
+                "rollback_reason": "none",
+                "staged_image_crc32c": "0x89ABCDEF"
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("ota-rollout.json"),
+        serde_json::to_vec_pretty(&good_rollout).expect("rollout json"),
+    )
+    .expect("w rollout");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/ota-rollout-gate-proof.toml"),
+        r#"version = 1
+name = "ota-rollout-gate-proof"
+description = "Standalone Canary-to-Fleet A/B OTA rollout readiness gate proof."
+
+[stages]
+pick_rollout = "gaia.tree.pick"
+art_rollout = "gaia.tree.artifact"
+gate = "gaia.report.mcu-ota-rollout-gate"
+verify = "gaia.check.mcu-ota-rollout-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_rollout.path" = "ota-rollout.json"
+"art_rollout.kind" = "report"
+"gate.product" = "ota-rollout-gate-proof"
+"gate.require_confirmed" = true
+"gate.require_zero_rollbacks" = true
+"gate.max_boot_attempts" = 3
+"gate.fail_on_violation" = true
+"verify.require_confirmed" = true
+"verify.require_zero_rollbacks" = true
+"verify.max_boot_attempts" = 3
+"policy.product" = "ota-rollout-gate-proof"
+"policy.required_formats" = "gaia.mcu-ota-rollout-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_rollout.tree"
+to = "art_rollout.tree"
+
+[[connects]]
+from = "art_rollout.artifact"
+to = "gate.ota_rollout_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_rollout.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "ota-rollout-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "ota-rollout-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean OTA rollout gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on rolled_back + camera_latched_fault + boot loop exhaustion.
+    let mut bad_rb = good_rollout.clone();
+    bad_rb["targets"][0]["phase"] = serde_json::json!("abort_rollback");
+    bad_rb["targets"][0]["slot_state"] = serde_json::json!("rolled_back");
+    bad_rb["targets"][0]["boot_attempt"] = serde_json::json!(4);
+    bad_rb["targets"][0]["rollback_reason"] = serde_json::json!("camera_latched_fault");
+    std::fs::write(
+        files_dir.join("ota-rollout.json"),
+        serde_json::to_vec_pretty(&bad_rb).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-rb"));
+    assert!(!res.status.success(), "rollback must fail");
+    let err_rb = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_rb.contains("slot_state `rolled_back` is not `confirmed`"),
+        "{err_rb}"
+    );
+    assert!(err_rb.contains("camera_latched_fault"), "{err_rb}");
+    assert!(
+        err_rb.contains("boot_attempt 4 exceeds max_trial_boots 3"),
+        "{err_rb}"
+    );
+
+    // 3. Fail-closed on insufficient soak uptime and healthy ticks.
+    let mut bad_soak = good_rollout.clone();
+    bad_soak["targets"][1]["uptime_ms"] = serde_json::json!(12000);
+    bad_soak["targets"][1]["healthy_ticks"] = serde_json::json!(8);
+    std::fs::write(
+        files_dir.join("ota-rollout.json"),
+        serde_json::to_vec_pretty(&bad_soak).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-soak"));
+    assert!(!res.status.success(), "short soak must fail");
+    let err_soak = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_soak.contains("uptime_ms 12000ms below required_uptime_ms 30000ms"),
+        "{err_soak}"
+    );
+    assert!(
+        err_soak.contains("healthy_ticks 8 below required_healthy_ticks 20"),
+        "{err_soak}"
+    );
+
+    // 4. Fail-closed on zero staged_image_crc32c.
+    let mut bad_crc = good_rollout.clone();
+    bad_crc["targets"][0]["staged_image_crc32c"] = serde_json::json!("00000000");
+    std::fs::write(
+        files_dir.join("ota-rollout.json"),
+        serde_json::to_vec_pretty(&bad_crc).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-crc"));
+    assert!(!res.status.success(), "zero crc must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("staged_image_crc32c must be non-zero"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_rollout;
+    bad_min["targets"][0]["min_uptime_ms"] = serde_json::json!(5000);
+    std::fs::write(
+        files_dir.join("ota-rollout.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

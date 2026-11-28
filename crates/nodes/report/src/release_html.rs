@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 24;
+const RECIPE_VERSION: u32 = 25;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -219,6 +219,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_optics_gate: Option<&'a Value>,
     pub mcu_clock_sync_gate: Option<&'a Value>,
     pub mcu_frame_budget_gate: Option<&'a Value>,
+    pub mcu_ota_rollout_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -825,6 +826,36 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">BUDGET: {txt} (total {total_us}us, det {det_us}us, {ovr} ovr, {cam})</span> ",
+        );
+    }
+    if let Some(ota) = inputs.mcu_ota_rollout_gate {
+        let ok = ota.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && ota
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let conf = ota
+            .get("confirmed_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tot = ota.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let rb = ota
+            .get("rollback_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let boot = ota
+            .get("worst_boot_attempt")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let up = ota
+            .get("floor_uptime_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">ROLLOUT: {txt} ({conf}/{tot} confirmed, {rb} rb, boot #{boot}, {up}ms)</span> ",
         );
     }
     out.push_str("</div></header>\n");
@@ -3792,6 +3823,99 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6aa) Canary-to-Fleet A/B OTA Rollout Readiness Gate (gaia.mcu-ota-rollout-gate v1)
+    if let Some(ota) = inputs.mcu_ota_rollout_gate {
+        let ok = ota.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && ota
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let phase = ota
+            .get("primary_phase")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let conf = ota
+            .get("confirmed_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tot = ota.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let rb = ota
+            .get("rollback_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let boot = ota
+            .get("worst_boot_attempt")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let up = ota
+            .get("floor_uptime_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ticks = ota
+            .get("floor_healthy_ticks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Canary-to-Fleet A/B OTA Rollout Readiness Gate (<code>gaia.mcu-ota-rollout-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Phase: <code>{}</code> | Confirmed: {conf}/{tot} | Rollbacks: {rb} | Worst Boot Attempt: #{boot} | Floor Uptime: {up} ms | Floor Healthy Ticks: {ticks}</p>",
+            escape_html(phase)
+        );
+        if let Some(rows) = ota.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Phase</th><th>Slot State</th><th class=\"num\">Boot</th><th class=\"num\">Uptime (ms)</th><th class=\"num\">Healthy Ticks</th><th>Rollback Reason</th><th>Staged CRC-32C</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let tphase = t.get("phase").and_then(Value::as_str).unwrap_or("-");
+                let sstate = t.get("slot_state").and_then(Value::as_str).unwrap_or("-");
+                let tboot = t.get("boot_attempt").and_then(Value::as_u64).unwrap_or(0);
+                let tmaxb = t
+                    .get("max_trial_boots")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tup = t.get("uptime_ms").and_then(Value::as_u64).unwrap_or(0);
+                let trequp = t
+                    .get("required_uptime_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tticks = t.get("healthy_ticks").and_then(Value::as_u64).unwrap_or(0);
+                let treqt = t
+                    .get("required_healthy_ticks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rreason = t
+                    .get("rollback_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let crc = t
+                    .get("staged_image_crc32c")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{tboot}/{tmaxb}</td><td class=\"num\">{tup}/{trequp}</td><td class=\"num\">{tticks}/{treqt}</td><td><code>{}</code></td><td><code>{}</code></td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tphase),
+                    escape_html(sstate),
+                    escape_html(rreason),
+                    escape_html(crc)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3853,7 +3977,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_link_health_gate,
         mcu_optics_gate,
         mcu_clock_sync_gate,
-        mcu_frame_budget_gate
+        mcu_frame_budget_gate,
+        mcu_ota_rollout_gate
     ),
     outputs(html)
 )]
@@ -3893,6 +4018,7 @@ pub fn report_release_html(
     mcu_optics_gate: Option<&Artifact>,
     mcu_clock_sync_gate: Option<&Artifact>,
     mcu_frame_budget_gate: Option<&Artifact>,
+    mcu_ota_rollout_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3942,6 +4068,7 @@ pub fn report_release_html(
     let optics_obj = opt_obj("mcu_optics_gate", mcu_optics_gate)?;
     let clock_sync_obj = opt_obj("mcu_clock_sync_gate", mcu_clock_sync_gate)?;
     let frame_budget_obj = opt_obj("mcu_frame_budget_gate", mcu_frame_budget_gate)?;
+    let ota_rollout_obj = opt_obj("mcu_ota_rollout_gate", mcu_ota_rollout_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4039,6 +4166,9 @@ pub fn report_release_html(
     }
     if let Some(o) = frame_budget_obj {
         key = key.input("mcu_frame_budget_gate", o.digest);
+    }
+    if let Some(o) = ota_rollout_obj {
+        key = key.input("mcu_ota_rollout_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -4600,6 +4730,15 @@ pub fn report_release_html(
                 crate::mcu_frame_budget_gate::reject_frame_budget_forbidden_min_keys(fb, "")
                     .map_err(fail)?;
             }
+            let ota_rollout_val = load_checked_json(
+                "mcu_ota_rollout_gate",
+                ota_rollout_obj,
+                "gaia.mcu-ota-rollout-gate",
+            )?;
+            if let Some(ref ota) = ota_rollout_val {
+                crate::mcu_ota_rollout_gate::reject_ota_rollout_forbidden_min_keys(ota, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -4645,6 +4784,7 @@ pub fn report_release_html(
                 mcu_optics_gate: optics_val.as_ref(),
                 mcu_clock_sync_gate: clock_sync_val.as_ref(),
                 mcu_frame_budget_gate: frame_budget_val.as_ref(),
+                mcu_ota_rollout_gate: ota_rollout_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -5269,6 +5409,39 @@ mod tests {
                     "passed": true
                 }]
             })),
+            mcu_ota_rollout_gate: Some(&json!({
+                "format": "gaia.mcu-ota-rollout-gate",
+                "version": 1,
+                "product": "demo",
+                "pass": true,
+                "passed": true,
+                "verified": true,
+                "target_count": 2,
+                "passed_targets": 2,
+                "failed_targets": 0,
+                "primary_phase": "commit",
+                "confirmed_count": 2,
+                "rollback_count": 0,
+                "all_confirmed": true,
+                "worst_boot_attempt": 1,
+                "floor_uptime_ms": 45000,
+                "floor_healthy_ticks": 30,
+                "distinct_staged_crc32c": ["89abcdef"],
+                "targets": [{
+                    "label": "node-a",
+                    "phase": "commit",
+                    "slot_state": "confirmed",
+                    "boot_attempt": 1,
+                    "max_trial_boots": 3,
+                    "uptime_ms": 45000,
+                    "required_uptime_ms": 30000,
+                    "healthy_ticks": 30,
+                    "required_healthy_ticks": 20,
+                    "rollback_reason": "none",
+                    "staged_image_crc32c": "89abcdef",
+                    "passed": true
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -5294,6 +5467,8 @@ mod tests {
         assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
         assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
         assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
+        assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
+        assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
         assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
         assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
         assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
@@ -5449,6 +5624,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

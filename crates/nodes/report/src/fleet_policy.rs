@@ -75,6 +75,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-link-health-gate-verify",
     "gaia.mcu-optics-gate",
     "gaia.mcu-optics-gate-verify",
+    "gaia.mcu-ota-rollout-gate",
+    "gaia.mcu-ota-rollout-gate-verify",
     "gaia.mcu-quad-stability-gate",
     "gaia.mcu-quad-stability-gate-verify",
     "gaia.memory-budget",
@@ -1891,6 +1893,70 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Pass,
                     format!("verified total {total_us}us, det {det_us}us, {ovr} ovr, {cam}"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-ota-rollout-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let conf = val
+                    .get("confirmed_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tot = val.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+                let rb = val
+                    .get("rollback_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let phase = val
+                    .get("primary_phase")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                (
+                    PolicyGateStatus::Pass,
+                    format!("{conf}/{tot} confirmed, {rb} rb, phase={phase}"),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-ota-rollout-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let conf = val
+                    .get("confirmed_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tot = val.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+                let rb = val
+                    .get("rollback_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let phase = val
+                    .get("primary_phase")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                (
+                    PolicyGateStatus::Pass,
+                    format!("verified {conf}/{tot} confirmed, {rb} rb, phase={phase}"),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
