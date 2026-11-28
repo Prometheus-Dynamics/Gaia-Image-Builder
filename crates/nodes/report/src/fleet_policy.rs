@@ -60,6 +60,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-budget-diff-verify",
     "gaia.mcu-calib-gate",
     "gaia.mcu-calib-gate-verify",
+    "gaia.mcu-fleet-manifest",
+    "gaia.mcu-fleet-manifest-verify",
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
@@ -1381,6 +1383,76 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-fleet-manifest" => match (
+            val.get("all_pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let targets = val.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+                let archs = val
+                    .get("architecture_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max_us = val
+                    .get("fleet_worst_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let fps = val
+                    .get("fleet_floor_fps_x10")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{targets} target(s), {archs} arch, MAX {max_us} us (floor {}.{} FPS)",
+                        fps / 10,
+                        fps % 10
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                (PolicyGateStatus::Fail, "all_pass/verified=false".into())
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `all_pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-fleet-manifest-verify" => match (
+            val.get("verified").and_then(Value::as_bool),
+            val.get("all_pass").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let targets = val.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+                let archs = val
+                    .get("architecture_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max_us = val
+                    .get("fleet_worst_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let fps = val
+                    .get("fleet_floor_fps_x10")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{targets} target(s), {archs} arch verified, MAX {max_us} us (floor {}.{} FPS)",
+                        fps / 10,
+                        fps % 10
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                (PolicyGateStatus::Fail, "verified/all_pass=false".into())
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` / `all_pass` field".into(),
             ),
         },
         "gaia.ota-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {

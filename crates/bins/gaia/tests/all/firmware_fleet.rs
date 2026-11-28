@@ -5488,6 +5488,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6371,6 +6372,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7348,6 +7350,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9022,6 +9025,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11461,12 +11465,15 @@ partition_spec = '''{part_spec}'''
         "mcu.ota_apply_receipt",
         "mcu.ota_apply_summary",
         "mcu.ota_apply_verify",
+        "mcu.mcu_fleet_manifest",
+        "mcu.mcu_fleet_summary",
+        "mcu.mcu_fleet_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 39);
+    assert_eq!(repro_keys.len(), 42);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11478,8 +11485,27 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 12);
-    assert_eq!(pol.total_gates, 12);
+    assert_eq!(pol.passed_gates, 13);
+    assert_eq!(pol.total_gates, 13);
+
+    let mfm: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&out_a["mcu.mcu_fleet_manifest"]).expect("read mcu_fleet_manifest"),
+    )
+    .expect("parse mcu_fleet_manifest");
+    assert_eq!(mfm["format"], "gaia.mcu-fleet-manifest");
+    assert_eq!(mfm["version"], 1);
+    assert_eq!(mfm["all_pass"], true);
+    assert_eq!(mfm["target_count"], 1);
+    assert_eq!(mfm["architecture_count"], 1);
+    assert_eq!(
+        mfm["targets"][0]["target_triple"],
+        "riscv32imac-unknown-none-elf"
+    );
+    assert_eq!(mfm["targets"][0]["role"], "flash-4m-core");
+    assert_eq!(mfm["fleet_worst_max_us"], 24800);
+    assert_eq!(mfm["fleet_floor_fps_x10"], 403);
+    gaia_report::reject_forbidden_min_keys(&mfm, "")
+        .expect("fleet manifest must contain zero min keys");
 
     let dmca = std::fs::read(&out_a["mcu.calib_dmca_bin"]).expect("read calib_dmca_bin");
     assert_eq!(dmca.len(), 128);
@@ -11517,12 +11543,15 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (12/12)"), "{html}");
+    assert!(html.contains("POLICY PASS (13/13)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
     assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
     assert!(html.contains("NVS: PASS (6 pages, 5 entries, 24576 (24.0 KiB))"));
+    assert!(html.contains("FLEET: PASS (1 targets, 1 arch, MAX 24800 us, FLOOR 40.3 FPS)"));
+    assert!(html.contains("Multi-Architecture MCU Fleet Release Matrix"));
+    assert!(html.contains("riscv32imac-unknown-none-elf"));
     assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
     assert!(html.contains("Factory Camera Calibration &amp; 128 B DMCA v1 Blob"));
     assert!(html.contains("ESP-IDF NVS v2 Factory Provisioning Partition"));
@@ -12987,4 +13016,380 @@ recipe = "nvs-pack-proof"
     assert!(!res_m.status.success(), "min key must fail closed");
     let err_m = String::from_utf8_lossy(&res_m.stderr);
     assert!(err_m.contains("forbidden `min`"), "{err_m}");
+}
+
+#[test]
+fn mcu_fleet_manifest_aggregates_four_mcu_architectures_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/fleet/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+
+    let hex64 = |b: u8| format!("{b:02x}").repeat(32);
+    let write_target = |dir: &Path,
+                        prefix: &str,
+                        arch: &str,
+                        isa: &str,
+                        profile: &str,
+                        seed: u8,
+                        worst_max_us: u64,
+                        worst_det_us: u64| {
+        let elf_sha = hex64(seed);
+        let app_sha = hex64(seed.wrapping_add(1));
+        let fac_sha = hex64(seed.wrapping_add(2));
+        let nvs_sha = hex64(seed.wrapping_add(3));
+        let pat_sha = hex64(seed.wrapping_add(4));
+        let dmca_sha = hex64(seed.wrapping_add(5));
+        let dmca_crc = format!("{:08x}", 0xC0DE_0000u32 + u32::from(seed));
+        let floor_fps = 10_000_000u64 / worst_max_us;
+
+        std::fs::write(
+            dir.join(format!("{prefix}_pack.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.mcu-ota-bundle",
+                "version": 1,
+                "profile": profile,
+                "web_mode": "paired",
+                "passed": true,
+                "elf": { "sha256": elf_sha, "arch": arch, "isa": isa },
+                "flash_total": { "budget_bytes": 2359296, "used_bytes": 524288, "headroom_bytes": 1835008, "headroom_pct_x10": 778, "passed": true },
+                "sram": { "budget_bytes": 327680, "used_bytes": 65536, "headroom_bytes": 262144, "headroom_pct_x10": 800, "passed": true },
+                "psram": { "budget_bytes": 0, "used_bytes": 0, "headroom_bytes": 0, "passed": true },
+                "symbol_hygiene": { "passed": true }
+            }))
+            .expect("pack"),
+        )
+        .expect("w pack");
+        std::fs::write(
+            dir.join(format!("{prefix}_flash.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.flash-image-compose",
+                "version": 1,
+                "profile": profile,
+                "flash_size_bytes": 4194304,
+                "image_size_bytes": 1048576,
+                "image_sha256": fac_sha,
+                "ab_ota_enabled": true,
+                "segments": [
+                    { "role": "app", "label": "ota_0", "sha256": app_sha },
+                    { "role": "data", "label": "nvs", "sha256": nvs_sha }
+                ]
+            }))
+            .expect("flash"),
+        )
+        .expect("w flash");
+        std::fs::write(
+            dir.join(format!("{prefix}_ota.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.ota-sector-diff",
+                "version": 1,
+                "target_sha256": app_sha,
+                "patch_sha256": pat_sha,
+                "patch_size_bytes": 16384,
+                "wire_savings_pct_x10": 750
+            }))
+            .expect("ota"),
+        )
+        .expect("w ota");
+        std::fs::write(
+            dir.join(format!("{prefix}_calib.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.mcu-calib-gate",
+                "version": 1,
+                "pass": true,
+                "verified": true,
+                "blob_sha256": dmca_sha,
+                "blob_crc32c": dmca_crc
+            }))
+            .expect("calib"),
+        )
+        .expect("w calib");
+        std::fs::write(
+            dir.join(format!("{prefix}_nvs.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.nvs-pack",
+                "version": 1,
+                "pass": true,
+                "verified": true,
+                "partition_size_bytes": 24576,
+                "entry_count": 5,
+                "nvs_sha256": nvs_sha,
+                "calib_dmca_sha256": dmca_sha,
+                "calib_dmca_crc32c": dmca_crc
+            }))
+            .expect("nvs"),
+        )
+        .expect("w nvs");
+        std::fs::write(
+            dir.join(format!("{prefix}_lat.json")),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "format": "gaia.mcu-latency-gate",
+                "version": 1,
+                "passed": true,
+                "worst_p99_us": worst_max_us - 1000,
+                "worst_max_us": worst_max_us,
+                "worst_det_us": worst_det_us,
+                "worst_spike_ratio_x100": 130,
+                "worst_guaranteed_fps_x10": floor_fps
+            }))
+            .expect("lat"),
+        )
+        .expect("w lat");
+    };
+
+    write_target(
+        &files_dir,
+        "t0",
+        "riscv32",
+        "riscv32imafc",
+        "flash-4m-fpu",
+        0x10,
+        12500,
+        4200,
+    );
+    write_target(
+        &files_dir,
+        "t1",
+        "xtensa",
+        "xtensa",
+        "flash-8m-dual",
+        0x20,
+        16600,
+        5400,
+    );
+    write_target(
+        &files_dir,
+        "t2",
+        "riscv32",
+        "riscv32imac",
+        "flash-4m-core",
+        0x30,
+        20000,
+        6100,
+    );
+    write_target(
+        &files_dir,
+        "t3",
+        "riscv32",
+        "riscv32imc",
+        "flash-4m-lean",
+        0x40,
+        25000,
+        8000,
+    );
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/fleet/component.toml"),
+        "version = 1\nname = \"fleet\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    let build_recipe = |order: [usize; 4], targets_str: &str, max_frame_us: u64| -> String {
+        let mut s = String::from(
+            "version = 1\nname = \"fleet-4arch-proof\"\ndescription = \"4-architecture MCU fleet manifest proof\"\n\n[stages]\n",
+        );
+        let kinds = ["pack", "flash", "ota", "calib", "nvs", "lat"];
+        for i in 0..4 {
+            for k in kinds {
+                s.push_str(&format!("p_{i}_{k} = \"gaia.tree.pick\"\n"));
+                s.push_str(&format!("a_{i}_{k} = \"gaia.tree.artifact\"\n"));
+            }
+        }
+        s.push_str(
+            "fleet = \"gaia.report.mcu-fleet-manifest\"\nverify = \"gaia.check.mcu-fleet-manifest\"\npolicy = \"gaia.check.fleet-policy\"\n\n[consts]\n",
+        );
+        for i in 0..4 {
+            for k in kinds {
+                s.push_str(&format!("\"p_{i}_{k}.path\" = \"t{i}_{k}.json\"\n"));
+                s.push_str(&format!("\"a_{i}_{k}.kind\" = \"report\"\n"));
+            }
+        }
+        s.push_str(&format!(
+            "\"fleet.product\" = \"multi-arch-fleet\"\n\"fleet.release_version\" = \"2.5.0\"\n\"fleet.git_rev\" = \"cafebabe1234\"\n\"fleet.targets\" = \"{targets_str}\"\n\"fleet.max_frame_us\" = {max_frame_us}\n\"fleet.max_det_us\" = 10000\n\"fleet.fail_on_violation\" = true\n\"verify.max_frame_us\" = {max_frame_us}\n\"verify.max_det_us\" = 10000\n\"policy.product\" = \"multi-arch-fleet\"\n\"policy.required_formats\" = \"gaia.mcu-fleet-manifest,gaia.mcu-fleet-manifest-verify\"\n\"policy.fail_on_policy_violation\" = true\n\n"
+        ));
+        for i in 0..4 {
+            for k in kinds {
+                s.push_str(&format!(
+                    "[[connects]]\nfrom = \"p_{i}_{k}.tree\"\nto = \"a_{i}_{k}.tree\"\n\n"
+                ));
+            }
+        }
+        for (slot, &idx) in order.iter().enumerate() {
+            // Also vary per-target receipt order on reversed runs to prove
+            // schema-dispatched FanIn order independence!
+            let ordered_kinds: Vec<&str> = if order[0] == 0 {
+                kinds.to_vec()
+            } else {
+                kinds.iter().rev().copied().collect()
+            };
+            for (k_off, k) in ordered_kinds.iter().enumerate() {
+                let art_slot = slot * 6 + k_off;
+                s.push_str(&format!(
+                    "[[connects]]\nfrom = \"a_{idx}_{k}.artifact\"\nto = \"fleet.artifacts{art_slot}\"\n\n"
+                ));
+            }
+        }
+        s.push_str(
+            "[[connects]]\nfrom = \"fleet.report\"\nto = \"verify.manifest\"\n\n[[connects]]\nfrom = \"fleet.report\"\nto = \"policy.gates0\"\n\n[[connects]]\nfrom = \"verify.report\"\nto = \"policy.gates1\"\n\n[inputs]\nsource = [",
+        );
+        let mut src_ports = Vec::new();
+        for i in 0..4 {
+            for k in kinds {
+                src_ports.push(format!("\"p_{i}_{k}.tree\""));
+            }
+        }
+        s.push_str(&src_ports.join(", "));
+        s.push_str(
+            "]\n\n[outputs]\nmanifest = \"fleet.report\"\nsummary = \"fleet.summary\"\nverify = \"verify.report\"\npolicy = \"policy.report\"\n",
+        );
+        s
+    };
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "fleet-4arch-proof"
+
+[components]
+fleet = "components/fleet/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["fleet"]
+recipe = "fleet-4arch-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    let fwd_targets = "riscv32imafc-unknown-none-elf:vision-node,xtensa-esp32s3-none-elf:edge-hub,riscv32imac-unknown-none-elf:io-bridge,riscv32imc-unknown-none-elf:beacon";
+    let rev_targets = "riscv32imc-unknown-none-elf:beacon,riscv32imac-unknown-none-elf:io-bridge,xtensa-esp32s3-none-elf:edge-hub,riscv32imafc-unknown-none-elf:vision-node";
+
+    // 1. Forward order on store-a vs reversed FanIn order on store-b -> byte-identical!
+    std::fs::write(
+        root.join("local-recipes/fleet-4arch-proof.toml"),
+        build_recipe([0, 1, 2, 3], fwd_targets, 33333),
+    )
+    .expect("w fwd");
+    let out_a = run(&root.join("store-a"));
+    assert!(
+        out_a.status.success(),
+        "4-arch forward failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    std::fs::write(
+        root.join("local-recipes/fleet-4arch-proof.toml"),
+        build_recipe([3, 2, 1, 0], rev_targets, 33333),
+    )
+    .expect("w rev");
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_b.status.success(),
+        "4-arch reversed failed:\n{}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.manifest", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte across fresh stores and permuted FanIn order"
+        );
+    }
+    let mfm: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&ma["mcu.manifest"]).expect("read")).expect("json");
+    assert_eq!(mfm["all_pass"], true);
+    assert_eq!(mfm["target_count"], 4);
+    assert_eq!(mfm["architecture_count"], 4);
+    assert_eq!(mfm["fleet_worst_max_us"], 25000);
+    assert_eq!(mfm["fleet_floor_fps_x10"], 400);
+    gaia_report::reject_forbidden_min_keys(&mfm, "").expect("zero min keys");
+
+    // 2. Fail-closed on duplicate (target_triple, role).
+    let dup_targets = "riscv32imafc-unknown-none-elf:vision-node,riscv32imafc-unknown-none-elf:vision-node,riscv32imac-unknown-none-elf:io-bridge,riscv32imc-unknown-none-elf:beacon";
+    std::fs::write(
+        root.join("local-recipes/fleet-4arch-proof.toml"),
+        build_recipe([0, 1, 2, 3], dup_targets, 33333),
+    )
+    .expect("w dup");
+    let res_dup = run(&root.join("store-dup"));
+    assert!(!res_dup.status.success(), "duplicate target must fail");
+    assert!(
+        String::from_utf8_lossy(&res_dup.stderr).contains("duplicate"),
+        "{}",
+        String::from_utf8_lossy(&res_dup.stderr)
+    );
+
+    // 3. Fail-closed on MAX latency ceiling overrun.
+    std::fs::write(
+        root.join("local-recipes/fleet-4arch-proof.toml"),
+        build_recipe([0, 1, 2, 3], fwd_targets, 20000),
+    )
+    .expect("w tight");
+    let res_ceil = run(&root.join("store-ceil"));
+    assert!(!res_ceil.status.success(), "ceiling overrun must fail");
+    assert!(
+        String::from_utf8_lossy(&res_ceil.stderr).contains("exceeds fleet ceiling"),
+        "{}",
+        String::from_utf8_lossy(&res_ceil.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key inside an input receipt.
+    std::fs::write(
+        root.join("local-recipes/fleet-4arch-proof.toml"),
+        build_recipe([0, 1, 2, 3], fwd_targets, 33333),
+    )
+    .expect("w fwd again");
+    let mut bad_lat: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(files_dir.join("t1_lat.json")).expect("r"))
+            .expect("j");
+    bad_lat["min_us"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("t1_lat.json"),
+        serde_json::to_vec_pretty(&bad_lat).expect("w"),
+    )
+    .expect("w bad lat");
+    let res_min = run(&root.join("store-min"));
+    assert!(!res_min.status.success(), "min key must fail closed");
+    assert!(
+        String::from_utf8_lossy(&res_min.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res_min.stderr)
+    );
 }

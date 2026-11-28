@@ -35,6 +35,7 @@ mod hardware_proof;
 mod masking;
 mod mcu_budget_diff;
 mod mcu_calib_gate;
+mod mcu_fleet_manifest;
 mod mcu_image_pack;
 mod mcu_latency_gate;
 mod model;
@@ -144,6 +145,14 @@ pub use mcu_calib_gate::{
     parse_dmca_calibration_json, render_mcu_calib_gate_markdown, report_mcu_calib_gate,
     validate_dmca_record, verify_mcu_calib_gate_bytes,
 };
+pub use mcu_fleet_manifest::{
+    MCU_FLEET_MANIFEST_FORMAT, MCU_FLEET_MANIFEST_VERIFY_FORMAT, MCU_FLEET_MANIFEST_VERIFY_VERSION,
+    MCU_FLEET_MANIFEST_VERSION, McuFleetLatencyCeilings, McuFleetManifest,
+    McuFleetManifestVerifyReport, McuFleetMemoryHeadroom, McuFleetTargetDigests,
+    McuFleetTargetEntry, McuFleetTargetInputs, assemble_mcu_fleet_manifest,
+    check_mcu_fleet_manifest, is_valid_crc32_hex, is_valid_sha256_hex,
+    render_mcu_fleet_manifest_markdown, report_mcu_fleet_manifest, verify_mcu_fleet_manifest_bytes,
+};
 pub use mcu_image_pack::{
     BudgetHeadroom, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_IMAGE_PACK_VERIFY_VERSION,
     MCU_OTA_BUNDLE_FORMAT, MCU_OTA_BUNDLE_VERSION, McuElfArtifactSummary, McuImagePackOptions,
@@ -252,7 +261,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 40] = [
+pub const NODES: [&NodeRecord; 42] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -284,6 +293,8 @@ pub const NODES: [&NodeRecord; 40] = [
     &mcu_budget_diff::CHECK_MCU_BUDGET_DIFF_NODE,
     &mcu_calib_gate::REPORT_MCU_CALIB_GATE_NODE,
     &mcu_calib_gate::CHECK_MCU_CALIB_GATE_NODE,
+    &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,
+    &mcu_fleet_manifest::CHECK_MCU_FLEET_MANIFEST_NODE,
     &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &mcu_latency_gate::REPORT_MCU_LATENCY_GATE_NODE,

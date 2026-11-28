@@ -28,19 +28,22 @@
 # 11. `gaia.firmware.nvs-pack` + `gaia.check.nvs-pack`
 #     (ESP-IDF NVS v2 24 KiB partition binary embedding `calib.dmca.bin` + KV metadata,
 #      stitched directly into `flash-image-compose`'s `nvs` partition at `0x9000`)
-# 12. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 12. `gaia.report.mcu-fleet-manifest` + `gaia.check.mcu-fleet-manifest`
+#     (cross-architecture factory release index with Flash/SRAM/PSRAM headroom,
+#      app/factory/NVS/OTA SHA-256s, MAX us / floor FPS, DMCA CRC-32C, zero `min`)
+# 13. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 13. `gaia.check.fleet-policy` (unified 12-gate compliance scorecard)
-# 14. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 14. `gaia.check.fleet-policy` (unified 13-gate compliance scorecard)
+# 15. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
-#     and ESP-IDF NVS v2 provisioning partition card)
+#     ESP-IDF NVS v2 provisioning partition card, and multi-arch MCU fleet release matrix)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, all 12 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, all 13 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -81,6 +84,8 @@ ota_diff = "gaia.firmware.ota-sector-diff"
 ota_diff_verify = "gaia.check.ota-sector-diff"
 ota_apply = "gaia.firmware.ota-apply-verify"
 ota_apply_verify = "gaia.check.ota-apply-verify"
+mcu_fleet_manifest = "gaia.report.mcu-fleet-manifest"
+mcu_fleet_verify = "gaia.check.mcu-fleet-manifest"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -393,6 +398,38 @@ from = "nvs_verify.report"
 to = "policy.gates11"
 
 [[connects]]
+from = "mcu_pack.manifest"
+to = "mcu_fleet_manifest.artifacts0"
+
+[[connects]]
+from = "flash_compose.manifest"
+to = "mcu_fleet_manifest.artifacts1"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "mcu_fleet_manifest.artifacts2"
+
+[[connects]]
+from = "mcu_calib_gate.report"
+to = "mcu_fleet_manifest.artifacts3"
+
+[[connects]]
+from = "nvs_pack.report"
+to = "mcu_fleet_manifest.artifacts4"
+
+[[connects]]
+from = "mcu_latency_gate.report"
+to = "mcu_fleet_manifest.artifacts5"
+
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "mcu_fleet_verify.manifest"
+
+[[connects]]
+from = "mcu_fleet_verify.report"
+to = "policy.gates12"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -436,6 +473,10 @@ to = "release_html.mcu_calib_gate"
 from = "nvs_pack.report"
 to = "release_html.nvs_pack"
 
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "release_html.mcu_fleet_manifest"
+
 [inputs]
 source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "web_bundle.assets"]
 
@@ -477,6 +518,9 @@ ota_diff_verify = "ota_diff_verify.report"
 ota_apply_receipt = "ota_apply.report"
 ota_apply_summary = "ota_apply.summary"
 ota_apply_verify = "ota_apply_verify.report"
+mcu_fleet_manifest = "mcu_fleet_manifest.report"
+mcu_fleet_summary = "mcu_fleet_manifest.summary"
+mcu_fleet_verify = "mcu_fleet_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -486,8 +530,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -510,8 +554,8 @@ sets = ["fw_manifest.chip"]
 [parameters.target_triple]
 type = "string"
 default = ""
-description = "Target triple validated against the ELF header."
-sets = ["size.target_triple", "fw_manifest.target_triple"]
+description = "Target triple validated against the ELF header and recorded in mcu-fleet-manifest."
+sets = ["size.target_triple", "fw_manifest.target_triple", "mcu_fleet_manifest.targets"]
 
 [parameters.elf]
 type = "string"
@@ -708,7 +752,7 @@ sets = ["pick_bench.path"]
 type = "int"
 default = 33333
 description = "Hard worst-case MAX frame-time ceiling in microseconds (0 disables)."
-sets = ["mcu_latency_gate.max_frame_us", "mcu_latency_verify.max_frame_us"]
+sets = ["mcu_latency_gate.max_frame_us", "mcu_latency_verify.max_frame_us", "mcu_fleet_manifest.max_frame_us", "mcu_fleet_verify.max_frame_us"]
 
 [parameters.p99_frame_us]
 type = "int"
@@ -720,7 +764,7 @@ sets = ["mcu_latency_gate.p99_frame_us", "mcu_latency_verify.p99_frame_us"]
 type = "int"
 default = 10000
 description = "Hard worst-case MAX detection/inference latency ceiling in microseconds (0 disables)."
-sets = ["mcu_latency_gate.max_det_us", "mcu_latency_verify.max_det_us"]
+sets = ["mcu_latency_gate.max_det_us", "mcu_latency_verify.max_det_us", "mcu_fleet_manifest.max_det_us", "mcu_fleet_verify.max_det_us"]
 
 [parameters.max_spike_ratio_x100]
 type = "int"
@@ -776,9 +820,27 @@ default = 4096
 description = "Flash erase sector granularity for gaia.firmware.ota-sector-diff (default 4096 B)."
 sets = ["ota_diff.sector_size"]
 
+[parameters.release_version]
+type = "string"
+default = "0.1.0"
+description = "Semantic release version stamped into gaia.report.mcu-fleet-manifest."
+sets = ["mcu_fleet_manifest.release_version"]
+
+[parameters.git_rev]
+type = "string"
+default = "000000000000"
+description = "Git commit revision stamped into gaia.report.mcu-fleet-manifest."
+sets = ["mcu_fleet_manifest.git_rev"]
+
+[parameters.fail_on_fleet_violation]
+type = "bool"
+default = true
+description = "When true, any target/digest/ceiling violation fails gaia.report.mcu-fleet-manifest."
+sets = ["mcu_fleet_manifest.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 
