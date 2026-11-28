@@ -39,6 +39,7 @@ mod mcu_calib_gate;
 mod mcu_calib_session_gate;
 mod mcu_clock_sync_gate;
 mod mcu_core_balance_gate;
+mod mcu_dma_contention_gate;
 mod mcu_exposure_gate;
 mod mcu_fleet_manifest;
 mod mcu_fleet_peers_gate;
@@ -198,6 +199,15 @@ pub use mcu_core_balance_gate::{
     evaluate_mcu_core_balance_gate, fmt_core_balance_permille_pct,
     reject_core_balance_forbidden_min_keys, render_mcu_core_balance_gate_markdown,
     report_mcu_core_balance_gate, verify_mcu_core_balance_gate_bytes,
+};
+pub use mcu_dma_contention_gate::{
+    DmaBusHealthState, DmaChannelRow, DmaDistRow, MCU_DMA_CONTENTION_GATE_FORMAT,
+    MCU_DMA_CONTENTION_GATE_VERIFY_FORMAT, MCU_DMA_CONTENTION_GATE_VERIFY_VERSION,
+    MCU_DMA_CONTENTION_GATE_VERSION, McuDmaContentionCeilings, McuDmaContentionGateReport,
+    McuDmaContentionGateVerifyReport, McuDmaContentionRow, check_mcu_dma_contention_gate,
+    evaluate_mcu_dma_contention_gate, fmt_dma_permille_pct, reject_dma_forbidden_min_keys,
+    render_mcu_dma_contention_gate_markdown, report_mcu_dma_contention_gate,
+    verify_mcu_dma_contention_gate_bytes,
 };
 pub use mcu_exposure_gate::{
     ExposureCounts, ExposureDistWindow, ExposureHealthState, ExposureLastSample,
@@ -449,7 +459,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 80] = [
+pub const NODES: [&NodeRecord; 82] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -489,6 +499,8 @@ pub const NODES: [&NodeRecord; 80] = [
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_core_balance_gate::REPORT_MCU_CORE_BALANCE_GATE_NODE,
     &mcu_core_balance_gate::CHECK_MCU_CORE_BALANCE_GATE_NODE,
+    &mcu_dma_contention_gate::REPORT_MCU_DMA_CONTENTION_GATE_NODE,
+    &mcu_dma_contention_gate::CHECK_MCU_DMA_CONTENTION_GATE_NODE,
     &mcu_exposure_gate::REPORT_MCU_EXPOSURE_GATE_NODE,
     &mcu_exposure_gate::CHECK_MCU_EXPOSURE_GATE_NODE,
     &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,

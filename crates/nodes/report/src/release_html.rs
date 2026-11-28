@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 38;
+const RECIPE_VERSION: u32 = 39;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -233,6 +233,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_exposure_gate: Option<&'a Value>,
     pub mcu_max_latency_sla_gate: Option<&'a Value>,
     pub mcu_core_balance_gate: Option<&'a Value>,
+    pub mcu_dma_contention_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1325,6 +1326,47 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(health),
             escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(eff)),
             escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(imb_p99)),
+        );
+    }
+    if let Some(dma) = inputs.mcu_dma_contention_gate {
+        let ok = dma.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && dma
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let health = dma
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let util_p99 = dma
+            .get("worst_bus_util_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let st_p99 = dma
+            .get("worst_stall_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let st_max = dma
+            .get("worst_stall_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = dma
+            .get("total_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let to = dma
+            .get("total_timeouts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">DMA: {txt} ({}, util p99 {}, stall p99 {st_p99} us, max {st_max} us, {ur} ur, {to} to)</span> ",
+            escape_html(health),
+            escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(
+                util_p99
+            )),
         );
     }
     out.push_str("</div></header>\n");
@@ -6075,6 +6117,184 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ao) MCU DMA Bus Contention & Underrun Gate
+    if let Some(dma) = inputs.mcu_dma_contention_gate {
+        let ok = dma.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && dma
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let health = dma
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let util_p99 = dma
+            .get("worst_bus_util_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let util_max = dma
+            .get("worst_bus_util_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let st_p99 = dma
+            .get("worst_stall_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let st_max = dma
+            .get("worst_stall_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let peak_kib = dma
+            .get("worst_peak_kib_per_s")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = dma
+            .get("total_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let to = dma
+            .get("total_timeouts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let life_ur = dma
+            .get("total_lifetime_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let life_to = dma
+            .get("total_lifetime_timeouts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str(
+            "<section class=\"card\">\n<h2>MCU DMA Bus Contention &amp; Underrun Gate</h2>\n",
+        );
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Health <code>{}</code> &middot; Bus Util P99/MAX <strong>{}/{}</strong> &middot; Stall P99/MAX <strong>{st_p99}/{st_max} us</strong> &middot; Peak BW <strong>{peak_kib} KiB/s</strong> &middot; Underruns <strong>{ur}</strong> (life {life_ur}) &middot; Timeouts <strong>{to}</strong> (life {life_to})</p>",
+            escape_html(health),
+            escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(
+                util_p99
+            )),
+            escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(
+                util_max
+            )),
+        );
+        if let Some(targets) = dma.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Health</th><th class=\"num\">Budget (KiB/s)</th><th class=\"num\">Peak (KiB/s)</th><th class=\"num\">Util (P50/P99/MAX)</th><th class=\"num\">Stall us (P50/P99/MAX)</th><th>Dominant</th><th class=\"num\">UR (Win/Life)</th><th class=\"num\">TO (Win/Life)</th><th>Status</th></tr></thead><tbody>\n");
+            let mut has_channels = false;
+            for t in targets {
+                let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let th = t.get("health").and_then(Value::as_str).unwrap_or("?");
+                let budget = t
+                    .get("bus_budget_kib_per_s")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let peak = t.get("peak_kib_per_s").and_then(Value::as_u64).unwrap_or(0);
+                let util = t.get("bus_util_permille");
+                let stall = t.get("stall_us");
+                let up50 = util
+                    .and_then(|v| v.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let up99 = util
+                    .and_then(|v| v.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let umax = util
+                    .and_then(|v| v.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sp50 = stall
+                    .and_then(|v| v.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sp99 = stall
+                    .and_then(|v| v.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let smax = stall
+                    .and_then(|v| v.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dom = t
+                    .get("dominant_channel")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                let tur = t.get("underruns").and_then(Value::as_u64).unwrap_or(0);
+                let tlur = t
+                    .get("lifetime_underruns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tto = t.get("timeouts").and_then(Value::as_u64).unwrap_or(0);
+                let tlto = t
+                    .get("lifetime_timeouts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                if t.get("channels")
+                    .and_then(Value::as_array)
+                    .is_some_and(|c| !c.is_empty())
+                {
+                    has_channels = true;
+                }
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{budget}</td><td class=\"num\">{peak}</td><td class=\"num\">{}/{}/{}</td><td class=\"num\">{sp50}/{sp99}/{smax}</td><td><code>{}</code></td><td class=\"num\">{tur}/{tlur}</td><td class=\"num\">{tto}/{tlto}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(th),
+                    escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(up50)),
+                    escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(up99)),
+                    escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(umax)),
+                    escape_html(dom),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            if has_channels {
+                out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">Ch</th><th>Name</th><th class=\"num\">Window KiB</th><th class=\"num\">Peak Stall (us)</th><th class=\"num\">Life Peak (us)</th><th class=\"num\">UR (Win/Life)</th><th class=\"num\">TO (Win/Life)</th></tr></thead><tbody>\n");
+                for t in targets {
+                    let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                    if let Some(chs) = t.get("channels").and_then(Value::as_array) {
+                        for ch in chs {
+                            let idx = ch.get("idx").and_then(Value::as_u64).unwrap_or(0);
+                            let name = ch.get("name").and_then(Value::as_str).unwrap_or("?");
+                            let kib = ch.get("window_kib").and_then(Value::as_u64).unwrap_or(0);
+                            let pst = ch
+                                .get("window_peak_stall_us")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let lpst = ch
+                                .get("lifetime_peak_stall_us")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let cur = ch.get("underruns").and_then(Value::as_u64).unwrap_or(0);
+                            let clur = ch
+                                .get("lifetime_underruns")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let cto = ch.get("timeouts").and_then(Value::as_u64).unwrap_or(0);
+                            let clto = ch
+                                .get("lifetime_timeouts")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let _ = writeln!(
+                                out,
+                                "<tr><td><code>{}</code></td><td class=\"num\">{idx}</td><td><code>{}</code></td><td class=\"num\">{kib}</td><td class=\"num\">{pst}</td><td class=\"num\">{lpst}</td><td class=\"num\">{cur}/{clur}</td><td class=\"num\">{cto}/{clto}</td></tr>",
+                                escape_html(label),
+                                escape_html(name),
+                            );
+                        }
+                    }
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -6150,7 +6370,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_memory_headroom_gate,
         mcu_exposure_gate,
         mcu_max_latency_sla_gate,
-        mcu_core_balance_gate
+        mcu_core_balance_gate,
+        mcu_dma_contention_gate
     ),
     outputs(html)
 )]
@@ -6204,6 +6425,7 @@ pub fn report_release_html(
     mcu_exposure_gate: Option<&Artifact>,
     mcu_max_latency_sla_gate: Option<&Artifact>,
     mcu_core_balance_gate: Option<&Artifact>,
+    mcu_dma_contention_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -6267,6 +6489,7 @@ pub fn report_release_html(
     let exposure_obj = opt_obj("mcu_exposure_gate", mcu_exposure_gate)?;
     let sla_obj = opt_obj("mcu_max_latency_sla_gate", mcu_max_latency_sla_gate)?;
     let smp_obj = opt_obj("mcu_core_balance_gate", mcu_core_balance_gate)?;
+    let dma_obj = opt_obj("mcu_dma_contention_gate", mcu_dma_contention_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -6406,6 +6629,9 @@ pub fn report_release_html(
     }
     if let Some(o) = smp_obj {
         key = key.input("mcu_core_balance_gate", o.digest);
+    }
+    if let Some(o) = dma_obj {
+        key = key.input("mcu_dma_contention_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -7088,6 +7314,15 @@ pub fn report_release_html(
                 crate::mcu_core_balance_gate::reject_core_balance_forbidden_min_keys(smp, "")
                     .map_err(fail)?;
             }
+            let dma_val = load_checked_json(
+                "mcu_dma_contention_gate",
+                dma_obj,
+                "gaia.mcu-dma-contention-gate",
+            )?;
+            if let Some(ref dma) = dma_val {
+                crate::mcu_dma_contention_gate::reject_dma_forbidden_min_keys(dma, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -7147,6 +7382,7 @@ pub fn report_release_html(
                 mcu_exposure_gate: exposure_val.as_ref(),
                 mcu_max_latency_sla_gate: sla_val.as_ref(),
                 mcu_core_balance_gate: smp_val.as_ref(),
+                mcu_dma_contention_gate: dma_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -8387,6 +8623,45 @@ mod tests {
                 )
                 .expect("smp json"),
             ),
+            mcu_dma_contention_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-dma-contention-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "verified": true,
+                        "worst_health": "clear",
+                        "worst_bus_util_p99_permille": 320,
+                        "worst_bus_util_max_permille": 350,
+                        "worst_stall_p99_us": 260,
+                        "worst_stall_max_us": 300,
+                        "worst_peak_kib_per_s": 56000,
+                        "total_underruns": 0,
+                        "total_timeouts": 0,
+                        "total_lifetime_underruns": 0,
+                        "total_lifetime_timeouts": 0,
+                        "targets": [{
+                            "label": "target-0",
+                            "health": "clear",
+                            "bus_budget_kib_per_s": 160000,
+                            "peak_kib_per_s": 56000,
+                            "dominant_channel": "csi",
+                            "underruns": 0,
+                            "timeouts": 0,
+                            "lifetime_underruns": 0,
+                            "lifetime_timeouts": 0,
+                            "bus_util_permille": { "p50": 280, "p99": 320, "max": 350 },
+                            "stall_us": { "p50": 180, "p99": 260, "max": 300 },
+                            "channels": [
+                                { "idx": 0, "name": "csi", "window_kib": 18432, "window_peak_stall_us": 300, "lifetime_peak_stall_us": 310, "underruns": 0, "timeouts": 0, "lifetime_underruns": 0, "lifetime_timeouts": 0 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("dma json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -8436,6 +8711,10 @@ mod tests {
             html.contains("SLA: PASS (compliant, 100.0% comp, 0 breach, streak 0, action none)")
         );
         assert!(html.contains("SMP: PASS (balanced, eff 96.0%, imb p99 8.8%, 0 starve, 0 sat)"));
+        assert!(html.contains(
+            "DMA: PASS (clear, util p99 32.0%, stall p99 260 us, max 300 us, 0 ur, 0 to)"
+        ));
+        assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
         assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
         assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
         assert!(html.contains("MCU AE/AWB Exposure Telemetry Gate"));
@@ -8609,6 +8888,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

@@ -70,6 +70,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-clock-sync-gate-verify",
     "gaia.mcu-core-balance-gate",
     "gaia.mcu-core-balance-gate-verify",
+    "gaia.mcu-dma-contention-gate",
+    "gaia.mcu-dma-contention-gate-verify",
     "gaia.mcu-exposure-gate",
     "gaia.mcu-exposure-gate-verify",
     "gaia.mcu-fleet-manifest",
@@ -3202,6 +3204,114 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(
                                     imb_p99
                                 ),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-dma-contention-gate" => {
+            if let Err(err) =
+                crate::mcu_dma_contention_gate::reject_dma_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let util_p99 = val
+                            .get("worst_bus_util_p99_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let st_p99 = val
+                            .get("worst_stall_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let st_max = val
+                            .get("worst_stall_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underruns")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let to = val
+                            .get("total_timeouts")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{health}, util p99 {}, stall p99 {st_p99} us, max {st_max} us, {ur} ur, {to} to",
+                                crate::mcu_dma_contention_gate::fmt_dma_permille_pct(util_p99),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-dma-contention-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_dma_contention_gate::reject_dma_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let util_p99 = val
+                            .get("worst_bus_util_p99_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let st_p99 = val
+                            .get("worst_stall_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let st_max = val
+                            .get("worst_stall_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underruns")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let to = val
+                            .get("total_timeouts")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {health}, util p99 {}, stall p99 {st_p99} us, max {st_max} us, {ur} ur, {to} to",
+                                crate::mcu_dma_contention_gate::fmt_dma_permille_pct(util_p99),
                             ),
                         )
                     }
