@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 17;
+const RECIPE_VERSION: u32 = 18;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -212,6 +212,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_calib_gate: Option<&'a Value>,
     pub nvs_pack: Option<&'a Value>,
     pub mcu_fleet_manifest: Option<&'a Value>,
+    pub release_merkle_seal: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -631,6 +632,25 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">FLEET: {txt} ({tcnt} targets, {acnt} arch, MAX {wmax} us, FLOOR {} FPS)</span> ",
             escape_html(&fmt_fps_x10(fps))
+        );
+    }
+    if let Some(seal) = inputs.release_merkle_seal {
+        let ok = seal.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && seal
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let root = seal
+            .get("merkle_root_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let leaves = seal.get("leaf_count").and_then(Value::as_u64).unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">SEAL: {txt} (root {}, {leaves} leaves)</span> ",
+            escape_html(short_sha(root))
         );
     }
     out.push_str("</div></header>\n");
@@ -2815,6 +2835,61 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6t) SHA-256 Merkle Release Bundle Seal (`gaia.release-merkle-seal` v1)
+    if let Some(seal) = inputs.release_merkle_seal {
+        let ok = seal.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && seal
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let root = seal
+            .get("merkle_root_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let leaves = seal.get("leaf_count").and_then(Value::as_u64).unwrap_or(0);
+        let depth = seal.get("tree_depth").and_then(Value::as_u64).unwrap_or(0);
+        let total_b = seal.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>SHA-256 Merkle Release Bundle Seal (<code>gaia.release-merkle-seal</code> v1) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill info\">{leaves} leaves (depth {depth})</span> <span class=\"pill info\">{}</span></h2>",
+            escape_html(&fmt_bytes(total_b))
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Merkle Root (SHA-256): <code>{}</code></p>",
+            escape_html(root)
+        );
+        if let Some(rows) = seal.get("leaves").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th class=\"num\">#</th><th>Logical Artifact</th><th class=\"num\">Bytes</th><th>Content SHA-256</th><th>Leaf Hash SHA-256</th><th class=\"num\">Proof Siblings</th></tr></thead><tbody>\n");
+            for l in rows {
+                let idx = l.get("leaf_index").and_then(Value::as_u64).unwrap_or(0);
+                let lname = l.get("logical_name").and_then(Value::as_str).unwrap_or("-");
+                let blen = l.get("byte_len").and_then(Value::as_u64).unwrap_or(0);
+                let sha = l.get("sha256").and_then(Value::as_str).unwrap_or("-");
+                let lhash = l
+                    .get("leaf_hash_sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let plen = l
+                    .get("merkle_proof")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let _ = writeln!(
+                    out,
+                    "<tr><td class=\"num\">{idx}</td><td><code>{}</code></td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{plen}</td></tr>",
+                    escape_html(lname),
+                    escape_html(&fmt_bytes(blen)),
+                    escape_html(short_sha(sha)),
+                    escape_html(short_sha(lhash))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2869,7 +2944,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         ota_apply_verify,
         mcu_calib_gate,
         nvs_pack,
-        mcu_fleet_manifest
+        mcu_fleet_manifest,
+        release_merkle_seal
     ),
     outputs(html)
 )]
@@ -2902,6 +2978,7 @@ pub fn report_release_html(
     mcu_calib_gate: Option<&Artifact>,
     nvs_pack: Option<&Artifact>,
     mcu_fleet_manifest: Option<&Artifact>,
+    release_merkle_seal: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -2944,6 +3021,7 @@ pub fn report_release_html(
     let mcu_calib_obj = opt_obj("mcu_calib_gate", mcu_calib_gate)?;
     let nvs_pack_obj = opt_obj("nvs_pack", nvs_pack)?;
     let mcu_fleet_obj = opt_obj("mcu_fleet_manifest", mcu_fleet_manifest)?;
+    let merkle_seal_obj = opt_obj("release_merkle_seal", release_merkle_seal)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3020,6 +3098,9 @@ pub fn report_release_html(
     }
     if let Some(o) = mcu_fleet_obj {
         key = key.input("mcu_fleet_manifest", o.digest);
+    }
+    if let Some(o) = merkle_seal_obj {
+        key = key.input("release_merkle_seal", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3527,6 +3608,14 @@ pub fn report_release_html(
             if let Some(ref mfm) = mcu_fleet_val {
                 crate::mcu_latency_gate::reject_forbidden_min_keys(mfm, "").map_err(fail)?;
             }
+            let merkle_seal_val = load_checked_json(
+                "release_merkle_seal",
+                merkle_seal_obj,
+                "gaia.release-merkle-seal",
+            )?;
+            if let Some(ref seal) = merkle_seal_val {
+                crate::mcu_latency_gate::reject_forbidden_min_keys(seal, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3565,6 +3654,7 @@ pub fn report_release_html(
                 mcu_calib_gate: mcu_calib_val.as_ref(),
                 nvs_pack: nvs_pack_val.as_ref(),
                 mcu_fleet_manifest: mcu_fleet_val.as_ref(),
+                release_merkle_seal: merkle_seal_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -3970,6 +4060,24 @@ mod tests {
                     "passed": true
                 }]
             })),
+            release_merkle_seal: Some(&json!({
+                "format": "gaia.release-merkle-seal",
+                "version": 1,
+                "pass": true,
+                "verified": true,
+                "leaf_count": 7,
+                "tree_depth": 3,
+                "total_bytes": 32768,
+                "merkle_root_sha256": "fe".repeat(32),
+                "leaves": [{
+                    "leaf_index": 0,
+                    "logical_name": "flash-image.bin",
+                    "byte_len": 16384,
+                    "sha256": "aa".repeat(32),
+                    "leaf_hash_sha256": "bb".repeat(32),
+                    "merkle_proof": ["cc".repeat(32), "dd".repeat(32), "ee".repeat(32)]
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -3988,6 +4096,8 @@ mod tests {
         assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
         assert!(html.contains("NVS: PASS (6 pages, 4 entries, 24576 (24.0 KiB))"));
         assert!(html.contains("FLEET: PASS (2 targets, 2 arch, MAX 20000 us, FLOOR 50.0 FPS)"));
+        assert!(html.contains("SEAL: PASS (root fefefefefefe, 7 leaves)"));
+        assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
         assert!(html.contains("Multi-Architecture MCU Fleet Release Matrix"));
         assert!(html.contains("riscv32imafc-unknown-none-elf"));
         assert!(html.contains("cafebabe"));
@@ -4134,6 +4244,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

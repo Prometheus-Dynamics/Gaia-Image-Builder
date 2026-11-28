@@ -77,6 +77,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-verify-chain",
     "gaia.partition-plan-verify",
     "gaia.partition-table-verify",
+    "gaia.release-merkle-seal",
+    "gaia.release-merkle-seal-verify",
     "gaia.release-verify",
     "gaia.sbom",
     "gaia.sbom-verify",
@@ -1453,6 +1455,57 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             _ => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` / `all_pass` field".into(),
+            ),
+        },
+        "gaia.release-merkle-seal" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let leaves = val.get("leaf_count").and_then(Value::as_u64).unwrap_or(0);
+                let depth = val.get("tree_depth").and_then(Value::as_u64).unwrap_or(0);
+                let root = val
+                    .get("merkle_root_sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let short_root = root.get(..12).unwrap_or(root);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("root={short_root}, {leaves} leaves (depth {depth})"),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                (PolicyGateStatus::Fail, "pass/verified=false".into())
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.release-merkle-seal-verify" => match (
+            val.get("verified").and_then(Value::as_bool),
+            val.get("all_proofs_verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let leaves = val.get("leaf_count").and_then(Value::as_u64).unwrap_or(0);
+                let depth = val.get("tree_depth").and_then(Value::as_u64).unwrap_or(0);
+                let root = val
+                    .get("merkle_root_sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let short_root = root.get(..12).unwrap_or(root);
+                (
+                    PolicyGateStatus::Pass,
+                    format!("root={short_root}, {leaves} leaves verified (depth {depth})"),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => (
+                PolicyGateStatus::Fail,
+                "verified/all_proofs_verified=false".into(),
+            ),
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` / `all_proofs_verified` field".into(),
             ),
         },
         "gaia.ota-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {

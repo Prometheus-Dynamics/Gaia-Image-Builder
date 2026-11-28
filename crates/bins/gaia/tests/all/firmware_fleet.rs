@@ -5489,6 +5489,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6372,6 +6373,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7350,6 +7352,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9025,6 +9028,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11468,12 +11472,15 @@ partition_spec = '''{part_spec}'''
         "mcu.mcu_fleet_manifest",
         "mcu.mcu_fleet_summary",
         "mcu.mcu_fleet_verify",
+        "mcu.release_merkle_seal",
+        "mcu.release_merkle_summary",
+        "mcu.release_merkle_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 42);
+    assert_eq!(repro_keys.len(), 45);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11485,8 +11492,25 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 13);
-    assert_eq!(pol.total_gates, 13);
+    assert_eq!(pol.passed_gates, 14);
+    assert_eq!(pol.total_gates, 14);
+
+    let seal_bytes =
+        std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
+    let seal_json: serde_json::Value =
+        serde_json::from_slice(&seal_bytes).expect("parse release_merkle_seal");
+    assert_eq!(seal_json["format"], "gaia.release-merkle-seal");
+    assert_eq!(seal_json["version"], 1);
+    assert_eq!(seal_json["pass"], true);
+    assert_eq!(seal_json["verified"], true);
+    assert_eq!(seal_json["leaf_count"], 7);
+    assert_eq!(seal_json["tree_depth"], 3);
+    let seal_root = seal_json["merkle_root_sha256"]
+        .as_str()
+        .expect("merkle_root_sha256");
+    assert_eq!(seal_root.len(), 64);
+    gaia_report::reject_forbidden_min_keys(&seal_json, "")
+        .expect("seal must contain zero min keys");
 
     let mfm: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&out_a["mcu.mcu_fleet_manifest"]).expect("read mcu_fleet_manifest"),
@@ -11543,13 +11567,19 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (13/13)"), "{html}");
+    assert!(html.contains("POLICY PASS (14/14)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
     assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
     assert!(html.contains("NVS: PASS (6 pages, 5 entries, 24576 (24.0 KiB))"));
     assert!(html.contains("FLEET: PASS (1 targets, 1 arch, MAX 24800 us, FLOOR 40.3 FPS)"));
+    assert!(
+        html.contains(&format!("SEAL: PASS (root {}, 7 leaves)", &seal_root[..12])),
+        "{html}"
+    );
+    assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
+    assert!(html.contains(seal_root));
     assert!(html.contains("Multi-Architecture MCU Fleet Release Matrix"));
     assert!(html.contains("riscv32imac-unknown-none-elf"));
     assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
@@ -13387,6 +13417,182 @@ recipe = "fleet-4arch-proof"
     .expect("w bad lat");
     let res_min = run(&root.join("store-min"));
     assert!(!res_min.status.success(), "min key must fail closed");
+    assert!(
+        String::from_utf8_lossy(&res_min.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res_min.stderr)
+    );
+}
+
+#[test]
+fn release_merkle_seal_seals_all_artifacts_and_fails_closed_on_tampering_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/rel/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+
+    let artifacts: [(&str, &[u8]); 7] = [
+        (
+            "fleet-manifest.json",
+            br#"{"format":"gaia.mcu-fleet-manifest","version":1,"all_pass":true}"#,
+        ),
+        (
+            "flash-image.bin",
+            b"\xE9\x04\x02\x20factory-flash-image-bytes",
+        ),
+        ("ota-delta.gspd", b"GSPD\x01\x00sector-delta-patch-bytes"),
+        ("nvs.bin", b"\xFE\xFF\xFF\xFFnvs-v2-partition-bytes"),
+        ("calib.dmca.bin", b"DMCA\x01\x00calibration-blob-bytes"),
+        ("partitions.bin", b"\xAA\x50partition-table-bin-bytes"),
+        (
+            "release.html",
+            b"<!DOCTYPE html><html lang=\"en\"><body>ok</body></html>",
+        ),
+    ];
+    for (name, data) in artifacts {
+        std::fs::write(files_dir.join(name), data).expect("write artifact");
+    }
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/rel/component.toml"),
+        "version = 1\nname = \"rel\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    let write_recipe = |order: &[usize]| {
+        let mut s = String::from(
+            "version = 1\nname = \"merkle-seal-proof\"\ndescription = \"SHA-256 Merkle release seal proof\"\n\n[stages]\n",
+        );
+        for i in 0..7 {
+            s.push_str(&format!(
+                "p{i} = \"gaia.tree.pick\"\na{i} = \"gaia.tree.artifact\"\n"
+            ));
+        }
+        s.push_str(
+            "seal = \"gaia.firmware.release-merkle-seal\"\nverify = \"gaia.check.release-merkle-seal\"\npolicy = \"gaia.check.fleet-policy\"\n\n[consts]\n",
+        );
+        for (i, (name, _)) in artifacts.iter().enumerate() {
+            s.push_str(&format!(
+                "\"p{i}.path\" = \"{name}\"\n\"a{i}.kind\" = \"bin\"\n"
+            ));
+        }
+        let ordered_names: Vec<&str> = order.iter().map(|&i| artifacts[i].0).collect();
+        let names_csv = ordered_names.join(",");
+        s.push_str(&format!(
+            "\"seal.release_version\" = \"2.6.0\"\n\"seal.git_rev\" = \"deadbeef5678\"\n\"seal.names\" = \"{names_csv}\"\n\"verify.names\" = \"{names_csv}\"\n\"policy.product\" = \"merkle-seal-proof\"\n\"policy.required_formats\" = \"gaia.release-merkle-seal,gaia.release-merkle-seal-verify\"\n\"policy.fail_on_policy_violation\" = true\n\n"
+        ));
+        for i in 0..7 {
+            s.push_str(&format!(
+                "[[connects]]\nfrom = \"p{i}.tree\"\nto = \"a{i}.tree\"\n\n"
+            ));
+        }
+        for (slot, &idx) in order.iter().enumerate() {
+            s.push_str(&format!(
+                "[[connects]]\nfrom = \"a{idx}.artifact\"\nto = \"seal.artifacts{slot}\"\n\n[[connects]]\nfrom = \"a{idx}.artifact\"\nto = \"verify.artifacts{slot}\"\n\n"
+            ));
+        }
+        s.push_str(
+            "[[connects]]\nfrom = \"seal.report\"\nto = \"verify.seal\"\n\n[[connects]]\nfrom = \"seal.report\"\nto = \"policy.gates0\"\n\n[[connects]]\nfrom = \"verify.report\"\nto = \"policy.gates1\"\n\n[inputs]\nsource = [\"p0.tree\", \"p1.tree\", \"p2.tree\", \"p3.tree\", \"p4.tree\", \"p5.tree\", \"p6.tree\"]\n\n[outputs]\nseal = \"seal.report\"\nsummary = \"seal.summary\"\nverify = \"verify.report\"\npolicy = \"policy.report\"\n",
+        );
+        std::fs::write(root.join("local-recipes/merkle-seal-proof.toml"), s).expect("w recipe");
+    };
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "merkle-seal-proof"
+
+[components]
+rel = "components/rel/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["rel"]
+recipe = "merkle-seal-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Forward vs reversed FanIn order across 2 fresh stores under PATH="" -> byte-identical!
+    write_recipe(&[0, 1, 2, 3, 4, 5, 6]);
+    let out_a = run(&root.join("store-a"));
+    assert!(
+        out_a.status.success(),
+        "merkle seal forward failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    write_recipe(&[6, 5, 4, 3, 2, 1, 0]);
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_b.status.success(),
+        "merkle seal reversed failed:\n{}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.seal", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte across stores and FanIn permutations"
+        );
+    }
+
+    // Independently verify the emitted seal with flipped byte / tampered proof / missing leaf.
+    let seal_raw = std::fs::read(&ma["mcu.seal"]).expect("read seal");
+    let ver = gaia_firmware_elf::verify_release_merkle_seal_bytes(&seal_raw, &artifacts)
+        .expect("offline verify");
+    assert!(ver.verified && ver.all_proofs_verified);
+    assert_eq!(ver.leaf_count, 7);
+    assert_eq!(ver.tree_depth, 3);
+
+    // 2. Fail-closed on forbidden `min` key inside a sealed JSON artifact.
+    std::fs::write(
+        files_dir.join("fleet-manifest.json"),
+        br#"{"format":"gaia.mcu-fleet-manifest","version":1,"min_us":100}"#,
+    )
+    .expect("w min");
+    let res_min = run(&root.join("store-min"));
+    assert!(
+        !res_min.status.success(),
+        "min key in JSON artifact must fail"
+    );
     assert!(
         String::from_utf8_lossy(&res_min.stderr).contains("forbidden `min`"),
         "{}",

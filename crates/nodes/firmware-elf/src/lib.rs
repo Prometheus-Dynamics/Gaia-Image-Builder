@@ -21,6 +21,7 @@ pub mod ota_sector_diff;
 pub mod ota_verify_chain;
 pub mod partition_plan;
 pub mod partition_table;
+pub mod release_merkle_seal;
 pub mod verify;
 
 pub use convert::{
@@ -116,6 +117,15 @@ pub use partition_table::{
     check_partition_table, compile_partition_table, firmware_partition_table,
     render_partition_table_markdown, verify_partition_table_bin, verify_partition_table_dir,
 };
+pub use release_merkle_seal::{
+    MERKLE_LEAF_DOMAIN, MERKLE_NODE_DOMAIN, RELEASE_MERKLE_SEAL_FORMAT,
+    RELEASE_MERKLE_SEAL_VERIFY_FORMAT, RELEASE_MERKLE_SEAL_VERIFY_VERSION,
+    RELEASE_MERKLE_SEAL_VERSION, ReleaseMerkleLeaf, ReleaseMerkleSeal,
+    ReleaseMerkleSealVerifyReport, build_release_merkle_seal, check_release_merkle_seal,
+    firmware_release_merkle_seal, merkle_leaf_hash, merkle_node_hash, merkle_proof_depth,
+    render_release_merkle_seal_markdown, verify_merkle_inclusion_proof,
+    verify_release_merkle_seal_bytes,
+};
 pub use verify::{
     EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
     PartitionVerifyEntry, check_firmware_image, detect_format, md5_digest, parse_esp_app_desc,
@@ -136,7 +146,7 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 25] = [
+pub const NODES: [&NodeRecord; 27] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
@@ -162,6 +172,8 @@ pub const NODES: [&NodeRecord; 25] = [
     &partition_plan::CHECK_PARTITION_PLAN_NODE,
     &partition_table::FIRMWARE_PARTITION_TABLE_NODE,
     &partition_table::CHECK_PARTITION_TABLE_NODE,
+    &release_merkle_seal::FIRMWARE_RELEASE_MERKLE_SEAL_NODE,
+    &release_merkle_seal::CHECK_RELEASE_MERKLE_SEAL_NODE,
 ];
 
 fn plain_relative(rel: &str) -> Result<PathBuf, String> {

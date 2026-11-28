@@ -31,19 +31,24 @@
 # 12. `gaia.report.mcu-fleet-manifest` + `gaia.check.mcu-fleet-manifest`
 #     (cross-architecture factory release index with Flash/SRAM/PSRAM headroom,
 #      app/factory/NVS/OTA SHA-256s, MAX us / floor FPS, DMCA CRC-32C, zero `min`)
-# 13. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 13. `gaia.firmware.release-merkle-seal` + `gaia.check.release-merkle-seal`
+#     (domain-separated SHA-256 binary Merkle tree sealing fleet-manifest.json,
+#      flash-image.bin, ota-delta.gspd, nvs.bin, calib.dmca.bin, partitions.bin,
+#      and assets.bin into one 64-hex `merkle_root_sha256` with per-leaf proofs)
+# 14. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 14. `gaia.check.fleet-policy` (unified 13-gate compliance scorecard)
-# 15. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 15. `gaia.check.fleet-policy` (unified 14-gate compliance scorecard)
+# 16. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
-#     ESP-IDF NVS v2 provisioning partition card, and multi-arch MCU fleet release matrix)
+#     ESP-IDF NVS v2 provisioning partition card, multi-arch MCU fleet release matrix,
+#     and SHA-256 Merkle release bundle seal)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, all 13 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 14 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -86,6 +91,8 @@ ota_apply = "gaia.firmware.ota-apply-verify"
 ota_apply_verify = "gaia.check.ota-apply-verify"
 mcu_fleet_manifest = "gaia.report.mcu-fleet-manifest"
 mcu_fleet_verify = "gaia.check.mcu-fleet-manifest"
+release_merkle_seal = "gaia.firmware.release-merkle-seal"
+release_merkle_verify = "gaia.check.release-merkle-seal"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -112,6 +119,8 @@ release_html = "gaia.report.release-html"
 "fw_manifest.xtal_freq" = ""
 "bundle_verify.max_total_flash_bytes" = 0
 "bundle_verify.max_total_ram_bytes" = 0
+"release_merkle_seal.names" = "fleet-manifest.json,flash-image.bin,ota-delta.gspd,nvs.bin,calib.dmca.bin,partitions.bin,assets.bin"
+"release_merkle_verify.names" = "fleet-manifest.json,flash-image.bin,ota-delta.gspd,nvs.bin,calib.dmca.bin,partitions.bin,assets.bin"
 
 [[connects]]
 from = "pick_elf.tree"
@@ -430,6 +439,70 @@ from = "mcu_fleet_verify.report"
 to = "policy.gates12"
 
 [[connects]]
+from = "mcu_fleet_manifest.report"
+to = "release_merkle_seal.artifacts0"
+
+[[connects]]
+from = "flash_compose.image"
+to = "release_merkle_seal.artifacts1"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "release_merkle_seal.artifacts2"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "release_merkle_seal.artifacts3"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "release_merkle_seal.artifacts4"
+
+[[connects]]
+from = "partition_table.bin"
+to = "release_merkle_seal.artifacts5"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "release_merkle_seal.artifacts6"
+
+[[connects]]
+from = "release_merkle_seal.report"
+to = "release_merkle_verify.seal"
+
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "release_merkle_verify.artifacts0"
+
+[[connects]]
+from = "flash_compose.image"
+to = "release_merkle_verify.artifacts1"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "release_merkle_verify.artifacts2"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "release_merkle_verify.artifacts3"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "release_merkle_verify.artifacts4"
+
+[[connects]]
+from = "partition_table.bin"
+to = "release_merkle_verify.artifacts5"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "release_merkle_verify.artifacts6"
+
+[[connects]]
+from = "release_merkle_verify.report"
+to = "policy.gates13"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -477,6 +550,10 @@ to = "release_html.nvs_pack"
 from = "mcu_fleet_manifest.report"
 to = "release_html.mcu_fleet_manifest"
 
+[[connects]]
+from = "release_merkle_seal.report"
+to = "release_html.release_merkle_seal"
+
 [inputs]
 source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "web_bundle.assets"]
 
@@ -521,6 +598,9 @@ ota_apply_verify = "ota_apply_verify.report"
 mcu_fleet_manifest = "mcu_fleet_manifest.report"
 mcu_fleet_summary = "mcu_fleet_manifest.summary"
 mcu_fleet_verify = "mcu_fleet_verify.report"
+release_merkle_seal = "release_merkle_seal.report"
+release_merkle_summary = "release_merkle_seal.summary"
+release_merkle_verify = "release_merkle_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -823,14 +903,14 @@ sets = ["ota_diff.sector_size"]
 [parameters.release_version]
 type = "string"
 default = "0.1.0"
-description = "Semantic release version stamped into gaia.report.mcu-fleet-manifest."
-sets = ["mcu_fleet_manifest.release_version"]
+description = "Semantic release version stamped into mcu-fleet-manifest and release-merkle-seal."
+sets = ["mcu_fleet_manifest.release_version", "release_merkle_seal.release_version"]
 
 [parameters.git_rev]
 type = "string"
 default = "000000000000"
-description = "Git commit revision stamped into gaia.report.mcu-fleet-manifest."
-sets = ["mcu_fleet_manifest.git_rev"]
+description = "Git commit revision stamped into mcu-fleet-manifest and release-merkle-seal."
+sets = ["mcu_fleet_manifest.git_rev", "release_merkle_seal.git_rev"]
 
 [parameters.fail_on_fleet_violation]
 type = "bool"
@@ -840,7 +920,7 @@ sets = ["mcu_fleet_manifest.fail_on_violation"]
 
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 
