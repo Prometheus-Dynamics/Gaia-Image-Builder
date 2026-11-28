@@ -5521,6 +5521,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6404,6 +6405,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7414,6 +7416,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9121,6 +9124,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12895,6 +12899,68 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w node executive");
+    std::fs::write(
+        files_dir.join("fleet-executive.json"),
+        r#"{
+  "verdict": "ready",
+  "worst_node_id": "none",
+  "now_ms": 1200,
+  "stale_timeout_ms": 5000,
+  "active_nodes": 2,
+  "ready_nodes": 2,
+  "degraded_nodes": 0,
+  "blocked_nodes": 0,
+  "stale_nodes": 0,
+  "fleet_score_permille": 1000,
+  "worst_latency_us": 5000,
+  "total_fault_events": 0,
+  "ingested_beacons": 4,
+  "rejected_out_of_order": 0,
+  "rejected_bad_beacons": 0,
+  "rejected_table_full": 0,
+  "latency_us": {
+    "samples": 4,
+    "avg": 4500,
+    "p50": 4500,
+    "p90": 5000,
+    "p99": 5000,
+    "max": 5000,
+    "lifetime_max": 5000
+  },
+  "nodes": [
+    {
+      "node_id": "node_a",
+      "overall": "ready",
+      "worst_domain": "none",
+      "worst_sub": "none",
+      "stale": false,
+      "seq": 2,
+      "uptime_ms": 10100,
+      "score_permille": 1000,
+      "active_domain_mask": 15,
+      "worst_latency_us": 4000,
+      "total_fault_events": 0,
+      "rx_count": 2
+    },
+    {
+      "node_id": "node_b",
+      "overall": "ready",
+      "worst_domain": "none",
+      "worst_sub": "none",
+      "stale": false,
+      "seq": 2,
+      "uptime_ms": 10200,
+      "score_permille": 1000,
+      "active_domain_mask": 15,
+      "worst_latency_us": 5000,
+      "total_fault_events": 0,
+      "rx_count": 2
+    }
+  ]
+}
+"#,
+    )
+    .expect("w fleet executive");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13126,12 +13192,15 @@ partition_spec = '''{part_spec}'''
         "mcu.node_executive_report",
         "mcu.node_executive_summary",
         "mcu.node_executive_verify",
+        "mcu.fleet_executive_report",
+        "mcu.fleet_executive_summary",
+        "mcu.fleet_executive_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 139);
+    assert_eq!(repro_keys.len(), 142);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13143,8 +13212,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 45);
-    assert_eq!(pol.total_gates, 45);
+    assert_eq!(pol.passed_gates, 46);
+    assert_eq!(pol.total_gates, 46);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13241,7 +13310,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (45/45)"), "{html}");
+    assert!(html.contains("POLICY PASS (46/46)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13339,6 +13408,16 @@ partition_spec = '''{part_spec}'''
         html.contains(
             "EXEC: PASS (ready, score 100.0%, 4/4 0x0f, 4R/0D/0B, lat 9500 us, 0 faults)"
         ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "FLEET-EX: PASS (ready, score 100.0%, 2/2R 0D/0B/0S, lat 5000 us, life 5000 us)"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU Multi-Node Fleet Executive Rollup Gate"),
         "{html}"
     );
     assert!(
@@ -24138,6 +24217,390 @@ recipe = "node-executive-proof"
     bad_min["domains"]["vision"]["min_us"] = serde_json::json!(100);
     std::fs::write(
         files_dir.join("node-executive.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_fleet_executive_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root = tmp.path();
+
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_fleet = serde_json::json!({
+        "verdict": "ready",
+        "worst_node_id": "none",
+        "now_ms": 1200,
+        "stale_timeout_ms": 5000,
+        "active_nodes": 2,
+        "ready_nodes": 2,
+        "degraded_nodes": 0,
+        "blocked_nodes": 0,
+        "stale_nodes": 0,
+        "fleet_score_permille": 1000,
+        "worst_latency_us": 5000,
+        "total_fault_events": 0,
+        "ingested_beacons": 4,
+        "rejected_out_of_order": 0,
+        "rejected_bad_beacons": 0,
+        "rejected_table_full": 0,
+        "latency_us": {
+            "samples": 4,
+            "avg": 4500,
+            "p50": 4500,
+            "p90": 5000,
+            "p99": 5000,
+            "max": 5000,
+            "lifetime_max": 5000
+        },
+        "nodes": [
+            {
+                "node_id": "node_a",
+                "overall": "ready",
+                "worst_domain": "none",
+                "worst_sub": "none",
+                "stale": false,
+                "seq": 2,
+                "uptime_ms": 10100,
+                "score_permille": 1000,
+                "active_domain_mask": 15,
+                "worst_latency_us": 4000,
+                "total_fault_events": 0,
+                "rx_count": 2
+            },
+            {
+                "node_id": "node_b",
+                "overall": "ready",
+                "worst_domain": "none",
+                "worst_sub": "none",
+                "stale": false,
+                "seq": 2,
+                "uptime_ms": 10200,
+                "score_permille": 1000,
+                "active_domain_mask": 15,
+                "worst_latency_us": 5000,
+                "total_fault_events": 0,
+                "rx_count": 2
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("fleet-executive.json"),
+        serde_json::to_vec_pretty(&good_fleet).expect("serialize good_fleet"),
+    )
+    .expect("w good_fleet");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/fleet-executive-proof.toml"),
+        r#"version = 1
+name = "fleet-executive-proof"
+description = "Standalone MCU multi-node fleet executive rollup gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-fleet-executive-gate"
+verify = "gaia.check.mcu-fleet-executive-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "fleet-executive.json"
+"art.kind" = "report"
+"gate.product" = "fleet-executive-proof"
+"gate.required_ready_nodes" = 2
+"gate.required_fleet_score_permille" = 850
+"gate.max_degraded_nodes" = 0
+"gate.require_zero_blocked_nodes" = true
+"gate.max_stale_nodes" = 0
+"gate.max_worst_latency_us" = 20000
+"gate.fail_on_violation" = true
+"verify.required_ready_nodes" = 2
+"verify.required_fleet_score_permille" = 850
+"verify.max_degraded_nodes" = 0
+"verify.require_zero_blocked_nodes" = true
+"verify.max_stale_nodes" = 0
+"verify.max_worst_latency_us" = 20000
+"policy.product" = "fleet-executive-proof"
+"policy.required_formats" = "gaia.mcu-fleet-executive-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "fleet-executive-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "fleet-executive-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args(["build", "product.toml"])
+            .output()
+            .expect("run gaia build")
+    };
+
+    let parse_out = |stdout: &[u8]| {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Clean pass + byte-for-byte cross-store reproducibility under PATH=""
+    let store_a = root.join("store-a");
+    let store_b = root.join("store-b");
+    let res_a = run(&store_a);
+    assert!(
+        res_a.status.success(),
+        "clean fleet-executive gate failed:\n{}",
+        String::from_utf8_lossy(&res_a.stderr)
+    );
+    let res_b = run(&store_b);
+    assert!(
+        res_b.status.success(),
+        "second fleet-executive gate failed:\n{}",
+        String::from_utf8_lossy(&res_b.stderr)
+    );
+    let out_a = parse_out(&res_a.stdout);
+    let out_b = parse_out(&res_b.stdout);
+    for key in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must reproduce byte-for-byte"
+        );
+    }
+
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.verify"]).expect("read verify"))
+            .expect("parse verify");
+    assert_eq!(ver_json["format"], "gaia.mcu-fleet-executive-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_verdict"], "ready");
+    assert_eq!(ver_json["floor_ready_nodes"], 2);
+    assert_eq!(ver_json["floor_fleet_score_permille"], 1000);
+    assert_eq!(ver_json["worst_latency_us"], 5000);
+    assert_eq!(ver_json["worst_lifetime_max_us"], 5000);
+    gaia_report::reject_fleet_executive_forbidden_min_keys(&ver_json, "")
+        .expect("verify receipt must have zero min keys");
+
+    // 2. Fail-closed on policy violations (ready nodes, score, degraded, blocked, stale, latency)
+    let cases: [(&str, serde_json::Value, &str); 6] = [
+        (
+            "few-ready",
+            {
+                let mut f = good_fleet.clone();
+                f["active_nodes"] = serde_json::json!(1);
+                f["ready_nodes"] = serde_json::json!(1);
+                f["worst_latency_us"] = serde_json::json!(4000);
+                f["nodes"] = serde_json::json!([f["nodes"][0].clone()]);
+                f
+            },
+            "ready_nodes 1 below required 2",
+        ),
+        (
+            "low-score",
+            {
+                let mut f = good_fleet.clone();
+                f["verdict"] = serde_json::json!("degraded");
+                f["worst_node_id"] = serde_json::json!("node_b");
+                f["ready_nodes"] = serde_json::json!(1);
+                f["degraded_nodes"] = serde_json::json!(1);
+                f["fleet_score_permille"] = serde_json::json!(750);
+                f["nodes"][1]["overall"] = serde_json::json!("degraded");
+                f["nodes"][1]["worst_domain"] = serde_json::json!("media");
+                f["nodes"][1]["worst_sub"] = serde_json::json!("vision");
+                f["nodes"][1]["score_permille"] = serde_json::json!(500);
+                f
+            },
+            "fleet_score_permille 750 below required 850",
+        ),
+        (
+            "degraded",
+            {
+                let mut f = good_fleet.clone();
+                f["verdict"] = serde_json::json!("degraded");
+                f["worst_node_id"] = serde_json::json!("node_b");
+                f["ready_nodes"] = serde_json::json!(1);
+                f["degraded_nodes"] = serde_json::json!(1);
+                f["fleet_score_permille"] = serde_json::json!(925);
+                f["nodes"][1]["overall"] = serde_json::json!("degraded");
+                f["nodes"][1]["worst_domain"] = serde_json::json!("media");
+                f["nodes"][1]["worst_sub"] = serde_json::json!("vision");
+                f["nodes"][1]["score_permille"] = serde_json::json!(850);
+                f
+            },
+            "max_degraded_nodes",
+        ),
+        (
+            "blocked",
+            {
+                let mut f = good_fleet.clone();
+                f["verdict"] = serde_json::json!("blocked");
+                f["worst_node_id"] = serde_json::json!("node_a");
+                f["ready_nodes"] = serde_json::json!(1);
+                f["blocked_nodes"] = serde_json::json!(1);
+                f["fleet_score_permille"] = serde_json::json!(700);
+                f["nodes"][0]["overall"] = serde_json::json!("blocked");
+                f["nodes"][0]["worst_domain"] = serde_json::json!("runtime");
+                f["nodes"][0]["worst_sub"] = serde_json::json!("clock");
+                f["nodes"][0]["score_permille"] = serde_json::json!(400);
+                f
+            },
+            "require_zero_blocked_nodes",
+        ),
+        (
+            "stale",
+            {
+                let mut f = good_fleet.clone();
+                f["verdict"] = serde_json::json!("degraded");
+                f["worst_node_id"] = serde_json::json!("node_b");
+                f["ready_nodes"] = serde_json::json!(1);
+                f["stale_nodes"] = serde_json::json!(1);
+                f["fleet_score_permille"] = serde_json::json!(500);
+                f["worst_latency_us"] = serde_json::json!(4000);
+                f["nodes"][1]["stale"] = serde_json::json!(true);
+                f
+            },
+            "max_stale_nodes",
+        ),
+        (
+            "slow",
+            {
+                let mut f = good_fleet.clone();
+                f["worst_latency_us"] = serde_json::json!(25_000);
+                f["latency_us"]["p99"] = serde_json::json!(25_000);
+                f["latency_us"]["max"] = serde_json::json!(25_000);
+                f["latency_us"]["lifetime_max"] = serde_json::json!(25_000);
+                f["nodes"][1]["worst_latency_us"] = serde_json::json!(25_000);
+                f
+            },
+            "max_worst_latency_us",
+        ),
+    ];
+
+    for (tag, payload, needle) in cases {
+        std::fs::write(
+            files_dir.join("fleet-executive.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-{tag}")));
+        assert!(!res.status.success(), "{tag} violation must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Fail-closed on non-monotonic rolling latency_us (p90 > p99)
+    let mut bad_mono = good_fleet.clone();
+    bad_mono["latency_us"]["p90"] = serde_json::json!(6000);
+    bad_mono["latency_us"]["p99"] = serde_json::json!(5000);
+    std::fs::write(
+        files_dir.join("fleet-executive.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic latency_us must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("non-monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on count/node parity mismatch
+    let mut bad_counts = good_fleet.clone();
+    bad_counts["ready_nodes"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("fleet-executive.json"),
+        serde_json::to_vec_pretty(&bad_counts).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-counts"));
+    assert!(!res.status.success(), "count sum mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("does not equal active_nodes"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key inside latency_us
+    let mut bad_min = good_fleet;
+    bad_min["latency_us"]["min_us"] = serde_json::json!(1000);
+    std::fs::write(
+        files_dir.join("fleet-executive.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

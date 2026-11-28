@@ -44,6 +44,7 @@ mod mcu_display_health_gate;
 mod mcu_dma_contention_gate;
 mod mcu_exposure_gate;
 mod mcu_fleet_beacons_gate;
+mod mcu_fleet_executive_gate;
 mod mcu_fleet_manifest;
 mod mcu_fleet_peers_gate;
 mod mcu_frame_budget_gate;
@@ -254,6 +255,15 @@ pub use mcu_fleet_beacons_gate::{
     fmt_node_hash_hex, reject_fleet_beacons_forbidden_min_keys,
     render_mcu_fleet_beacons_gate_markdown, report_mcu_fleet_beacons_gate,
     verify_mcu_fleet_beacons_gate_bytes,
+};
+pub use mcu_fleet_executive_gate::{
+    FleetExecLatencyDist, FleetExecNodeReport, MCU_FLEET_EXECUTIVE_GATE_FORMAT,
+    MCU_FLEET_EXECUTIVE_GATE_VERIFY_FORMAT, MCU_FLEET_EXECUTIVE_GATE_VERSION,
+    McuFleetExecutiveGateReport, McuFleetExecutiveGateVerifyReceipt, McuFleetExecutivePolicy,
+    McuFleetExecutiveTargetReport, check_mcu_fleet_executive_gate,
+    evaluate_mcu_fleet_executive_payload, reject_fleet_executive_forbidden_min_keys,
+    render_mcu_fleet_executive_markdown, report_mcu_fleet_executive_gate,
+    verify_mcu_fleet_executive_gate_report,
 };
 pub use mcu_fleet_manifest::{
     MCU_FLEET_MANIFEST_FORMAT, MCU_FLEET_MANIFEST_VERIFY_FORMAT, MCU_FLEET_MANIFEST_VERIFY_VERSION,
@@ -562,7 +572,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 102] = [
+pub const NODES: [&NodeRecord; 104] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -612,6 +622,8 @@ pub const NODES: [&NodeRecord; 102] = [
     &mcu_exposure_gate::CHECK_MCU_EXPOSURE_GATE_NODE,
     &mcu_fleet_beacons_gate::REPORT_MCU_FLEET_BEACONS_GATE_NODE,
     &mcu_fleet_beacons_gate::CHECK_MCU_FLEET_BEACONS_GATE_NODE,
+    &mcu_fleet_executive_gate::REPORT_MCU_FLEET_EXECUTIVE_GATE_NODE,
+    &mcu_fleet_executive_gate::CHECK_MCU_FLEET_EXECUTIVE_GATE_NODE,
     &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_manifest::CHECK_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_peers_gate::REPORT_MCU_FLEET_PEERS_GATE_NODE,
