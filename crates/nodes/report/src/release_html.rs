@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 26;
+const RECIPE_VERSION: u32 = 27;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -221,6 +221,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_frame_budget_gate: Option<&'a Value>,
     pub mcu_ota_rollout_gate: Option<&'a Value>,
     pub mcu_watchdog_gate: Option<&'a Value>,
+    pub mcu_thermal_power_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -885,6 +886,41 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">WATCHDOG: {txt} ({tasks} tasks, util {}, {starve} starve, soak {soak}ms)</span> ",
             escape_html(&crate::mcu_watchdog_gate::fmt_watchdog_utilization_1dp(
                 util
+            ))
+        );
+    }
+    if let Some(thm) = inputs.mcu_thermal_power_gate {
+        let ok = thm.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && thm
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let zone = thm.get("worst_zone").and_then(Value::as_str).unwrap_or("-");
+        let tmax = thm
+            .get("worst_temp_max_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let pmax = thm
+            .get("worst_power_max_mw")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let thr = thm
+            .get("worst_throttle_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = thm
+            .get("total_critical_entries")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">THERMAL: {txt} ({}, {}, {pmax}mW, thr {}, {crit} crit)</span> ",
+            escape_html(zone),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax)),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_throttle_permille_1dp(
+                thr
             ))
         );
     }
@@ -4074,6 +4110,159 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ac) SoC Thermal & Power-Envelope Readiness Gate (gaia.mcu-thermal-power-gate v1)
+    if let Some(thm) = inputs.mcu_thermal_power_gate {
+        let ok = thm.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && thm
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let zone = thm.get("worst_zone").and_then(Value::as_str).unwrap_or("-");
+        let tp99 = thm
+            .get("worst_temp_p99_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let tmax = thm
+            .get("worst_temp_max_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let rise = thm
+            .get("worst_thermal_rise_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let pp99 = thm
+            .get("worst_power_p99_mw")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let pmax = thm
+            .get("worst_power_max_mw")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let thr = thm
+            .get("worst_throttle_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = thm
+            .get("total_critical_entries")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let soak = thm
+            .get("floor_soak_duration_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>SoC Thermal &amp; Power-Envelope Readiness Gate (<code>gaia.mcu-thermal-power-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Worst Zone: <code>{}</code> | Temp P99/MAX: {}/{} (Rise {}) | Power P99/MAX: {pp99}/{pmax} mW | Throttle: {} | Critical Entries: {crit} | Floor Soak: {soak} ms</p>",
+            escape_html(zone),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tp99)),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax)),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(rise)),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_throttle_permille_1dp(
+                thr
+            ))
+        );
+        if let Some(rows) = thm.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Zone</th><th class=\"num\">Temp AVG/P50/P90/P99/MAX</th><th class=\"num\">Ambient</th><th class=\"num\">Rise</th><th class=\"num\">Power AVG/P50/P90/P99/MAX (mW)</th><th class=\"num\">Throttle</th><th class=\"num\">Critical</th><th class=\"num\">Soak (ms)</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let tzone = t.get("zone").and_then(Value::as_str).unwrap_or("-");
+                let tc = t.get("temp_c_x10");
+                let tavg = tc
+                    .and_then(|v| v.get("avg"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let tp50 = tc
+                    .and_then(|v| v.get("p50"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let tp90 = tc
+                    .and_then(|v| v.get("p90"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let tp99r = tc
+                    .and_then(|v| v.get("p99"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let tmaxr = tc
+                    .and_then(|v| v.get("max"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let amb = t.get("ambient_c_x10").and_then(Value::as_i64).unwrap_or(0);
+                let trise = t
+                    .get("thermal_rise_c_x10")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let pw = t.get("power_mw");
+                let pavg = pw
+                    .and_then(|v| v.get("avg"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pp50 = pw
+                    .and_then(|v| v.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pp90 = pw
+                    .and_then(|v| v.get("p90"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pp99r = pw
+                    .and_then(|v| v.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pmaxr = pw
+                    .and_then(|v| v.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tthr = t
+                    .get("throttle_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tms = t
+                    .get("time_in_throttle_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tcrit = t
+                    .get("critical_entries")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsoak = t
+                    .get("soak_duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}/{}/{}/{}/{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{pavg}/{pp50}/{pp90}/{pp99r}/{pmaxr}</td><td class=\"num\">{} ({tms}ms)</td><td class=\"num\">{tcrit}</td><td class=\"num\">{tsoak}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tzone),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tavg)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tp50)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tp90)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tp99r)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmaxr)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(amb)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(trise)),
+                    escape_html(&crate::mcu_thermal_power_gate::fmt_throttle_permille_1dp(
+                        tthr
+                    ))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4137,7 +4326,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_clock_sync_gate,
         mcu_frame_budget_gate,
         mcu_ota_rollout_gate,
-        mcu_watchdog_gate
+        mcu_watchdog_gate,
+        mcu_thermal_power_gate
     ),
     outputs(html)
 )]
@@ -4179,6 +4369,7 @@ pub fn report_release_html(
     mcu_frame_budget_gate: Option<&Artifact>,
     mcu_ota_rollout_gate: Option<&Artifact>,
     mcu_watchdog_gate: Option<&Artifact>,
+    mcu_thermal_power_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4230,6 +4421,7 @@ pub fn report_release_html(
     let frame_budget_obj = opt_obj("mcu_frame_budget_gate", mcu_frame_budget_gate)?;
     let ota_rollout_obj = opt_obj("mcu_ota_rollout_gate", mcu_ota_rollout_gate)?;
     let watchdog_obj = opt_obj("mcu_watchdog_gate", mcu_watchdog_gate)?;
+    let thermal_power_obj = opt_obj("mcu_thermal_power_gate", mcu_thermal_power_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4333,6 +4525,9 @@ pub fn report_release_html(
     }
     if let Some(o) = watchdog_obj {
         key = key.input("mcu_watchdog_gate", o.digest);
+    }
+    if let Some(o) = thermal_power_obj {
+        key = key.input("mcu_thermal_power_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -4912,6 +5107,15 @@ pub fn report_release_html(
                 crate::mcu_watchdog_gate::reject_watchdog_forbidden_min_keys(wdt, "")
                     .map_err(fail)?;
             }
+            let thermal_power_val = load_checked_json(
+                "mcu_thermal_power_gate",
+                thermal_power_obj,
+                "gaia.mcu-thermal-power-gate",
+            )?;
+            if let Some(ref thm) = thermal_power_val {
+                crate::mcu_thermal_power_gate::reject_thermal_power_forbidden_min_keys(thm, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -4959,6 +5163,7 @@ pub fn report_release_html(
                 mcu_frame_budget_gate: frame_budget_val.as_ref(),
                 mcu_ota_rollout_gate: ota_rollout_val.as_ref(),
                 mcu_watchdog_gate: watchdog_val.as_ref(),
+                mcu_thermal_power_gate: thermal_power_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -5663,6 +5868,45 @@ mod tests {
                 )
                 .expect("watchdog json"),
             ),
+            mcu_thermal_power_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-thermal-power-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 2,
+                        "passed_targets": 2,
+                        "failed_targets": 0,
+                        "worst_zone": "warm",
+                        "worst_temp_p99_c_x10": 635,
+                        "worst_temp_max_c_x10": 645,
+                        "worst_thermal_rise_c_x10": 405,
+                        "worst_power_p99_mw": 2950,
+                        "worst_power_max_mw": 3100,
+                        "worst_throttle_permille": 25,
+                        "total_time_in_throttle_ms": 3000,
+                        "total_critical_entries": 0,
+                        "floor_soak_duration_ms": 90000,
+                        "targets": [{
+                            "label": "node-b",
+                            "zone": "warm",
+                            "temp_c_x10": { "avg": 595, "p50": 590, "p90": 620, "p99": 635, "max": 645 },
+                            "power_mw": { "avg": 2600, "p50": 2550, "p90": 2800, "p99": 2950, "max": 3100 },
+                            "ambient_c_x10": 240,
+                            "thermal_rise_c_x10": 405,
+                            "time_in_throttle_ms": 3000,
+                            "soak_duration_ms": 120000,
+                            "throttle_permille": 25,
+                            "critical_entries": 0,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("thermal power json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -5690,6 +5934,8 @@ mod tests {
         assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
         assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
         assert!(html.contains("WATCHDOG: PASS (2 tasks, util 65.0%, 0 starve, soak 90000ms)"));
+        assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
+        assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
         assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
         assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
         assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
@@ -5847,6 +6093,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

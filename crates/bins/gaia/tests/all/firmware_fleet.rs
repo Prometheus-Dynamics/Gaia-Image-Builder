@@ -5498,6 +5498,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6381,6 +6382,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7368,6 +7370,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9052,6 +9055,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11624,6 +11628,35 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("watchdog json"),
     )
     .expect("w watchdog");
+    std::fs::write(
+        files_dir.join("thermal-power.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "zone": "nominal",
+                    "temp_c_x10": { "avg": 510, "p50": 505, "p90": 530, "p99": 545, "max": 560 },
+                    "power_mw": { "avg": 2100, "p50": 2050, "p90": 2300, "p99": 2400, "max": 2500 },
+                    "ambient_c_x10": 235,
+                    "time_in_throttle_ms": 0,
+                    "soak_duration_ms": 90000,
+                    "critical_entries": 0
+                },
+                {
+                    "label": "node-b",
+                    "zone": "warm",
+                    "temp_c_x10": { "avg": 595, "p50": 590, "p90": 620, "p99": 635, "max": 645 },
+                    "power_mw": { "avg": 2600, "p50": 2550, "p90": 2800, "p99": 2950, "max": 3100 },
+                    "ambient_c_x10": 240,
+                    "time_in_throttle_ms": 3000,
+                    "soak_duration_ms": 120000,
+                    "critical_entries": 0
+                }
+            ]
+        }))
+        .expect("thermal power json"),
+    )
+    .expect("w thermal power");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11786,12 +11819,15 @@ partition_spec = '''{part_spec}'''
         "mcu.watchdog_report",
         "mcu.watchdog_summary",
         "mcu.watchdog_verify",
+        "mcu.thermal_power_report",
+        "mcu.thermal_power_summary",
+        "mcu.thermal_power_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 70);
+    assert_eq!(repro_keys.len(), 73);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11803,8 +11839,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 22);
-    assert_eq!(pol.total_gates, 22);
+    assert_eq!(pol.passed_gates, 23);
+    assert_eq!(pol.total_gates, 23);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11901,7 +11937,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (22/22)"), "{html}");
+    assert!(html.contains("POLICY PASS (23/23)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11920,6 +11956,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
     assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
     assert!(html.contains("WATCHDOG: PASS (4 tasks, util 65.0%, 0 starve, soak 90000ms)"));
+    assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
+    assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
     assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
     assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
     assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
@@ -16036,6 +16074,254 @@ recipe = "watchdog-gate-proof"
     bad_min["targets"][0]["tasks"][0]["heartbeat_gap_ms"]["min_ms"] = serde_json::json!(5);
     std::fs::write(
         files_dir.join("watchdog.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_thermal_power_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_thm = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-b",
+                "zone": "warm",
+                "temp_c_x10": { "avg": 595, "p50": 590, "p90": 620, "p99": 635, "max": 645 },
+                "power_mw": { "avg": 2600, "p50": 2550, "p90": 2800, "p99": 2950, "max": 3100 },
+                "ambient_c_x10": 240,
+                "time_in_throttle_ms": 3000,
+                "soak_duration_ms": 120000,
+                "critical_entries": 0
+            },
+            {
+                "label": "node-a",
+                "zone": "nominal",
+                "temp_c_x10": { "avg": 510, "p50": 505, "p90": 530, "p99": 545, "max": 560 },
+                "power_mw": { "avg": 2100, "p50": 2050, "p90": 2300, "p99": 2400, "max": 2500 },
+                "ambient_c_x10": 235,
+                "time_in_throttle_ms": 0,
+                "soak_duration_ms": 90000,
+                "critical_entries": 0
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("thermal-power.json"),
+        serde_json::to_vec_pretty(&good_thm).expect("thm json"),
+    )
+    .expect("w thermal-power.json");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/thermal-power-gate-proof.toml"),
+        r#"version = 1
+name = "thermal-power-gate-proof"
+description = "Standalone SoC thermal & power-envelope readiness gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-thermal-power-gate"
+verify = "gaia.check.mcu-thermal-power-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "thermal-power.json"
+"art.kind" = "report"
+"gate.product" = "thermal-proof"
+"gate.max_temp_c_x10" = 780
+"gate.max_power_mw" = 4500
+"gate.max_throttle_permille" = 100
+"gate.require_zero_critical_entries" = true
+"gate.required_soak_duration_ms" = 60000
+"gate.fail_on_violation" = true
+"verify.max_temp_c_x10" = 780
+"verify.max_power_mw" = 4500
+"verify.max_throttle_permille" = 100
+"verify.require_zero_critical_entries" = true
+"verify.required_soak_duration_ms" = 60000
+"policy.product" = "thermal-proof"
+"policy.required_formats" = "gaia.mcu-thermal-power-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.thermal_power_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "thermal-power-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "thermal-power-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean thermal/power gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on over-temp + over-power + critical entry.
+    let mut bad_crit = good_thm.clone();
+    bad_crit["targets"][0]["zone"] = serde_json::json!("critical");
+    bad_crit["targets"][0]["temp_c_x10"]["max"] = serde_json::json!(835);
+    bad_crit["targets"][0]["power_mw"]["max"] = serde_json::json!(5200);
+    bad_crit["targets"][0]["critical_entries"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("thermal-power.json"),
+        serde_json::to_vec_pretty(&bad_crit).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-crit"));
+    assert!(!res.status.success(), "critical thermal/power must fail");
+    let err_crit = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_crit.contains("max temp 83.5C exceeds ceiling 78.0C"),
+        "{err_crit}"
+    );
+    assert!(
+        err_crit.contains("max power 5200mW exceeds ceiling 4500mW"),
+        "{err_crit}"
+    );
+    assert!(
+        err_crit.contains("entered critical thermal zone"),
+        "{err_crit}"
+    );
+
+    // 3. Fail-closed on excessive throttle ratio + short soak duration.
+    let mut bad_thr = good_thm.clone();
+    bad_thr["targets"][0]["time_in_throttle_ms"] = serde_json::json!(15000);
+    bad_thr["targets"][0]["soak_duration_ms"] = serde_json::json!(30000);
+    std::fs::write(
+        files_dir.join("thermal-power.json"),
+        serde_json::to_vec_pretty(&bad_thr).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-thr"));
+    assert!(!res.status.success(), "throttle/soak must fail");
+    let err_thr = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_thr.contains("throttle ratio 50.0% (15000/30000 ms) exceeds ceiling 10.0%"),
+        "{err_thr}"
+    );
+    assert!(
+        err_thr.contains("soak_duration_ms 30000ms below required_soak_duration_ms 60000ms"),
+        "{err_thr}"
+    );
+
+    // 4. Fail-closed on non-monotonic signed temp_c_x10.
+    let mut bad_mono = good_thm.clone();
+    bad_mono["targets"][0]["temp_c_x10"]["p99"] = serde_json::json!(680);
+    std::fs::write(
+        files_dir.join("thermal-power.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic temp must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("temp_c_x10 is non-monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_thm;
+    bad_min["targets"][0]["temp_c_x10"]["min_c_x10"] = serde_json::json!(350);
+    std::fs::write(
+        files_dir.join("thermal-power.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

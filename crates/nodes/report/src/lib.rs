@@ -44,6 +44,7 @@ mod mcu_link_health_gate;
 mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
 mod mcu_quad_stability_gate;
+mod mcu_thermal_power_gate;
 mod mcu_watchdog_gate;
 mod model;
 mod ota_manifest;
@@ -228,6 +229,16 @@ pub use mcu_quad_stability_gate::{
     reject_quad_forbidden_min_keys, render_mcu_quad_stability_gate_markdown,
     report_mcu_quad_stability_gate, verify_mcu_quad_stability_gate_bytes,
 };
+pub use mcu_thermal_power_gate::{
+    MCU_THERMAL_POWER_GATE_FORMAT, MCU_THERMAL_POWER_GATE_VERIFY_FORMAT,
+    MCU_THERMAL_POWER_GATE_VERIFY_VERSION, MCU_THERMAL_POWER_GATE_VERSION, McuThermalPowerCeilings,
+    McuThermalPowerGateReport, McuThermalPowerGateVerifyReport, McuThermalPowerRow,
+    ThermalPowerWindowMw, ThermalTempWindowCx10, ThermalZone, check_mcu_thermal_power_gate,
+    compute_throttle_permille, evaluate_mcu_thermal_power_gate, fmt_temp_c_x10_1dp,
+    fmt_throttle_permille_1dp, reject_thermal_power_forbidden_min_keys,
+    render_mcu_thermal_power_gate_markdown, report_mcu_thermal_power_gate,
+    verify_mcu_thermal_power_gate_bytes,
+};
 pub use mcu_watchdog_gate::{
     MCU_WATCHDOG_GATE_FORMAT, MCU_WATCHDOG_GATE_VERIFY_FORMAT, MCU_WATCHDOG_GATE_VERIFY_VERSION,
     MCU_WATCHDOG_GATE_VERSION, McuWatchdogCeilings, McuWatchdogGateReport,
@@ -330,7 +341,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 56] = [
+pub const NODES: [&NodeRecord; 58] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -380,6 +391,8 @@ pub const NODES: [&NodeRecord; 56] = [
     &mcu_ota_rollout_gate::CHECK_MCU_OTA_ROLLOUT_GATE_NODE,
     &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
+    &mcu_thermal_power_gate::REPORT_MCU_THERMAL_POWER_GATE_NODE,
+    &mcu_thermal_power_gate::CHECK_MCU_THERMAL_POWER_GATE_NODE,
     &mcu_watchdog_gate::REPORT_MCU_WATCHDOG_GATE_NODE,
     &mcu_watchdog_gate::CHECK_MCU_WATCHDOG_GATE_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
