@@ -5522,6 +5522,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6405,6 +6406,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7416,6 +7418,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9124,6 +9127,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12961,6 +12965,29 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w fleet executive");
+    std::fs::write(
+        files_dir.join("ops-health.json"),
+        r#"{
+  "overall": "ready",
+  "worst_monitor": "none",
+  "active_monitor_mask": 15,
+  "ready_count": 4,
+  "degraded_count": 0,
+  "critical_count": 0,
+  "ops_score_permille": 1000,
+  "max_throttle_level": 0,
+  "total_brownouts": 0,
+  "total_net_conflicts": 0,
+  "monitors": [
+    { "name": "calib", "present": true, "verdict": "ready", "detail": 4 },
+    { "name": "timesync", "present": true, "verdict": "ready", "detail": 18 },
+    { "name": "netstack", "present": true, "verdict": "ready", "detail": 42 },
+    { "name": "pwrtherm", "present": true, "verdict": "ready", "detail": 2150 }
+  ]
+}
+"#,
+    )
+    .expect("w ops health");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13195,12 +13222,15 @@ partition_spec = '''{part_spec}'''
         "mcu.fleet_executive_report",
         "mcu.fleet_executive_summary",
         "mcu.fleet_executive_verify",
+        "mcu.ops_health_report",
+        "mcu.ops_health_summary",
+        "mcu.ops_health_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 142);
+    assert_eq!(repro_keys.len(), 145);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13212,8 +13242,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 46);
-    assert_eq!(pol.total_gates, 46);
+    assert_eq!(pol.passed_gates, 47);
+    assert_eq!(pol.total_gates, 47);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13310,7 +13340,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (46/46)"), "{html}");
+    assert!(html.contains("POLICY PASS (47/47)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13414,6 +13444,14 @@ partition_spec = '''{part_spec}'''
         html.contains(
             "FLEET-EX: PASS (ready, score 100.0%, 2/2R 0D/0B/0S, lat 5000 us, life 5000 us)"
         ),
+        "{html}"
+    );
+    assert!(
+        html.contains("OPS: PASS (ready, score 100.0%, 4/4, 4R/0D/0C, thr 0, brn 0, conf 0)"),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU 4-Monitor Operations Health Gate"),
         "{html}"
     );
     assert!(
@@ -24601,6 +24639,365 @@ recipe = "fleet-executive-proof"
     bad_min["latency_us"]["min_us"] = serde_json::json!(1000);
     std::fs::write(
         files_dir.join("fleet-executive.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_ops_health_gate_reproduces_and_fails_closed_under_empty_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_ops = serde_json::json!({
+        "overall": "ready",
+        "worst_monitor": "none",
+        "active_monitor_mask": 15,
+        "ready_count": 4,
+        "degraded_count": 0,
+        "critical_count": 0,
+        "ops_score_permille": 1000,
+        "max_throttle_level": 0,
+        "total_brownouts": 0,
+        "total_net_conflicts": 0,
+        "monitors": [
+            { "name": "calib", "present": true, "verdict": "ready", "detail": 4 },
+            { "name": "timesync", "present": true, "verdict": "ready", "detail": 18 },
+            { "name": "netstack", "present": true, "verdict": "ready", "detail": 42 },
+            { "name": "pwrtherm", "present": true, "verdict": "ready", "detail": 2150 }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("ops-health.json"),
+        serde_json::to_vec_pretty(&good_ops).expect("serialize good ops"),
+    )
+    .expect("w ops-health.json");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/ops-health-proof.toml"),
+        r#"version = 1
+name = "ops-health-proof"
+description = "Standalone MCU 4-monitor operations health gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-ops-health-gate"
+verify = "gaia.check.mcu-ops-health-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "ops-health.json"
+"art.kind" = "report"
+"gate.product" = "mcu-ops-demo"
+"gate.required_ops_score_permille" = 850
+"gate.required_active_monitors" = 4
+"gate.max_degraded_count" = 0
+"gate.require_zero_critical_count" = true
+"gate.max_throttle_level" = 0
+"gate.max_total_brownouts" = 0
+"gate.max_total_net_conflicts" = 0
+"gate.fail_on_violation" = true
+"verify.required_ops_score_permille" = 850
+"verify.required_active_monitors" = 4
+"verify.max_degraded_count" = 0
+"verify.require_zero_critical_count" = true
+"verify.max_throttle_level" = 0
+"verify.max_total_brownouts" = 0
+"verify.max_total_net_conflicts" = 0
+"policy.product" = "mcu-ops-demo"
+"policy.required_formats" = "gaia.mcu-ops-health-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.ops_health"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+ops_health_report = "gate.report"
+ops_health_summary = "gate.summary"
+ops_health_verify = "verify.report"
+ops_health_policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-ops-demo"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "ops-health-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("PATH", "")
+            .env("GAIA_STORE", store)
+            .args(["build", "product.toml"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_out = |stdout: &[u8]| {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Cross-store byte-for-byte reproducibility under PATH=""
+    let a = run(&root.join("store-a"));
+    assert!(
+        a.status.success(),
+        "run a failed: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    let b = run(&root.join("store-b"));
+    assert!(
+        b.status.success(),
+        "run b failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let out_a = parse_out(&a.stdout);
+    let out_b = parse_out(&b.stdout);
+    for key in [
+        "mcu.ops_health_report",
+        "mcu.ops_health_summary",
+        "mcu.ops_health_verify",
+        "mcu.ops_health_policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must be byte-identical across clean stores under PATH=\"\""
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.ops_health_report"]).expect("r"))
+            .expect("parse report");
+    assert_eq!(report_json["format"], "gaia.mcu-ops-health-gate");
+    assert_eq!(report_json["passed"], true);
+    assert_eq!(report_json["worst_overall"], "ready");
+    assert_eq!(report_json["floor_ops_score_permille"], 1000);
+    assert_eq!(report_json["floor_active_monitors"], 4);
+
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.ops_health_verify"]).expect("v"))
+            .expect("parse verify");
+    assert_eq!(verify_json["format"], "gaia.mcu-ops-health-gate-verify");
+    assert_eq!(verify_json["verified"], true);
+    let policy_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.ops_health_policy"]).expect("p"))
+            .expect("parse policy");
+    assert_eq!(policy_json["format"], "gaia.fleet-policy");
+    assert_eq!(policy_json["passed"], true);
+    assert_eq!(policy_json["total_gates"], 1);
+
+    // 2. Fail-closed on all 7 policy thresholds
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "low-score",
+            {
+                let mut f = good_ops.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_monitor"] = serde_json::json!("calib");
+                f["ready_count"] = serde_json::json!(3);
+                f["degraded_count"] = serde_json::json!(1);
+                f["ops_score_permille"] = serde_json::json!(800);
+                f["monitors"][0]["verdict"] = serde_json::json!("degraded");
+                f
+            },
+            "required_ops_score_permille",
+        ),
+        (
+            "degraded",
+            {
+                let mut f = good_ops.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_monitor"] = serde_json::json!("timesync");
+                f["ready_count"] = serde_json::json!(3);
+                f["degraded_count"] = serde_json::json!(1);
+                f["ops_score_permille"] = serde_json::json!(900);
+                f["monitors"][1]["verdict"] = serde_json::json!("degraded");
+                f
+            },
+            "max_degraded_count",
+        ),
+        (
+            "active-monitors",
+            {
+                let mut f = good_ops.clone();
+                f["active_monitor_mask"] = serde_json::json!(7);
+                f["ready_count"] = serde_json::json!(3);
+                f["monitors"][3]["present"] = serde_json::json!(false);
+                f["monitors"][3]["detail"] = serde_json::json!(0);
+                f
+            },
+            "required_active_monitors",
+        ),
+        (
+            "critical",
+            {
+                let mut f = good_ops.clone();
+                f["overall"] = serde_json::json!("critical");
+                f["worst_monitor"] = serde_json::json!("pwrtherm");
+                f["ready_count"] = serde_json::json!(3);
+                f["critical_count"] = serde_json::json!(1);
+                f["ops_score_permille"] = serde_json::json!(550);
+                f["monitors"][3]["verdict"] = serde_json::json!("critical");
+                f
+            },
+            "require_zero_critical_count",
+        ),
+        (
+            "throttle",
+            {
+                let mut f = good_ops.clone();
+                f["max_throttle_level"] = serde_json::json!(2);
+                f
+            },
+            "max_throttle_level",
+        ),
+        (
+            "brownouts",
+            {
+                let mut f = good_ops.clone();
+                f["total_brownouts"] = serde_json::json!(1);
+                f
+            },
+            "max_total_brownouts",
+        ),
+        (
+            "net-conflicts",
+            {
+                let mut f = good_ops.clone();
+                f["total_net_conflicts"] = serde_json::json!(2);
+                f
+            },
+            "max_total_net_conflicts",
+        ),
+    ];
+
+    for (tag, payload, needle) in cases {
+        std::fs::write(
+            files_dir.join("ops-health.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-{tag}")));
+        assert!(!res.status.success(), "{tag} violation must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Fail-closed on active_monitor_mask > 0x0F
+    let mut bad_mask = good_ops.clone();
+    bad_mask["active_monitor_mask"] = serde_json::json!(0x1F);
+    std::fs::write(
+        files_dir.join("ops-health.json"),
+        serde_json::to_vec_pretty(&bad_mask).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mask"));
+    assert!(!res.status.success(), "mask > 0x0f must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds 0x0f"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on count parity mismatch
+    let mut bad_counts = good_ops.clone();
+    bad_counts["ready_count"] = serde_json::json!(3);
+    std::fs::write(
+        files_dir.join("ops-health.json"),
+        serde_json::to_vec_pretty(&bad_counts).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-counts"));
+    assert!(!res.status.success(), "count sum mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("active_monitor_mask.count_ones()"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on 4-monitor parity mismatch
+    let mut bad_mons = good_ops.clone();
+    bad_mons["monitors"][2]["name"] = serde_json::json!("calib");
+    std::fs::write(
+        files_dir.join("ops-health.json"),
+        serde_json::to_vec_pretty(&bad_mons).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mons"));
+    assert!(!res.status.success(), "duplicate monitor must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("duplicate monitor"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 6. Fail-closed on forbidden `min` key inside monitors
+    let mut bad_min = good_ops;
+    bad_min["monitors"][0]["min_detail"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("ops-health.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

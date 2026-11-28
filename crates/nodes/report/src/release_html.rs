@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 50;
+const RECIPE_VERSION: u32 = 51;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -245,6 +245,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_media_receipt_gate: Option<&'a Value>,
     pub mcu_node_executive_gate: Option<&'a Value>,
     pub mcu_fleet_executive_gate: Option<&'a Value>,
+    pub mcu_ops_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1844,6 +1845,54 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">FLEET-EX: {txt} ({}, score {}.{}%, {ready}/{active}R {deg}D/{blk}B/{stale}S, lat {lat_us} us, life {life_us} us)</span> ",
             escape_html(verdict),
+            score / 10,
+            score % 10,
+        );
+    }
+    if let Some(ops) = inputs.mcu_ops_health_gate {
+        let ok = ops.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = ops
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ops
+            .get("floor_ops_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = ops
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ready = ops
+            .get("total_ready_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = ops
+            .get("total_degraded_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = ops
+            .get("total_critical_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let thr = ops
+            .get("worst_throttle_level")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let brn = ops
+            .get("total_brownouts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let conf = ops
+            .get("total_net_conflicts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">OPS: {txt} ({}, score {}.{}%, {active}/4, {ready}R/{deg}D/{crit}C, thr {thr}, brn {brn}, conf {conf})</span> ",
+            escape_html(overall),
             score / 10,
             score % 10,
         );
@@ -8423,6 +8472,140 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ba) MCU 4-Monitor Operations Health Gate (gaia.mcu-ops-health-gate)
+    if let Some(ops) = inputs.mcu_ops_health_gate {
+        let ok = ops.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = ops
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let worst_mon = ops
+            .get("worst_monitor")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let score = ops
+            .get("floor_ops_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_active = ops
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ready = ops
+            .get("total_ready_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = ops
+            .get("total_degraded_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = ops
+            .get("total_critical_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let thr = ops
+            .get("worst_throttle_level")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let brn = ops
+            .get("total_brownouts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let conf = ops
+            .get("total_net_conflicts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU 4-Monitor Operations Health Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"meta\">Overall <code>{}</code> (worst monitor <code>{}</code>) &middot; Ops score floor <strong>{}.{}%</strong> ({score} permille) &middot; Active monitors floor <strong>{floor_active}/4</strong> ({ready}R / {deg}D / {crit}C) &middot; Max throttle <strong>{thr}</strong> &middot; Brownouts <strong>{brn}</strong> &middot; Net conflicts <strong>{conf}</strong></p>",
+            escape_html(overall),
+            escape_html(worst_mon),
+            score / 10,
+            score % 10,
+        );
+        if let Some(targets) = ops.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Score</th><th>Mask</th><th>R/D/C</th><th>Worst Monitor</th><th>Throttle</th><th>Brownouts</th><th>Net Conflicts</th><th>Monitors</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("default");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let twm = t
+                    .get("worst_monitor")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tsc = t
+                    .get("ops_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmask = t
+                    .get("active_monitor_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t
+                    .get("active_monitor_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tr = t.get("ready_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tc = t.get("critical_count").and_then(Value::as_u64).unwrap_or(0);
+                let tthr = t
+                    .get("max_throttle_level")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tbrn = t
+                    .get("total_brownouts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tconf = t
+                    .get("total_net_conflicts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let mon_summary = t
+                    .get("monitors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|m| {
+                                let mn = m.get("name").and_then(Value::as_str).unwrap_or("?");
+                                let mp = m.get("present").and_then(Value::as_bool).unwrap_or(false);
+                                if mp {
+                                    let mv =
+                                        m.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                                    let md = m.get("detail").and_then(Value::as_u64).unwrap_or(0);
+                                    format!("{mn}:{mv}({md})")
+                                } else {
+                                    format!("{mn}:absent")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}.{}%</td><td><code>0x{tmask:02x}</code> ({tact}/4)</td><td>{tr}/{td}/{tc}</td><td><code>{}</code></td><td>{tthr}</td><td>{tbrn}</td><td>{tconf}</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twm),
+                    escape_html(&mon_summary),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -8510,7 +8693,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_display_health_gate,
         mcu_media_receipt_gate,
         mcu_node_executive_gate,
-        mcu_fleet_executive_gate
+        mcu_fleet_executive_gate,
+        mcu_ops_health_gate
     ),
     outputs(html)
 )]
@@ -8576,6 +8760,7 @@ pub fn report_release_html(
     mcu_media_receipt_gate: Option<&Artifact>,
     mcu_node_executive_gate: Option<&Artifact>,
     mcu_fleet_executive_gate: Option<&Artifact>,
+    mcu_ops_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -8651,6 +8836,7 @@ pub fn report_release_html(
     let mr_obj = opt_obj("mcu_media_receipt_gate", mcu_media_receipt_gate)?;
     let ne_obj = opt_obj("mcu_node_executive_gate", mcu_node_executive_gate)?;
     let fe_obj = opt_obj("mcu_fleet_executive_gate", mcu_fleet_executive_gate)?;
+    let ops_obj = opt_obj("mcu_ops_health_gate", mcu_ops_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -8826,6 +9012,9 @@ pub fn report_release_html(
     }
     if let Some(o) = fe_obj {
         key = key.input("mcu_fleet_executive_gate", o.digest);
+    }
+    if let Some(o) = ops_obj {
+        key = key.input("mcu_ops_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -9620,6 +9809,12 @@ pub fn report_release_html(
                 crate::mcu_fleet_executive_gate::reject_fleet_executive_forbidden_min_keys(fe, "")
                     .map_err(fail)?;
             }
+            let ops_val =
+                load_checked_json("mcu_ops_health_gate", ops_obj, "gaia.mcu-ops-health-gate")?;
+            if let Some(ref ops) = ops_val {
+                crate::mcu_ops_health_gate::reject_ops_health_forbidden_min_keys(ops, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -9691,6 +9886,7 @@ pub fn report_release_html(
                 mcu_media_receipt_gate: mr_val.as_ref(),
                 mcu_node_executive_gate: ne_val.as_ref(),
                 mcu_fleet_executive_gate: fe_val.as_ref(),
+                mcu_ops_health_gate: ops_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -11425,6 +11621,48 @@ mod tests {
                 )
                 .expect("fleet executive json"),
             ),
+            mcu_ops_health_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-ops-health-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "ready",
+                        "worst_monitor": "none",
+                        "floor_ops_score_permille": 1000,
+                        "floor_active_monitors": 4,
+                        "total_active_monitors": 4,
+                        "total_ready_monitors": 4,
+                        "total_degraded_monitors": 0,
+                        "total_critical_monitors": 0,
+                        "worst_throttle_level": 0,
+                        "total_brownouts": 0,
+                        "total_net_conflicts": 0,
+                        "targets": [{
+                            "label": "ops",
+                            "overall": "ready",
+                            "worst_monitor": "none",
+                            "active_monitor_mask": 15,
+                            "active_monitor_count": 4,
+                            "ready_count": 4,
+                            "degraded_count": 0,
+                            "critical_count": 0,
+                            "ops_score_permille": 1000,
+                            "max_throttle_level": 0,
+                            "total_brownouts": 0,
+                            "total_net_conflicts": 0,
+                            "monitors": [
+                                { "name": "calib", "present": true, "verdict": "ready", "detail": 4 },
+                                { "name": "timesync", "present": true, "verdict": "ready", "detail": 18 },
+                                { "name": "netstack", "present": true, "verdict": "ready", "detail": 42 },
+                                { "name": "pwrtherm", "present": true, "verdict": "ready", "detail": 2150 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("ops health json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -11508,6 +11746,10 @@ mod tests {
         assert!(html.contains(
             "FLEET-EX: PASS (ready, score 100.0%, 2/2R 0D/0B/0S, lat 5000 us, life 5000 us)"
         ));
+        assert!(
+            html.contains("OPS: PASS (ready, score 100.0%, 4/4, 4R/0D/0C, thr 0, brn 0, conf 0)")
+        );
+        assert!(html.contains("MCU 4-Monitor Operations Health Gate"));
         assert!(html.contains("MCU Multi-Node Fleet Executive Rollup Gate"));
         assert!(html.contains("MCU 4-Domain Node Executive Receipt Gate"));
         assert!(html.contains("MCU 4-Stage Media Pipeline Receipt Gate"));
@@ -11693,6 +11935,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

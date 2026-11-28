@@ -58,6 +58,7 @@ mod mcu_media_receipt_gate;
 mod mcu_memory_headroom_gate;
 mod mcu_node_executive_gate;
 mod mcu_nvram_health_gate;
+mod mcu_ops_health_gate;
 mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
 mod mcu_power_rails_gate;
@@ -376,6 +377,14 @@ pub use mcu_nvram_health_gate::{
     render_mcu_nvram_health_gate_markdown, report_mcu_nvram_health_gate,
     verify_mcu_nvram_health_gate_bytes,
 };
+pub use mcu_ops_health_gate::{
+    MCU_OPS_HEALTH_GATE_FORMAT, MCU_OPS_HEALTH_GATE_VERIFY_FORMAT,
+    MCU_OPS_HEALTH_GATE_VERIFY_VERSION, MCU_OPS_HEALTH_GATE_VERSION, McuOpsHealthGateReport,
+    McuOpsHealthGateVerifyReceipt, McuOpsHealthPolicy, McuOpsHealthTargetReport,
+    OPS_HEALTH_MONITOR_NAMES, OpsHealthMonitorReport, check_mcu_ops_health_gate,
+    evaluate_mcu_ops_health_payload, reject_ops_health_forbidden_min_keys,
+    render_mcu_ops_health_markdown, report_mcu_ops_health_gate, verify_mcu_ops_health_gate_report,
+};
 pub use mcu_optics_gate::{
     FocusSharpnessStatsX100, MCU_OPTICS_GATE_FORMAT, MCU_OPTICS_GATE_VERIFY_FORMAT,
     MCU_OPTICS_GATE_VERIFY_VERSION, MCU_OPTICS_GATE_VERSION, McuOpticsCeilings,
@@ -572,7 +581,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 104] = [
+pub const NODES: [&NodeRecord; 106] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -650,6 +659,8 @@ pub const NODES: [&NodeRecord; 104] = [
     &mcu_node_executive_gate::CHECK_MCU_NODE_EXECUTIVE_GATE_NODE,
     &mcu_nvram_health_gate::REPORT_MCU_NVRAM_HEALTH_GATE_NODE,
     &mcu_nvram_health_gate::CHECK_MCU_NVRAM_HEALTH_GATE_NODE,
+    &mcu_ops_health_gate::REPORT_MCU_OPS_HEALTH_GATE_NODE,
+    &mcu_ops_health_gate::CHECK_MCU_OPS_HEALTH_GATE_NODE,
     &mcu_optics_gate::REPORT_MCU_OPTICS_GATE_NODE,
     &mcu_optics_gate::CHECK_MCU_OPTICS_GATE_NODE,
     &mcu_ota_rollout_gate::REPORT_MCU_OTA_ROLLOUT_GATE_NODE,
