@@ -101,6 +101,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-media-receipt-gate-verify",
     "gaia.mcu-memory-headroom-gate",
     "gaia.mcu-memory-headroom-gate-verify",
+    "gaia.mcu-node-executive-gate",
+    "gaia.mcu-node-executive-gate-verify",
     "gaia.mcu-nvram-health-gate",
     "gaia.mcu-nvram-health-gate-verify",
     "gaia.mcu-optics-gate",
@@ -4231,6 +4233,112 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             PolicyGateStatus::Pass,
                             format!(
                                 "verified {overall}, score {}.{}%, {active}/4 0x{mask:02x}, max {max_us} us, {crc} crc, {ur} ur",
+                                score / 10,
+                                score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-node-executive-gate" => {
+            if let Err(err) =
+                crate::mcu_node_executive_gate::reject_node_executive_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_executive_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_domains")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask = val
+                            .get("common_active_domain_mask")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let lat_us = val
+                            .get("worst_latency_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val
+                            .get("total_fault_events")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {active}/4 0x{mask:02x}, lat {lat_us} us, {faults} faults",
+                                score / 10,
+                                score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("passed=false");
+                        (PolicyGateStatus::Fail, detail.to_string())
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-node-executive-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_node_executive_gate::reject_node_executive_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_executive_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_domains")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask = val
+                            .get("common_active_domain_mask")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let lat_us = val
+                            .get("worst_latency_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val
+                            .get("total_fault_events")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {active}/4 0x{mask:02x}, lat {lat_us} us, {faults} faults",
                                 score / 10,
                                 score % 10,
                             ),

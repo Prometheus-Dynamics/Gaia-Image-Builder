@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 48;
+const RECIPE_VERSION: u32 = 49;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -243,6 +243,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_relay_link_gate: Option<&'a Value>,
     pub mcu_display_health_gate: Option<&'a Value>,
     pub mcu_media_receipt_gate: Option<&'a Value>,
+    pub mcu_node_executive_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1745,6 +1746,54 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">MEDIA: {txt} ({}, score {}.{}%, {active}/4 0x{mask:02x}, {nom}N/{deg}D/{crit}C, max {max_us} us, {crc} crc, {ur} ur)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+        );
+    }
+    if let Some(ne) = inputs.mcu_node_executive_gate {
+        let ok = ne.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = ne
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ne
+            .get("floor_executive_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = ne
+            .get("floor_active_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = ne
+            .get("common_active_domain_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ready = ne
+            .get("total_ready_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = ne
+            .get("total_degraded_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let blk = ne
+            .get("total_blocked_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lat_us = ne
+            .get("worst_latency_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = ne
+            .get("total_fault_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">EXEC: {txt} ({}, score {}.{}%, {active}/4 0x{mask:02x}, {ready}R/{deg}D/{blk}B, lat {lat_us} us, {faults} faults)</span> ",
             escape_html(overall),
             score / 10,
             score % 10,
@@ -8074,6 +8123,127 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ay) MCU 4-Domain Node Executive Receipt Gate (gaia.mcu-node-executive-gate)
+    if let Some(ne) = inputs.mcu_node_executive_gate {
+        let ok = ne.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = ne
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ne
+            .get("floor_executive_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = ne
+            .get("floor_active_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = ne
+            .get("common_active_domain_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ready = ne
+            .get("total_ready_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = ne
+            .get("total_degraded_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let blk = ne
+            .get("total_blocked_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lat_us = ne
+            .get("worst_latency_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = ne
+            .get("total_fault_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>MCU 4-Domain Node Executive Receipt Gate (<code>gaia.mcu-node-executive-gate</code>) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">Overall: <code>{}</code> &middot; Floor Score: <strong>{}.{}%</strong> &middot; Active Domains: <strong>{active}/4</strong> (<code>0x{mask:02x}</code>) &middot; Ready/Degraded/Blocked: <strong>{ready}R / {deg}D / {blk}B</strong> &middot; Worst Latency: <strong>{lat_us} us</strong> &middot; Fault Events: <strong>{faults}</strong></p>",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+        );
+        if let Some(targets) = ne.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Worst Domain</th><th>Worst Sub</th><th>Active Mask</th><th>Score</th><th>R/D/B</th><th>Worst Lat (us)</th><th>Faults</th><th>Domains (V/M/R/P)</th><th>Status</th></tr></thead><tbody>\n");
+            let code = |d: Option<&Value>| -> &'static str {
+                let present = d
+                    .and_then(|v| v.get("present"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !present {
+                    return "-";
+                }
+                match d.and_then(|v| v.get("verdict")).and_then(Value::as_str) {
+                    Some("ready") => "R",
+                    Some("degraded") => "D",
+                    Some("blocked") => "B",
+                    _ => "?",
+                }
+            };
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let twd = t
+                    .get("worst_domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tws = t.get("worst_sub").and_then(Value::as_str).unwrap_or("none");
+                let tmask = t
+                    .get("active_domain_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t.get("active_domains").and_then(Value::as_u64).unwrap_or(0);
+                let tsc = t
+                    .get("executive_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tr = t.get("ready_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tb = t.get("blocked_count").and_then(Value::as_u64).unwrap_or(0);
+                let tlat = t
+                    .get("worst_latency_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tf = t
+                    .get("total_fault_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let doms = t.get("domains");
+                let dv = code(doms.and_then(|s| s.get("vision")));
+                let dm = code(doms.and_then(|s| s.get("media")));
+                let dr = code(doms.and_then(|s| s.get("runtime")));
+                let dp = code(doms.and_then(|s| s.get("platform")));
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>0x{tmask:02x}</code> ({tact}/4)</td><td>{}.{}%</td><td>{tr}/{td}/{tb}</td><td>{tlat}</td><td>{tf}</td><td><code>{dv}/{dm}/{dr}/{dp}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    escape_html(twd),
+                    escape_html(tws),
+                    tsc / 10,
+                    tsc % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -8159,7 +8329,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_camera_integrity_gate,
         mcu_relay_link_gate,
         mcu_display_health_gate,
-        mcu_media_receipt_gate
+        mcu_media_receipt_gate,
+        mcu_node_executive_gate
     ),
     outputs(html)
 )]
@@ -8223,6 +8394,7 @@ pub fn report_release_html(
     mcu_relay_link_gate: Option<&Artifact>,
     mcu_display_health_gate: Option<&Artifact>,
     mcu_media_receipt_gate: Option<&Artifact>,
+    mcu_node_executive_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -8296,6 +8468,7 @@ pub fn report_release_html(
     let rl_obj = opt_obj("mcu_relay_link_gate", mcu_relay_link_gate)?;
     let dh_obj = opt_obj("mcu_display_health_gate", mcu_display_health_gate)?;
     let mr_obj = opt_obj("mcu_media_receipt_gate", mcu_media_receipt_gate)?;
+    let ne_obj = opt_obj("mcu_node_executive_gate", mcu_node_executive_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -8465,6 +8638,9 @@ pub fn report_release_html(
     }
     if let Some(o) = mr_obj {
         key = key.input("mcu_media_receipt_gate", o.digest);
+    }
+    if let Some(o) = ne_obj {
+        key = key.input("mcu_node_executive_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -9241,6 +9417,15 @@ pub fn report_release_html(
                 crate::mcu_media_receipt_gate::reject_media_receipt_forbidden_min_keys(mr, "")
                     .map_err(fail)?;
             }
+            let ne_val = load_checked_json(
+                "mcu_node_executive_gate",
+                ne_obj,
+                "gaia.mcu-node-executive-gate",
+            )?;
+            if let Some(ref ne) = ne_val {
+                crate::mcu_node_executive_gate::reject_node_executive_forbidden_min_keys(ne, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -9310,6 +9495,7 @@ pub fn report_release_html(
                 mcu_relay_link_gate: rl_val.as_ref(),
                 mcu_display_health_gate: dh_val.as_ref(),
                 mcu_media_receipt_gate: mr_val.as_ref(),
+                mcu_node_executive_gate: ne_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -10958,6 +11144,46 @@ mod tests {
                 )
                 .expect("media receipt json"),
             ),
+            mcu_node_executive_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-node-executive-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "ready",
+                        "floor_executive_score_permille": 1000,
+                        "floor_active_domains": 4,
+                        "common_active_domain_mask": 15,
+                        "total_ready_domains": 4,
+                        "total_degraded_domains": 0,
+                        "total_blocked_domains": 0,
+                        "worst_latency_us": 9500,
+                        "total_fault_events": 0,
+                        "targets": [{
+                            "label": "exec",
+                            "overall": "ready",
+                            "worst_domain": "none",
+                            "worst_sub": "none",
+                            "active_domain_mask": 15,
+                            "active_domains": 4,
+                            "ready_count": 4,
+                            "degraded_count": 0,
+                            "blocked_count": 0,
+                            "executive_score_permille": 1000,
+                            "worst_latency_us": 9500,
+                            "total_fault_events": 0,
+                            "domains": {
+                                "vision": { "present": true, "verdict": "ready", "score_permille": 1000, "worst_sub": "none" },
+                                "media": { "present": true, "verdict": "ready", "score_permille": 1000, "worst_sub": "none" },
+                                "runtime": { "present": true, "verdict": "ready", "score_permille": 1000, "worst_sub": "none" },
+                                "platform": { "present": true, "verdict": "ready", "score_permille": 1000, "worst_sub": "none" }
+                            },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("node executive json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -11035,6 +11261,10 @@ mod tests {
         assert!(html.contains(
             "MEDIA: PASS (nominal, score 100.0%, 4/4 0x0f, 4N/0D/0C, max 12800 us, 0 crc, 0 ur)"
         ));
+        assert!(html.contains(
+            "EXEC: PASS (ready, score 100.0%, 4/4 0x0f, 4R/0D/0B, lat 9500 us, 0 faults)"
+        ));
+        assert!(html.contains("MCU 4-Domain Node Executive Receipt Gate"));
         assert!(html.contains("MCU 4-Stage Media Pipeline Receipt Gate"));
         assert!(html.contains("MCU Display Pipeline Commit &amp; VSYNC Health Gate"));
         assert!(html.contains("MCU Multi-Sink Relay Link Health Gate"));
@@ -11218,6 +11448,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

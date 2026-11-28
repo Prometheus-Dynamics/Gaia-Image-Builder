@@ -55,6 +55,7 @@ mod mcu_link_health_gate;
 mod mcu_max_latency_sla_gate;
 mod mcu_media_receipt_gate;
 mod mcu_memory_headroom_gate;
+mod mcu_node_executive_gate;
 mod mcu_nvram_health_gate;
 mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
@@ -347,6 +348,15 @@ pub use mcu_memory_headroom_gate::{
     reject_memory_headroom_forbidden_min_keys, render_mcu_memory_headroom_gate_markdown,
     report_mcu_memory_headroom_gate, verify_mcu_memory_headroom_gate_bytes,
 };
+pub use mcu_node_executive_gate::{
+    ExecutiveDomainEntryReport, ExecutiveDomainsReport, MCU_NODE_EXECUTIVE_GATE_FORMAT,
+    MCU_NODE_EXECUTIVE_GATE_VERIFY_FORMAT, MCU_NODE_EXECUTIVE_GATE_VERSION,
+    McuNodeExecutiveGateReport, McuNodeExecutiveGateVerifyReceipt, McuNodeExecutivePolicy,
+    McuNodeExecutiveTargetReport, check_mcu_node_executive_gate,
+    evaluate_mcu_node_executive_payload, reject_node_executive_forbidden_min_keys,
+    render_mcu_node_executive_markdown, report_mcu_node_executive_gate,
+    verify_mcu_node_executive_gate_report,
+};
 pub use mcu_nvram_health_gate::{
     MCU_NVRAM_HEALTH_GATE_FORMAT, MCU_NVRAM_HEALTH_GATE_VERIFY_FORMAT,
     MCU_NVRAM_HEALTH_GATE_VERIFY_VERSION, MCU_NVRAM_HEALTH_GATE_VERSION, McuNvramHealthCeilings,
@@ -552,7 +562,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 100] = [
+pub const NODES: [&NodeRecord; 102] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -624,6 +634,8 @@ pub const NODES: [&NodeRecord; 100] = [
     &mcu_media_receipt_gate::CHECK_MCU_MEDIA_RECEIPT_GATE_NODE,
     &mcu_memory_headroom_gate::REPORT_MCU_MEMORY_HEADROOM_GATE_NODE,
     &mcu_memory_headroom_gate::CHECK_MCU_MEMORY_HEADROOM_GATE_NODE,
+    &mcu_node_executive_gate::REPORT_MCU_NODE_EXECUTIVE_GATE_NODE,
+    &mcu_node_executive_gate::CHECK_MCU_NODE_EXECUTIVE_GATE_NODE,
     &mcu_nvram_health_gate::REPORT_MCU_NVRAM_HEALTH_GATE_NODE,
     &mcu_nvram_health_gate::CHECK_MCU_NVRAM_HEALTH_GATE_NODE,
     &mcu_optics_gate::REPORT_MCU_OPTICS_GATE_NODE,
