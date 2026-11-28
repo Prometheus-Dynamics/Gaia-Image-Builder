@@ -38,6 +38,7 @@ mod mcu_budget_diff;
 mod mcu_calib_gate;
 mod mcu_calib_session_gate;
 mod mcu_clock_sync_gate;
+mod mcu_exposure_gate;
 mod mcu_fleet_manifest;
 mod mcu_fleet_peers_gate;
 mod mcu_frame_budget_gate;
@@ -186,6 +187,14 @@ pub use mcu_clock_sync_gate::{
     evaluate_mcu_clock_sync_gate, fmt_abs_ppm_q8_1dp, fmt_drift_ppm_q8_1dp,
     reject_clock_forbidden_min_keys, render_mcu_clock_sync_gate_markdown,
     report_mcu_clock_sync_gate, verify_mcu_clock_sync_gate_bytes,
+};
+pub use mcu_exposure_gate::{
+    ExposureCounts, ExposureDistWindow, ExposureHealthState, ExposureLastSample,
+    MCU_EXPOSURE_GATE_FORMAT, MCU_EXPOSURE_GATE_VERIFY_FORMAT, MCU_EXPOSURE_GATE_VERIFY_VERSION,
+    MCU_EXPOSURE_GATE_VERSION, McuExposureCeilings, McuExposureGateReport,
+    McuExposureGateVerifyReport, McuExposureRow, check_mcu_exposure_gate,
+    evaluate_mcu_exposure_gate, reject_exposure_forbidden_min_keys,
+    render_mcu_exposure_gate_markdown, report_mcu_exposure_gate, verify_mcu_exposure_gate_bytes,
 };
 pub use mcu_fleet_manifest::{
     MCU_FLEET_MANIFEST_FORMAT, MCU_FLEET_MANIFEST_VERIFY_FORMAT, MCU_FLEET_MANIFEST_VERIFY_VERSION,
@@ -420,7 +429,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 74] = [
+pub const NODES: [&NodeRecord; 76] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -458,6 +467,8 @@ pub const NODES: [&NodeRecord; 74] = [
     &mcu_calib_session_gate::CHECK_MCU_CALIB_SESSION_GATE_NODE,
     &mcu_clock_sync_gate::REPORT_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
+    &mcu_exposure_gate::REPORT_MCU_EXPOSURE_GATE_NODE,
+    &mcu_exposure_gate::CHECK_MCU_EXPOSURE_GATE_NODE,
     &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_manifest::CHECK_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_peers_gate::REPORT_MCU_FLEET_PEERS_GATE_NODE,

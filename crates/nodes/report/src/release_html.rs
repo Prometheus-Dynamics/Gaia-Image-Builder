@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 35;
+const RECIPE_VERSION: u32 = 36;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -230,6 +230,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_stage_profiler_gate: Option<&'a Value>,
     pub mcu_frame_pacer_gate: Option<&'a Value>,
     pub mcu_memory_headroom_gate: Option<&'a Value>,
+    pub mcu_exposure_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1213,6 +1214,43 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
                 frag
             )),
+        );
+    }
+    if let Some(ae) = inputs.mcu_exposure_gate {
+        let ok = ae.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && ae.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let health = ae
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let p99 = ae
+            .get("worst_exposure_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max_us = ae
+            .get("worst_exposure_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let budget = ae
+            .get("total_budget_exceeded_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let clipped = ae
+            .get("total_clipped_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = ae
+            .get("total_fault_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">AE: {txt} ({}, p99 {}, max {}, {budget} budget, {clipped} clip, {faults} faults)</span> ",
+            escape_html(health),
+            escape_html(&crate::mcu_exposure_gate::fmt_us_compact(p99)),
+            escape_html(&crate::mcu_exposure_gate::fmt_us_compact(max_us)),
         );
     }
     out.push_str("</div></header>\n");
@@ -5527,6 +5565,140 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6al) MCU AE/AWB Exposure Telemetry Gate
+    if let Some(ae) = inputs.mcu_exposure_gate {
+        let ok = ae.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && ae.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let health = ae
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let total_frames = ae.get("total_frames").and_then(Value::as_u64).unwrap_or(0);
+        let p99 = ae
+            .get("worst_exposure_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max_us = ae
+            .get("worst_exposure_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let gain_max = ae
+            .get("worst_gain_q8_max")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let luma_max = ae
+            .get("worst_mean_luma_max")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let budget = ae
+            .get("total_budget_exceeded_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let clipped = ae
+            .get("total_clipped_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = ae
+            .get("total_fault_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let life_faults = ae
+            .get("total_lifetime_fault_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU AE/AWB Exposure Telemetry Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> \
+             <span class=\"pill neutral\">health {}</span> \
+             <span class=\"pill neutral\">{total_frames} frames</span> \
+             <span class=\"pill neutral\">exp P99 {} / MAX {}</span> \
+             <span class=\"pill neutral\">gain MAX {}</span> \
+             <span class=\"pill neutral\">luma MAX {luma_max}</span> \
+             <span class=\"pill neutral\">budget {budget} / clipped {clipped} / faults {faults} (life {life_faults})</span></p>",
+            escape_html(health),
+            escape_html(&crate::mcu_exposure_gate::fmt_us_compact(p99)),
+            escape_html(&crate::mcu_exposure_gate::fmt_us_compact(max_us)),
+            escape_html(&crate::mcu_exposure_gate::fmt_gain_q8(gain_max)),
+        );
+        if let Some(rows) = ae.get("targets").and_then(Value::as_array)
+            && !rows.is_empty()
+        {
+            out.push_str("<table><thead><tr><th>Target</th><th>Health</th><th class=\"num\">Frames</th><th class=\"num\">Budget Ovr</th><th class=\"num\">Clipped</th><th class=\"num\">Sat Gain</th><th class=\"num\">Underexp</th><th class=\"num\">Faults (Life)</th><th>Status</th></tr></thead><tbody>\n");
+            for row in rows {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let rh = row.get("health").and_then(Value::as_str).unwrap_or("?");
+                let win = row.get("window");
+                let frames = win
+                    .and_then(|w| w.get("frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let bo = win
+                    .and_then(|w| w.get("budget_exceeded_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cl = win
+                    .and_then(|w| w.get("clipped_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sg = win
+                    .and_then(|w| w.get("saturated_gain_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ue = win
+                    .and_then(|w| w.get("underexposed_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let fl = win
+                    .and_then(|w| w.get("fault_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let lfl = row
+                    .get("lifetime")
+                    .and_then(|w| w.get("fault_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let r_ok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let r_cls = if r_ok { "pass" } else { "fail" };
+                let r_txt = if r_ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{frames}</td><td class=\"num\">{bo}</td><td class=\"num\">{cl}</td><td class=\"num\">{sg}</td><td class=\"num\">{ue}</td><td class=\"num\">{fl} ({lfl})</td><td><span class=\"pill {r_cls}\">{r_txt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(rh),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            out.push_str("<table><thead><tr><th>Target</th><th>Metric</th><th class=\"num\">AVG</th><th class=\"num\">P50</th><th class=\"num\">P90</th><th class=\"num\">P99</th><th class=\"num\">MAX</th><th class=\"num\">Lifetime MAX</th></tr></thead><tbody>\n");
+            for row in rows {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                for (metric, key) in [
+                    ("exposure_us", "exposure_us"),
+                    ("gain_q8", "gain_q8"),
+                    ("mean_luma", "mean_luma"),
+                ] {
+                    if let Some(w) = row.get(key) {
+                        let avg = w.get("avg").and_then(Value::as_u64).unwrap_or(0);
+                        let p50 = w.get("p50").and_then(Value::as_u64).unwrap_or(0);
+                        let p90 = w.get("p90").and_then(Value::as_u64).unwrap_or(0);
+                        let p99 = w.get("p99").and_then(Value::as_u64).unwrap_or(0);
+                        let max = w.get("max").and_then(Value::as_u64).unwrap_or(0);
+                        let lt = w.get("lifetime_max").and_then(Value::as_u64).unwrap_or(max);
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td><code>{metric}</code></td><td class=\"num\">{avg}</td><td class=\"num\">{p50}</td><td class=\"num\">{p90}</td><td class=\"num\">{p99}</td><td class=\"num\">{max}</td><td class=\"num\">{lt}</td></tr>",
+                            escape_html(label)
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -5599,7 +5771,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_fleet_peers_gate,
         mcu_stage_profiler_gate,
         mcu_frame_pacer_gate,
-        mcu_memory_headroom_gate
+        mcu_memory_headroom_gate,
+        mcu_exposure_gate
     ),
     outputs(html)
 )]
@@ -5650,6 +5823,7 @@ pub fn report_release_html(
     mcu_stage_profiler_gate: Option<&Artifact>,
     mcu_frame_pacer_gate: Option<&Artifact>,
     mcu_memory_headroom_gate: Option<&Artifact>,
+    mcu_exposure_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -5710,6 +5884,7 @@ pub fn report_release_html(
     let stage_prof_obj = opt_obj("mcu_stage_profiler_gate", mcu_stage_profiler_gate)?;
     let frame_pacer_obj = opt_obj("mcu_frame_pacer_gate", mcu_frame_pacer_gate)?;
     let mem_headroom_obj = opt_obj("mcu_memory_headroom_gate", mcu_memory_headroom_gate)?;
+    let exposure_obj = opt_obj("mcu_exposure_gate", mcu_exposure_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -5840,6 +6015,9 @@ pub fn report_release_html(
     }
     if let Some(o) = mem_headroom_obj {
         key = key.input("mcu_memory_headroom_gate", o.digest);
+    }
+    if let Some(o) = exposure_obj {
+        key = key.input("mcu_exposure_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -6495,6 +6673,15 @@ pub fn report_release_html(
                 crate::mcu_memory_headroom_gate::reject_memory_headroom_forbidden_min_keys(mh, "")
                     .map_err(fail)?;
             }
+            let exposure_val = load_checked_json(
+                "mcu_exposure_gate",
+                exposure_obj,
+                "gaia.mcu-exposure-gate",
+            )?;
+            if let Some(ref ae) = exposure_val {
+                crate::mcu_exposure_gate::reject_exposure_forbidden_min_keys(ae, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -6551,6 +6738,7 @@ pub fn report_release_html(
                 mcu_stage_profiler_gate: stage_prof_val.as_ref(),
                 mcu_frame_pacer_gate: frame_pacer_val.as_ref(),
                 mcu_memory_headroom_gate: mem_headroom_val.as_ref(),
+                mcu_exposure_gate: exposure_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -7669,6 +7857,52 @@ mod tests {
                 )
                 .expect("memory headroom json"),
             ),
+            mcu_exposure_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-exposure-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "worst_health": "nominal",
+                        "total_frames": 120,
+                        "total_budget_exceeded_frames": 0,
+                        "total_clipped_frames": 0,
+                        "total_saturated_gain_frames": 0,
+                        "total_underexposed_frames": 0,
+                        "total_fault_frames": 0,
+                        "total_lifetime_fault_frames": 0,
+                        "worst_exposure_p99_us": 9500,
+                        "worst_exposure_max_us": 10000,
+                        "worst_gain_q8_max": 768,
+                        "worst_mean_luma_max": 140,
+                        "targets": [{
+                            "label": "cam-0",
+                            "health": "nominal",
+                            "window": {
+                                "frames": 120,
+                                "budget_exceeded_frames": 0,
+                                "clipped_frames": 0,
+                                "saturated_gain_frames": 0,
+                                "underexposed_frames": 0,
+                                "fault_frames": 0
+                            },
+                            "lifetime": {
+                                "frames": 360,
+                                "fault_frames": 0
+                            },
+                            "exposure_us": { "samples": 120, "avg": 8250, "p50": 8000, "p90": 9000, "p99": 9500, "max": 10000, "lifetime_max": 11000 },
+                            "gain_q8": { "samples": 120, "avg": 512, "p50": 512, "p90": 576, "p99": 640, "max": 768, "lifetime_max": 768 },
+                            "mean_luma": { "samples": 120, "avg": 122, "p50": 120, "p90": 130, "p99": 136, "max": 140, "lifetime_max": 145 },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("exposure json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -7709,6 +7943,12 @@ mod tests {
         assert!(html.contains(
             "MEM: PASS (nominal, SRAM 54.0%, PSRAM 28.0%, stack 50.0%, frag 25.0%, 0 OOM)"
         ));
+        assert!(
+            html.contains(
+                "AE: PASS (nominal, p99 9.50 ms, max 10.00 ms, 0 budget, 0 clip, 0 faults)"
+            )
+        );
+        assert!(html.contains("MCU AE/AWB Exposure Telemetry Gate"));
         assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
         assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
         assert!(
@@ -7879,6 +8119,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

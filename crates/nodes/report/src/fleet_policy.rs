@@ -68,6 +68,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-calib-session-gate-verify",
     "gaia.mcu-clock-sync-gate",
     "gaia.mcu-clock-sync-gate-verify",
+    "gaia.mcu-exposure-gate",
+    "gaia.mcu-exposure-gate-verify",
     "gaia.mcu-fleet-manifest",
     "gaia.mcu-fleet-manifest-verify",
     "gaia.mcu-fleet-peers-gate",
@@ -2891,6 +2893,114 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                     PolicyGateStatus::Fail,
                     "missing boolean `verified` field".into(),
                 ),
+            }
+        }
+        "gaia.mcu-exposure-gate" => {
+            if let Err(err) = crate::mcu_exposure_gate::reject_exposure_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let p99 = val
+                            .get("worst_exposure_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max_us = val
+                            .get("worst_exposure_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let budget = val
+                            .get("total_budget_exceeded_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let clipped = val
+                            .get("total_clipped_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val
+                            .get("total_fault_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{health}, exp P99 {} / MAX {}, {budget} budget, {clipped} clipped, {faults} faults",
+                                crate::mcu_exposure_gate::fmt_us_compact(p99),
+                                crate::mcu_exposure_gate::fmt_us_compact(max_us),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-exposure-gate-verify" => {
+            if let Err(err) = crate::mcu_exposure_gate::reject_exposure_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let p99 = val
+                            .get("worst_exposure_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max_us = val
+                            .get("worst_exposure_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let budget = val
+                            .get("total_budget_exceeded_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let clipped = val
+                            .get("total_clipped_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val
+                            .get("total_fault_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {health}, exp P99 {} / MAX {}, {budget} budget, {clipped} clipped, {faults} faults",
+                                crate::mcu_exposure_gate::fmt_us_compact(p99),
+                                crate::mcu_exposure_gate::fmt_us_compact(max_us),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
             }
         }
         "gaia.boot-health-pack" => match (
