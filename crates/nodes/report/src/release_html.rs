@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 15;
+const RECIPE_VERSION: u32 = 16;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -210,6 +210,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_latency_gate: Option<&'a Value>,
     pub ota_apply_verify: Option<&'a Value>,
     pub mcu_calib_gate: Option<&'a Value>,
+    pub nvs_pack: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -579,6 +580,26 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">CALIB: {txt} (cam#{cam} {w}x{h}, {err} mpx, 128 B DMCA)</span> "
+        );
+    }
+    if let Some(nvs) = inputs.nvs_pack {
+        let ok = nvs.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && nvs
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let pages = nvs.get("page_count").and_then(Value::as_u64).unwrap_or(0);
+        let entries = nvs.get("entry_count").and_then(Value::as_u64).unwrap_or(0);
+        let sz = nvs
+            .get("partition_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">NVS: {txt} ({pages} pages, {entries} entries, {})</span> ",
+            escape_html(&fmt_bytes(sz))
         );
     }
     out.push_str("</div></header>\n");
@@ -2604,6 +2625,58 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6r) ESP-IDF NVS v2 Factory Provisioning Partition (`gaia.nvs-pack` v1)
+    if let Some(nvs) = inputs.nvs_pack {
+        let ok = nvs.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && nvs
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let ns = nvs
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("factory");
+        let ckey = nvs
+            .get("calib_key")
+            .and_then(Value::as_str)
+            .unwrap_or("calib_dmca");
+        let sz = nvs
+            .get("partition_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let pages = nvs.get("page_count").and_then(Value::as_u64).unwrap_or(0);
+        let active = nvs.get("active_pages").and_then(Value::as_u64).unwrap_or(0);
+        let spare = nvs
+            .get("empty_spare_pages")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let entries = nvs.get("entry_count").and_then(Value::as_u64).unwrap_or(0);
+        let ccrc = nvs
+            .get("calib_dmca_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let ncrc = nvs.get("nvs_crc32c").and_then(Value::as_str).unwrap_or("-");
+        let nsha = nvs.get("nvs_sha256").and_then(Value::as_str).unwrap_or("-");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>ESP-IDF NVS v2 Factory Provisioning Partition (<code>gaia.nvs-pack</code> v1) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill info\">{pages} pages ({active} active / {spare} spare)</span> <span class=\"pill info\">{entries} entries</span></h2>"
+        );
+        out.push_str("<table><thead><tr><th>Namespace</th><th>Calib Key</th><th class=\"num\">Partition Size</th><th>DMCA CRC-32C</th><th>NVS CRC-32C</th><th>NVS SHA-256</th></tr></thead><tbody>\n");
+        let _ = writeln!(
+            out,
+            "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+            escape_html(ns),
+            escape_html(ckey),
+            escape_html(&fmt_bytes(sz)),
+            escape_html(ccrc),
+            escape_html(ncrc),
+            escape_html(short_sha(nsha))
+        );
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2656,7 +2729,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_budget_diff,
         mcu_latency_gate,
         ota_apply_verify,
-        mcu_calib_gate
+        mcu_calib_gate,
+        nvs_pack
     ),
     outputs(html)
 )]
@@ -2687,6 +2761,7 @@ pub fn report_release_html(
     mcu_latency_gate: Option<&Artifact>,
     ota_apply_verify: Option<&Artifact>,
     mcu_calib_gate: Option<&Artifact>,
+    nvs_pack: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -2727,6 +2802,7 @@ pub fn report_release_html(
     let mcu_lat_obj = opt_obj("mcu_latency_gate", mcu_latency_gate)?;
     let ota_apply_obj = opt_obj("ota_apply_verify", ota_apply_verify)?;
     let mcu_calib_obj = opt_obj("mcu_calib_gate", mcu_calib_gate)?;
+    let nvs_pack_obj = opt_obj("nvs_pack", nvs_pack)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -2797,6 +2873,9 @@ pub fn report_release_html(
     }
     if let Some(o) = mcu_calib_obj {
         key = key.input("mcu_calib_gate", o.digest);
+    }
+    if let Some(o) = nvs_pack_obj {
+        key = key.input("nvs_pack", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3292,6 +3371,10 @@ pub fn report_release_html(
             if let Some(ref cal) = mcu_calib_val {
                 crate::mcu_latency_gate::reject_forbidden_min_keys(cal, "").map_err(fail)?;
             }
+            let nvs_pack_val = load_checked_json("nvs_pack", nvs_pack_obj, "gaia.nvs-pack")?;
+            if let Some(ref nvs) = nvs_pack_val {
+                crate::mcu_latency_gate::reject_forbidden_min_keys(nvs, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3328,6 +3411,7 @@ pub fn report_release_html(
                 mcu_latency_gate: mcu_lat_val.as_ref(),
                 ota_apply_verify: ota_apply_val.as_ref(),
                 mcu_calib_gate: mcu_calib_val.as_ref(),
+                nvs_pack: nvs_pack_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -3646,6 +3730,23 @@ mod tests {
             "blob_sha256": "55".repeat(32)
         });
 
+        let nvs_pack = json!({
+            "format": "gaia.nvs-pack",
+            "version": 1,
+            "pass": true,
+            "verified": true,
+            "namespace": "factory",
+            "calib_key": "calib_dmca",
+            "partition_size_bytes": 24576,
+            "page_count": 6,
+            "active_pages": 1,
+            "empty_spare_pages": 5,
+            "entry_count": 4,
+            "calib_dmca_crc32c": "a1b2c3d4",
+            "nvs_crc32c": "deadbeef",
+            "nvs_sha256": "66".repeat(32)
+        });
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -3681,6 +3782,7 @@ mod tests {
             mcu_latency_gate: Some(&mcu_lat),
             ota_apply_verify: Some(&ota_apply),
             mcu_calib_gate: Some(&mcu_calib),
+            nvs_pack: Some(&nvs_pack),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -3697,6 +3799,9 @@ mod tests {
         assert!(html.contains("LATENCY: PASS (MAX 25000 us, FLOOR 40.0 FPS)"));
         assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
         assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
+        assert!(html.contains("NVS: PASS (6 pages, 4 entries, 24576 (24.0 KiB))"));
+        assert!(html.contains("ESP-IDF NVS v2 Factory Provisioning Partition"));
+        assert!(html.contains("deadbeef"));
         assert!(html.contains("Factory Camera Calibration &amp; 128 B DMCA v1 Blob"));
         assert!(html.contains("a1b2c3d4"));
         assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
@@ -3838,6 +3943,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             &Ctx::new(),

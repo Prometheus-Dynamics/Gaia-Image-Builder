@@ -5487,6 +5487,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6370,6 +6371,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7346,6 +7348,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9019,6 +9022,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11311,6 +11315,21 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("calib json"),
     )
     .expect("w calib");
+    std::fs::write(
+        files_dir.join("nvs.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "namespace": "factory",
+            "calib_key": "calib_dmca",
+            "device_role": "vision-mcu",
+            "device_id": "unit-0001",
+            "entries": [
+                {"key": "hw_rev", "type": "u8", "value": 1},
+                {"key": "fps_target", "type": "u32", "value": 30}
+            ]
+        }))
+        .expect("nvs json"),
+    )
+    .expect("w nvs");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11431,6 +11450,10 @@ partition_spec = '''{part_spec}'''
         "mcu.calib_gate_summary",
         "mcu.calib_dmca_bin",
         "mcu.calib_gate_verify",
+        "mcu.nvs_bin",
+        "mcu.nvs_manifest",
+        "mcu.nvs_summary",
+        "mcu.nvs_verify",
         "mcu.ota_patch_bin",
         "mcu.ota_patch_json",
         "mcu.ota_patch_md",
@@ -11443,7 +11466,7 @@ partition_spec = '''{part_spec}'''
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 35);
+    assert_eq!(repro_keys.len(), 39);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11455,13 +11478,29 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 11);
-    assert_eq!(pol.total_gates, 11);
+    assert_eq!(pol.passed_gates, 12);
+    assert_eq!(pol.total_gates, 12);
 
     let dmca = std::fs::read(&out_a["mcu.calib_dmca_bin"]).expect("read calib_dmca_bin");
     assert_eq!(dmca.len(), 128);
     assert_eq!(&dmca[0..4], b"DMCA");
     assert_eq!(u16::from_le_bytes([dmca[4], dmca[5]]), 1);
+
+    // Prove the 24 KiB ESP-IDF NVS v2 partition is stitched byte-for-byte at 0x9000
+    // inside flash-image.bin and its embedded 128 B DMCA blob extracts cleanly!
+    let nvs_bin = std::fs::read(&out_a["mcu.nvs_bin"]).expect("read nvs_bin");
+    assert_eq!(nvs_bin.len(), 24576);
+    let flash_img = std::fs::read(&out_a["mcu.flash_image"]).expect("read flash_image");
+    assert_eq!(&flash_img[0x9000..0x9000 + 24576], nvs_bin.as_slice());
+    let decoded_nvs =
+        gaia_firmware_elf::parse_and_verify_nvs_v2(&flash_img[0x9000..0x9000 + 24576])
+            .expect("parse embedded nvs");
+    assert_eq!(
+        decoded_nvs
+            .entries
+            .get(&("factory".into(), "calib_dmca".into())),
+        Some(&gaia_firmware_elf::NvsValue::Blob(dmca))
+    );
 
     let oav: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&out_a["mcu.ota_apply_receipt"]).expect("read ota_apply_receipt"),
@@ -11478,13 +11517,15 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (11/11)"), "{html}");
+    assert!(html.contains("POLICY PASS (12/12)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
     assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
+    assert!(html.contains("NVS: PASS (6 pages, 5 entries, 24576 (24.0 KiB))"));
     assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
     assert!(html.contains("Factory Camera Calibration &amp; 128 B DMCA v1 Blob"));
+    assert!(html.contains("ESP-IDF NVS v2 Factory Provisioning Partition"));
     assert!(html.contains("BYTE-EXACT: true"));
     assert!(html.contains("MANIFEST CROSS-CHECKED"));
     assert!(html.contains("Flash Partition Layout"));
@@ -12721,6 +12762,229 @@ recipe = "mcu-calib-proof"
         !res_m.status.success(),
         "forbidden min key must fail closed"
     );
+    let err_m = String::from_utf8_lossy(&res_m.stderr);
+    assert!(err_m.contains("forbidden `min`"), "{err_m}");
+}
+
+#[test]
+fn nvs_pack_embeds_dmca_blob_and_fails_closed_on_tampering_under_empty_path() {
+    use gaia_firmware_elf::{NvsValue, parse_and_verify_nvs_v2};
+    use gaia_report::{McuCalibThresholds, evaluate_mcu_calib_gate_json};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let cal_json = serde_json::to_vec(&serde_json::json!({
+        "camera_id": 1,
+        "seq": 4,
+        "source": "factory",
+        "width": 640,
+        "height": 480,
+        "fx": 620.0,
+        "fy": 620.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "reproj_err_milli_px": 120
+    }))
+    .expect("cal");
+    let (_, dmca_blob, _) =
+        evaluate_mcu_calib_gate_json(&cal_json, McuCalibThresholds::default()).expect("dmca");
+
+    let files_dir = root.join("components/nvs/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::write(files_dir.join("calib.dmca.bin"), dmca_blob).expect("w dmca");
+    let good_kv = serde_json::json!({
+        "namespace": "factory",
+        "calib_key": "calib_dmca",
+        "device_role": "cam-node",
+        "device_id": "sn-007",
+        "entries": [
+            {"key": "hw_rev", "type": "u8", "value": 3},
+            {"key": "cfg_ver", "type": "u32", "value": 1}
+        ]
+    });
+    std::fs::write(
+        files_dir.join("nvs.json"),
+        serde_json::to_vec_pretty(&good_kv).expect("kv"),
+    )
+    .expect("w kv");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/nvs/component.toml"),
+        "version = 1\nname = \"nvs\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/nvs-pack-proof.toml"),
+        r#"version = 1
+name = "nvs-pack-proof"
+description = "Zero-external-tool ESP-IDF NVS v2 pack -> check.nvs-pack -> fleet-policy proof."
+
+[stages]
+pick_calib = "gaia.tree.pick"
+art_calib = "gaia.tree.artifact"
+pick_kv = "gaia.tree.pick"
+art_kv = "gaia.tree.artifact"
+pack = "gaia.firmware.nvs-pack"
+verify = "gaia.check.nvs-pack"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_calib.path" = "calib.dmca.bin"
+"art_calib.kind" = "bin"
+"pick_kv.path" = "nvs.json"
+"art_kv.kind" = "report"
+"pack.partition_size_bytes" = 24576
+"policy.product" = "nvs-pack-proof"
+"policy.required_formats" = "gaia.nvs-pack,gaia.nvs-pack-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_calib.tree"
+to = "art_calib.tree"
+
+[[connects]]
+from = "pick_kv.tree"
+to = "art_kv.tree"
+
+[[connects]]
+from = "art_calib.artifact"
+to = "pack.calib_dmca_bin"
+
+[[connects]]
+from = "art_kv.artifact"
+to = "pack.kv_manifest"
+
+[[connects]]
+from = "pack.bin"
+to = "verify.nvs_bin"
+
+[[connects]]
+from = "pack.report"
+to = "verify.manifest"
+
+[[connects]]
+from = "art_calib.artifact"
+to = "verify.calib_dmca_bin"
+
+[[connects]]
+from = "pack.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick_calib.tree", "pick_kv.tree"]
+
+[outputs]
+bin = "pack.bin"
+report = "pack.report"
+summary = "pack.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "nvs-pack-proof"
+
+[components]
+nvs = "components/nvs/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["nvs"]
+recipe = "nvs-pack-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build")
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean nvs-pack failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in [
+        "mcu.bin",
+        "mcu.report",
+        "mcu.summary",
+        "mcu.verify",
+        "mcu.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    let nvs_bytes = std::fs::read(&ma["mcu.bin"]).expect("read nvs");
+    let decoded = parse_and_verify_nvs_v2(&nvs_bytes).expect("decode nvs");
+    assert_eq!(
+        decoded
+            .entries
+            .get(&("factory".into(), "calib_dmca".into())),
+        Some(&NvsValue::Blob(dmca_blob.to_vec()))
+    );
+
+    // 2. Fail-closed on forbidden min key in nvs.json.
+    let mut bad_min = good_kv;
+    bad_min["min_delay_ms"] = serde_json::json!(5);
+    std::fs::write(
+        files_dir.join("nvs.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("kv"),
+    )
+    .expect("w bad min");
+    let res_m = run(&root.join("store-bad-min"));
+    assert!(!res_m.status.success(), "min key must fail closed");
     let err_m = String::from_utf8_lossy(&res_m.stderr);
     assert!(err_m.contains("forbidden `min`"), "{err_m}");
 }

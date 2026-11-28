@@ -64,6 +64,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
     "gaia.memory-budget",
+    "gaia.nvs-pack",
+    "gaia.nvs-pack-verify",
     "gaia.ota-apply-verify",
     "gaia.ota-apply-verify-check",
     "gaia.ota-bundle-verify",
@@ -1108,6 +1110,36 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 "missing boolean `verified` field".into(),
             ),
         },
+        "gaia.nvs-pack" | "gaia.nvs-pack-verify" => {
+            let ok = val.get("verified").and_then(Value::as_bool);
+            let pass = val.get("pass").and_then(Value::as_bool).unwrap_or(false);
+            match ok {
+                Some(true) if pass => {
+                    let ns = val.get("namespace").and_then(Value::as_str).unwrap_or("?");
+                    let pages = val.get("page_count").and_then(Value::as_u64).unwrap_or(0);
+                    let entries = val.get("entry_count").and_then(Value::as_u64).unwrap_or(0);
+                    let sz = val
+                        .get("partition_size_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let crc = val.get("nvs_crc32c").and_then(Value::as_str).unwrap_or("-");
+                    (
+                        PolicyGateStatus::Pass,
+                        format!(
+                            "NVS v2 ns={ns}, {pages} pages ({sz} B), {entries} entries, crc32c={crc}"
+                        ),
+                    )
+                }
+                Some(_) => (
+                    PolicyGateStatus::Fail,
+                    format!("verified={ok:?}, pass={pass}"),
+                ),
+                None => (
+                    PolicyGateStatus::Fail,
+                    "missing boolean `verified` field".into(),
+                ),
+            }
+        }
         "gaia.mcu-calib-gate" | "gaia.mcu-calib-gate-verify" => {
             let ok = val.get("verified").and_then(Value::as_bool);
             let pass = val.get("pass").and_then(Value::as_bool).unwrap_or(false);

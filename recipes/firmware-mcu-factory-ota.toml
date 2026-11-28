@@ -1,10 +1,10 @@
 # End-to-end zero-external-tool MCU Factory-to-OTA Firmware Recipe.
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
-# `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, and `web/`
-# static UI assets) plus declarative partition-table, MCU memory-budget,
-# regression-diff, worst-case latency, and calibration parameters, and produces
-# with ZERO external tools (`PATH=""`):
+# `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
+# and `web/` static UI assets) plus declarative partition-table, MCU
+# memory-budget, regression-diff, worst-case latency, calibration, and NVS
+# parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -25,18 +25,22 @@
 #     (offline `GSPD` v1 delta applier & round-trip byte-exact SHA-256 verification gate)
 # 10. `gaia.report.mcu-calib-gate` + `gaia.check.mcu-calib-gate`
 #     (factory camera calibration validator & 128 B `DMCA` v1 NVS blob generator)
-# 11. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 11. `gaia.firmware.nvs-pack` + `gaia.check.nvs-pack`
+#     (ESP-IDF NVS v2 24 KiB partition binary embedding `calib.dmca.bin` + KV metadata,
+#      stitched directly into `flash-image-compose`'s `nvs` partition at `0x9000`)
+# 12. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 12. `gaia.check.fleet-policy` (unified 11-gate compliance scorecard)
-# 13. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 13. `gaia.check.fleet-policy` (unified 12-gate compliance scorecard)
+# 14. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
-#     wire-savings summary, GSPD v1 round-trip apply proof, and 128 B DMCA v1 calib card)
+#     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
+#     and ESP-IDF NVS v2 provisioning partition card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, flash-image-compose, ota-sector-diff, ota-apply-verify, all 11 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, all 12 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -54,6 +58,8 @@ pick_bench = "gaia.tree.pick"
 art_bench = "gaia.tree.artifact"
 pick_calib = "gaia.tree.pick"
 art_calib = "gaia.tree.artifact"
+pick_nvs_kv = "gaia.tree.pick"
+art_nvs_kv = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -67,6 +73,8 @@ mcu_latency_gate = "gaia.report.mcu-latency-gate"
 mcu_latency_verify = "gaia.check.mcu-latency-gate"
 mcu_calib_gate = "gaia.report.mcu-calib-gate"
 mcu_calib_verify = "gaia.check.mcu-calib-gate"
+nvs_pack = "gaia.firmware.nvs-pack"
+nvs_verify = "gaia.check.nvs-pack"
 flash_compose = "gaia.firmware.flash-image-compose"
 flash_verify = "gaia.check.flash-image-compose"
 ota_diff = "gaia.firmware.ota-sector-diff"
@@ -89,6 +97,7 @@ release_html = "gaia.report.release-html"
 "art_base_app.kind" = "bin"
 "art_bench.kind" = "report"
 "art_calib.kind" = "report"
+"art_nvs_kv.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -126,6 +135,10 @@ to = "art_bench.tree"
 [[connects]]
 from = "pick_calib.tree"
 to = "art_calib.tree"
+
+[[connects]]
+from = "pick_nvs_kv.tree"
+to = "art_nvs_kv.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -188,6 +201,26 @@ from = "mcu_calib_gate.blob"
 to = "mcu_calib_verify.blob"
 
 [[connects]]
+from = "mcu_calib_gate.blob"
+to = "nvs_pack.calib_dmca_bin"
+
+[[connects]]
+from = "art_nvs_kv.artifact"
+to = "nvs_pack.kv_manifest"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "nvs_verify.nvs_bin"
+
+[[connects]]
+from = "nvs_pack.report"
+to = "nvs_verify.manifest"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "nvs_verify.calib_dmca_bin"
+
+[[connects]]
 from = "art_boot.artifact"
 to = "flash_compose.bootloader"
 
@@ -202,6 +235,10 @@ to = "flash_compose.app"
 [[connects]]
 from = "web_bundle.assets_bin"
 to = "flash_compose.data_payloads0"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "flash_compose.data_payloads1"
 
 [[connects]]
 from = "flash_compose.bundle"
@@ -352,6 +389,10 @@ from = "mcu_calib_verify.report"
 to = "policy.gates10"
 
 [[connects]]
+from = "nvs_verify.report"
+to = "policy.gates11"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -391,8 +432,12 @@ to = "release_html.ota_apply_verify"
 from = "mcu_calib_gate.report"
 to = "release_html.mcu_calib_gate"
 
+[[connects]]
+from = "nvs_pack.report"
+to = "release_html.nvs_pack"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -421,6 +466,10 @@ calib_gate_report = "mcu_calib_gate.report"
 calib_gate_summary = "mcu_calib_gate.summary"
 calib_dmca_bin = "mcu_calib_gate.blob"
 calib_gate_verify = "mcu_calib_verify.report"
+nvs_bin = "nvs_pack.bin"
+nvs_manifest = "nvs_pack.report"
+nvs_summary = "nvs_pack.summary"
+nvs_verify = "nvs_verify.report"
 ota_patch_bin = "ota_diff.patch"
 ota_patch_json = "ota_diff.manifest"
 ota_patch_md = "ota_diff.summary"
@@ -549,8 +598,8 @@ sets = ["flash_compose.app_partition"]
 
 [parameters.data_names]
 type = "string"
-default = "web_ui"
-description = "Data partition label(s) placed by gaia.firmware.flash-image-compose (default: web_ui)."
+default = "web_ui,nvs"
+description = "Data partition label(s) placed by gaia.firmware.flash-image-compose (default: web_ui,nvs)."
 sets = ["flash_compose.data_names"]
 
 [parameters.pad_to_flash_size]
@@ -709,6 +758,18 @@ default = 110
 description = "Maximum allowed focal aspect ratio max(fx/fy, fy/fx) * 100 (110 = 1.10x; 0 disables)."
 sets = ["mcu_calib_gate.max_focal_ratio_x100", "mcu_calib_verify.max_focal_ratio_x100"]
 
+[parameters.nvs_kv_path]
+type = "string"
+default = "nvs.json"
+description = "Relative path to the factory NVS key-value JSON manifest inside the device component."
+sets = ["pick_nvs_kv.path"]
+
+[parameters.nvs_partition_size_bytes]
+type = "int"
+default = 24576
+description = "ESP-IDF NVS v2 partition size in bytes (multiple of 4096 B, >= 12288 B; default 24 KiB)."
+sets = ["nvs_pack.partition_size_bytes"]
+
 [parameters.ota_sector_size]
 type = "int"
 default = 4096
@@ -717,7 +778,7 @@ sets = ["ota_diff.sector_size"]
 
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

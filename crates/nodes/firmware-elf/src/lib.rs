@@ -12,6 +12,7 @@ pub mod esp_merged;
 pub mod flash_image_compose;
 pub mod image_compose;
 pub mod image_inspect;
+pub mod nvs_pack;
 pub mod ofw1;
 pub mod ota;
 pub mod ota_apply_verify;
@@ -52,6 +53,17 @@ pub use image_inspect::{
     DetectedPartitionPayload, IMAGE_INSPECT_FORMAT, IMAGE_INSPECT_VERSION, ImageInspectReport,
     InspectedPartition, firmware_image_inspect, inspect_esp_merged_bytes,
     render_image_inspect_markdown, render_image_inspect_svg,
+};
+pub use nvs_pack::{
+    DecodedNvsPartition, NVS_BITMAP_LEN, NVS_DEFAULT_PARTITION_SIZE, NVS_ENTRIES_PER_PAGE,
+    NVS_ENTRY_SIZE, NVS_HEADER_LEN, NVS_MIN_PARTITION_PAGES, NVS_PACK_FORMAT,
+    NVS_PACK_VERIFY_FORMAT, NVS_PACK_VERIFY_VERSION, NVS_PACK_VERSION, NVS_PAGE_SIZE,
+    NVS_PAGE_STATE_ACTIVE, NVS_PAGE_STATE_FULL, NVS_PAGE_STATE_UNINITIALIZED, NVS_TYPE_BLOB_DATA,
+    NVS_TYPE_BLOB_IDX, NVS_TYPE_I8, NVS_TYPE_I16, NVS_TYPE_I32, NVS_TYPE_I64, NVS_TYPE_STR,
+    NVS_TYPE_U8, NVS_TYPE_U16, NVS_TYPE_U32, NVS_TYPE_U64, NVS_VERSION_V2, NvsPackManifest,
+    NvsPackVerifyReport, NvsPackedEntrySummary, NvsProvisionSpec, NvsValue, check_nvs_pack,
+    firmware_nvs_pack, nvs_crc32, pack_nvs_v2_partition, parse_and_verify_nvs_v2,
+    parse_nvs_kv_manifest, render_nvs_pack_markdown, verify_nvs_pack_bytes,
 };
 pub use ofw1::{
     OFW1_HEADER_LEN, OFW1_HEADER_VERSION, OFW1_MAGIC, OFW1_META_FORMAT, OFW1_META_VERSION,
@@ -124,7 +136,7 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 23] = [
+pub const NODES: [&NodeRecord; 25] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
@@ -133,6 +145,8 @@ pub const NODES: [&NodeRecord; 23] = [
     &flash_image_compose::CHECK_FLASH_IMAGE_COMPOSE_NODE,
     &image_compose::FIRMWARE_IMAGE_COMPOSE_NODE,
     &image_inspect::FIRMWARE_IMAGE_INSPECT_NODE,
+    &nvs_pack::FIRMWARE_NVS_PACK_NODE,
+    &nvs_pack::CHECK_NVS_PACK_NODE,
     &ofw1::FIRMWARE_OTA_HEADER_NODE,
     &ota::FIRMWARE_OTA_BUNDLE_NODE,
     &ota::CHECK_OTA_BUNDLE_NODE,
