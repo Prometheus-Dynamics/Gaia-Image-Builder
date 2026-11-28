@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 13;
+const RECIPE_VERSION: u32 = 14;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -208,6 +208,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub ota_sector_diff: Option<&'a Value>,
     pub mcu_budget_diff: Option<&'a Value>,
     pub mcu_latency_gate: Option<&'a Value>,
+    pub ota_apply_verify: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -531,6 +532,32 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">LATENCY: {txt} (MAX {max_us} us, FLOOR {} FPS)</span> ",
             fmt_fps_x10(fps)
+        );
+    }
+    if let Some(oav) = inputs.ota_apply_verify {
+        let pass = oav.get("pass").and_then(Value::as_bool).unwrap_or(false);
+        let exact = oav
+            .get("byte_exact")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let copied = oav
+            .get("copied_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let erased = oav
+            .get("erased_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let written = oav
+            .get("written_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ok = pass && exact;
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS (BYTE-EXACT" } else { "FAIL (" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">OTA-APPLY: {txt}, {copied}C/{erased}E/{written}W)</span> "
         );
     }
     out.push_str("</div></header>\n");
@@ -2418,6 +2445,78 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6p) GSPD v1 Offline OTA Round-Trip Apply Verification (`gaia.ota-apply-verify` v1)
+    if let Some(oav) = inputs.ota_apply_verify {
+        let pass = oav.get("pass").and_then(Value::as_bool).unwrap_or(false);
+        let exact = oav
+            .get("byte_exact")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let man_chk = oav
+            .get("manifest_cross_checked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sec_sz = oav
+            .get("sector_size")
+            .and_then(Value::as_u64)
+            .unwrap_or(4096);
+        let total = oav
+            .get("total_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let copied = oav
+            .get("copied_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let erased = oav
+            .get("erased_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let written = oav
+            .get("written_sectors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rec_sz = oav
+            .get("reconstructed_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rec_sha = oav
+            .get("reconstructed_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let exp_sha = oav
+            .get("expected_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let psha = oav
+            .get("patch_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let ok = pass && exact;
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let mcls = if man_chk { "pass" } else { "info" };
+        let mtxt = if man_chk {
+            "MANIFEST CROSS-CHECKED"
+        } else {
+            "STANDALONE PATCH"
+        };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>GSPD v1 Offline OTA Round-Trip Apply Verification (<code>gaia.ota-apply-verify</code> v1) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill {cls}\">BYTE-EXACT: {exact}</span> <span class=\"pill {mcls}\">{mtxt}</span></h2>"
+        );
+        out.push_str("<table><thead><tr><th>Sector Size</th><th class=\"num\">Total</th><th class=\"num\">CopyBase</th><th class=\"num\">EraseFF</th><th class=\"num\">WriteData</th><th class=\"num\">Reconstructed</th><th>Patch SHA-256</th><th>Reconstructed == Expected SHA-256</th></tr></thead><tbody>\n");
+        let _ = writeln!(
+            out,
+            "<tr><td>{sec_sz} B</td><td class=\"num\">{total}</td><td class=\"num\">{copied}</td><td class=\"num\">{erased}</td><td class=\"num\">{written}</td><td class=\"num\">{}</td><td><code>{}</code></td><td><code>{}</code> == <code>{}</code></td></tr>",
+            escape_html(&fmt_bytes(rec_sz)),
+            escape_html(short_sha(psha)),
+            escape_html(short_sha(rec_sha)),
+            escape_html(short_sha(exp_sha))
+        );
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2468,7 +2567,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         flash_image_compose,
         ota_sector_diff,
         mcu_budget_diff,
-        mcu_latency_gate
+        mcu_latency_gate,
+        ota_apply_verify
     ),
     outputs(html)
 )]
@@ -2497,6 +2597,7 @@ pub fn report_release_html(
     ota_sector_diff: Option<&Artifact>,
     mcu_budget_diff: Option<&Artifact>,
     mcu_latency_gate: Option<&Artifact>,
+    ota_apply_verify: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -2535,6 +2636,7 @@ pub fn report_release_html(
     let ota_diff_obj = opt_obj("ota_sector_diff", ota_sector_diff)?;
     let mcu_bdiff_obj = opt_obj("mcu_budget_diff", mcu_budget_diff)?;
     let mcu_lat_obj = opt_obj("mcu_latency_gate", mcu_latency_gate)?;
+    let ota_apply_obj = opt_obj("ota_apply_verify", ota_apply_verify)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -2599,6 +2701,9 @@ pub fn report_release_html(
     }
     if let Some(o) = mcu_lat_obj {
         key = key.input("mcu_latency_gate", o.digest);
+    }
+    if let Some(o) = ota_apply_obj {
+        key = key.input("ota_apply_verify", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3087,6 +3192,8 @@ pub fn report_release_html(
             if let Some(ref lat) = mcu_lat_val {
                 crate::mcu_latency_gate::reject_forbidden_min_keys(lat, "").map_err(fail)?;
             }
+            let ota_apply_val =
+                load_checked_json("ota_apply_verify", ota_apply_obj, "gaia.ota-apply-verify")?;
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3121,6 +3228,7 @@ pub fn report_release_html(
                 ota_sector_diff: ota_diff_val.as_ref(),
                 mcu_budget_diff: mcu_bdiff_val.as_ref(),
                 mcu_latency_gate: mcu_lat_val.as_ref(),
+                ota_apply_verify: ota_apply_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -3402,6 +3510,24 @@ mod tests {
             }]
         });
 
+        let ota_apply = json!({
+            "format": "gaia.ota-apply-verify",
+            "version": 1,
+            "pass": true,
+            "verified": true,
+            "byte_exact": true,
+            "manifest_cross_checked": true,
+            "sector_size": 4096,
+            "total_sectors": 16,
+            "copied_sectors": 12,
+            "erased_sectors": 2,
+            "written_sectors": 2,
+            "reconstructed_size_bytes": 65536,
+            "patch_sha256": "33".repeat(32),
+            "reconstructed_sha256": "44".repeat(32),
+            "expected_sha256": "44".repeat(32)
+        });
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -3435,6 +3561,7 @@ mod tests {
             ota_sector_diff: None,
             mcu_budget_diff: Some(&mcu_bdiff),
             mcu_latency_gate: Some(&mcu_lat),
+            ota_apply_verify: Some(&ota_apply),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -3449,6 +3576,10 @@ mod tests {
         assert!(html.contains("SYM-AUDIT: PASS (0 offending)"));
         assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
         assert!(html.contains("LATENCY: PASS (MAX 25000 us, FLOOR 40.0 FPS)"));
+        assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
+        assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
+        assert!(html.contains("BYTE-EXACT: true"));
+        assert!(html.contains("MANIFEST CROSS-CHECKED"));
         assert!(html.contains("MCU Budget &amp; Symbol-Hygiene Regression Diff"));
         assert!(html.contains("- __aeabi_dadd"));
         assert!(html.contains("Hard Worst-Case MAX Frame-Time &amp; Latency Gate"));
@@ -3585,6 +3716,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             &Ctx::new(),
         )
         .expect_err("mcu_latency_gate with min_us must fail closed");

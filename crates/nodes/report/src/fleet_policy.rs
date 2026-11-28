@@ -62,6 +62,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
     "gaia.memory-budget",
+    "gaia.ota-apply-verify",
+    "gaia.ota-apply-verify-check",
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
@@ -1104,6 +1106,53 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 "missing boolean `verified` field".into(),
             ),
         },
+        "gaia.ota-apply-verify" | "gaia.ota-apply-verify-check" => {
+            let ok = val.get("verified").and_then(Value::as_bool);
+            let pass = val.get("pass").and_then(Value::as_bool).unwrap_or(false);
+            let exact = val
+                .get("byte_exact")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match ok {
+                Some(true) if pass && exact => {
+                    let total = val
+                        .get("total_sectors")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let copied = val
+                        .get("copied_sectors")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let erased = val
+                        .get("erased_sectors")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let written = val
+                        .get("written_sectors")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let sha = val
+                        .get("reconstructed_sha256")
+                        .and_then(Value::as_str)
+                        .unwrap_or("-");
+                    let short = sha.get(..12).unwrap_or(sha);
+                    (
+                        PolicyGateStatus::Pass,
+                        format!(
+                            "GSPD v1 byte-exact round-trip ({total} sectors: {copied}C/{erased}E/{written}W, sha256={short})"
+                        ),
+                    )
+                }
+                Some(_) => (
+                    PolicyGateStatus::Fail,
+                    format!("verified={ok:?}, pass={pass}, byte_exact={exact}"),
+                ),
+                None => (
+                    PolicyGateStatus::Fail,
+                    "missing boolean `verified` field".into(),
+                ),
+            }
+        }
         "gaia.ota-sector-diff-verify" => match val.get("verified").and_then(Value::as_bool) {
             Some(true) => {
                 let total = val

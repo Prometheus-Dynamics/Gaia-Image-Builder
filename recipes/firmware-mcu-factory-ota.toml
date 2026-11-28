@@ -21,18 +21,20 @@
 #     (merged `flash-image.bin` w/ `0xFF` erased gaps, `flash-image.json`, `flash-image.md`)
 #  8. `gaia.firmware.ota-sector-diff` + `gaia.check.ota-sector-diff`
 #     (4 KiB `GSPD` v1 `ota-patch.bin`, `ota-patch.json`, `ota-patch.md`, in-memory apply proof)
-#  9. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+#  9. `gaia.firmware.ota-apply-verify` + `gaia.check.ota-apply-verify`
+#     (offline `GSPD` v1 delta applier & round-trip byte-exact SHA-256 verification gate)
+# 10. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 10. `gaia.check.fleet-policy` (unified 9-gate compliance scorecard)
-# 11. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 11. `gaia.check.fleet-policy` (unified 10-gate compliance scorecard)
+# 12. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
-#     hard worst-case MAX latency table, factory flash map, and 4 KiB OTA sector delta
-#     wire-savings summary)
+#     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
+#     wire-savings summary, and GSPD v1 round-trip apply proof)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, flash-image-compose, ota-sector-diff, all 9 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, flash-image-compose, ota-sector-diff, ota-apply-verify, all 10 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -63,6 +65,8 @@ flash_compose = "gaia.firmware.flash-image-compose"
 flash_verify = "gaia.check.flash-image-compose"
 ota_diff = "gaia.firmware.ota-sector-diff"
 ota_diff_verify = "gaia.check.ota-sector-diff"
+ota_apply = "gaia.firmware.ota-apply-verify"
+ota_apply_verify = "gaia.check.ota-apply-verify"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -201,6 +205,42 @@ from = "art_app.artifact"
 to = "ota_diff_verify.target"
 
 [[connects]]
+from = "art_base_app.artifact"
+to = "ota_apply.base_image"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "ota_apply.delta_patch"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_apply.expected_image"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "ota_apply.delta_manifest"
+
+[[connects]]
+from = "ota_apply.report"
+to = "ota_apply_verify.receipt"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_apply_verify.base_image"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "ota_apply_verify.delta_patch"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_apply_verify.expected_image"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "ota_apply_verify.delta_manifest"
+
+[[connects]]
 from = "size.report"
 to = "fw_manifest.elf_report"
 
@@ -281,6 +321,10 @@ from = "mcu_latency_verify.report"
 to = "policy.gates8"
 
 [[connects]]
+from = "ota_apply_verify.report"
+to = "policy.gates9"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -312,6 +356,10 @@ to = "release_html.mcu_budget_diff"
 from = "mcu_latency_gate.report"
 to = "release_html.mcu_latency_gate"
 
+[[connects]]
+from = "ota_apply.report"
+to = "release_html.ota_apply_verify"
+
 [inputs]
 source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "web_bundle.assets"]
 
@@ -342,6 +390,9 @@ ota_patch_bin = "ota_diff.patch"
 ota_patch_json = "ota_diff.manifest"
 ota_patch_md = "ota_diff.summary"
 ota_diff_verify = "ota_diff_verify.report"
+ota_apply_receipt = "ota_apply.report"
+ota_apply_summary = "ota_apply.summary"
+ota_apply_verify = "ota_apply_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -607,7 +658,7 @@ sets = ["ota_diff.sector_size"]
 
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

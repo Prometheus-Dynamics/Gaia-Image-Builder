@@ -5485,6 +5485,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6368,6 +6369,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7342,6 +7344,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9013,6 +9016,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11394,12 +11398,15 @@ partition_spec = '''{part_spec}'''
         "mcu.ota_patch_json",
         "mcu.ota_patch_md",
         "mcu.ota_diff_verify",
+        "mcu.ota_apply_receipt",
+        "mcu.ota_apply_summary",
+        "mcu.ota_apply_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 28);
+    assert_eq!(repro_keys.len(), 31);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11411,14 +11418,31 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 9);
-    assert_eq!(pol.total_gates, 9);
+    assert_eq!(pol.passed_gates, 10);
+    assert_eq!(pol.total_gates, 10);
+
+    let oav: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&out_a["mcu.ota_apply_receipt"]).expect("read ota_apply_receipt"),
+    )
+    .expect("parse ota_apply_receipt");
+    assert_eq!(oav["format"], "gaia.ota-apply-verify");
+    assert_eq!(oav["pass"], true);
+    assert_eq!(oav["byte_exact"], true);
+    assert_eq!(oav["manifest_cross_checked"], true);
+    assert_eq!(oav["copied_sectors"], 12);
+    assert_eq!(oav["erased_sectors"], 2);
+    assert_eq!(oav["written_sectors"], 2);
+    assert_eq!(oav["reconstructed_sha256"], oav["expected_sha256"]);
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (9/9)"), "{html}");
+    assert!(html.contains("POLICY PASS (10/10)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
+    assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
+    assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
+    assert!(html.contains("BYTE-EXACT: true"));
+    assert!(html.contains("MANIFEST CROSS-CHECKED"));
     assert!(html.contains("Flash Partition Layout"));
     assert!(html.contains("A/B OTA (2 slots)"));
     assert!(html.contains("class=\"bar-lg\""));
@@ -12190,5 +12214,247 @@ recipe = "mcu-latency-proof"
     assert!(
         err_m.contains("forbidden `min` latency metric key"),
         "expected forbidden min key error:\n{err_m}"
+    );
+}
+
+#[test]
+fn ota_apply_verify_fails_closed_on_tampered_patch_or_expected_under_empty_path() {
+    use gaia_firmware_elf::{DEFAULT_OTA_SECTOR_SIZE, build_ota_sector_diff};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let mut base = vec![0x44u8; 6 * 4096];
+    for s in 0..6 {
+        base[s * 4096] = s as u8;
+    }
+    let mut target = base.clone();
+    target[4096..2 * 4096].fill(0xAA);
+    target[3 * 4096..4 * 4096].fill(0xFF);
+    let (patch, manifest, _) =
+        build_ota_sector_diff(&base, &target, DEFAULT_OTA_SECTOR_SIZE).expect("diff");
+
+    let files_dir = root.join("components/ota/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::write(files_dir.join("base.bin"), &base).expect("w base");
+    std::fs::write(files_dir.join("patch.bin"), &patch).expect("w patch");
+    std::fs::write(files_dir.join("expected.bin"), &target).expect("w expected");
+    std::fs::write(
+        files_dir.join("patch.json"),
+        serde_json::to_vec_pretty(&manifest).expect("ser man"),
+    )
+    .expect("w man");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/ota/component.toml"),
+        "version = 1\nname = \"ota\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/ota-apply-proof.toml"),
+        r#"version = 1
+name = "ota-apply-proof"
+description = "Zero-external-tool GSPD v1 apply-verify -> check.ota-apply-verify -> fleet-policy proof."
+
+[stages]
+pick_base = "gaia.tree.pick"
+art_base = "gaia.tree.artifact"
+pick_patch = "gaia.tree.pick"
+art_patch = "gaia.tree.artifact"
+pick_expected = "gaia.tree.pick"
+art_expected = "gaia.tree.artifact"
+pick_man = "gaia.tree.pick"
+art_man = "gaia.tree.artifact"
+apply = "gaia.firmware.ota-apply-verify"
+check = "gaia.check.ota-apply-verify"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_base.path" = "base.bin"
+"art_base.kind" = "bin"
+"pick_patch.path" = "patch.bin"
+"art_patch.kind" = "bin"
+"pick_expected.path" = "expected.bin"
+"art_expected.kind" = "bin"
+"pick_man.path" = "patch.json"
+"art_man.kind" = "report"
+"policy.product" = "ota-apply-proof"
+"policy.required_formats" = "gaia.ota-apply-verify,gaia.ota-apply-verify-check"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_base.tree"
+to = "art_base.tree"
+
+[[connects]]
+from = "pick_patch.tree"
+to = "art_patch.tree"
+
+[[connects]]
+from = "pick_expected.tree"
+to = "art_expected.tree"
+
+[[connects]]
+from = "pick_man.tree"
+to = "art_man.tree"
+
+[[connects]]
+from = "art_base.artifact"
+to = "apply.base_image"
+
+[[connects]]
+from = "art_patch.artifact"
+to = "apply.delta_patch"
+
+[[connects]]
+from = "art_expected.artifact"
+to = "apply.expected_image"
+
+[[connects]]
+from = "art_man.artifact"
+to = "apply.delta_manifest"
+
+[[connects]]
+from = "apply.report"
+to = "check.receipt"
+
+[[connects]]
+from = "art_base.artifact"
+to = "check.base_image"
+
+[[connects]]
+from = "art_patch.artifact"
+to = "check.delta_patch"
+
+[[connects]]
+from = "art_expected.artifact"
+to = "check.expected_image"
+
+[[connects]]
+from = "art_man.artifact"
+to = "check.delta_manifest"
+
+[[connects]]
+from = "apply.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "check.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick_base.tree", "pick_patch.tree", "pick_expected.tree", "pick_man.tree"]
+
+[outputs]
+receipt = "apply.report"
+summary = "apply.summary"
+check = "check.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "ota-apply-proof"
+
+[components]
+ota = "components/ota/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["ota"]
+recipe = "ota-apply-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build")
+    };
+
+    // 1. Clean pass + cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean ota-apply-verify failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.receipt", "mcu.summary", "mcu.check", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on 1-bit-corrupted GSPD patch.
+    let mut bad_patch = patch.clone();
+    let tail = bad_patch.len() - 4;
+    bad_patch[tail] ^= 0x01;
+    std::fs::write(files_dir.join("patch.bin"), &bad_patch).expect("w bad patch");
+    let res_corrupt = run(&root.join("store-corrupt"));
+    assert!(
+        !res_corrupt.status.success(),
+        "corrupted GSPD patch must fail closed"
+    );
+    let err_c = String::from_utf8_lossy(&res_corrupt.stderr);
+    assert!(
+        err_c.contains("CRC-32C mismatch"),
+        "expected CRC-32C mismatch error:\n{err_c}"
+    );
+
+    // 3. Restore valid patch, flip 1 bit in expected_image -> SHA-256 mismatch fail-closed.
+    std::fs::write(files_dir.join("patch.bin"), &patch).expect("restore patch");
+    let mut bad_exp = target.clone();
+    bad_exp[42] ^= 0x01;
+    std::fs::write(files_dir.join("expected.bin"), &bad_exp).expect("w bad exp");
+    let res_sha = run(&root.join("store-bad-sha"));
+    assert!(
+        !res_sha.status.success(),
+        "mismatched expected_image SHA-256 must fail closed"
+    );
+    let err_s = String::from_utf8_lossy(&res_sha.stderr);
+    assert!(
+        err_s.contains("does not match expected_image SHA-256"),
+        "expected SHA-256 mismatch error:\n{err_s}"
     );
 }
