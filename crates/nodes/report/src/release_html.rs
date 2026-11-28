@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 42;
+const RECIPE_VERSION: u32 = 43;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -237,6 +237,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_health_rollup_gate: Option<&'a Value>,
     pub mcu_work_scheduler_gate: Option<&'a Value>,
     pub mcu_fleet_beacons_gate: Option<&'a Value>,
+    pub mcu_vision_compliance_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1493,6 +1494,49 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(
                 score
             )),
+        );
+    }
+    if let Some(vc) = inputs.mcu_vision_compliance_gate {
+        let ok = vc.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && vc.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let overall = vc
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = vc
+            .get("floor_vision_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = vc
+            .get("floor_active_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = vc
+            .get("common_active_mask_hex")
+            .and_then(Value::as_str)
+            .unwrap_or("0x00");
+        let pass_c = vc
+            .get("total_pass_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let warn_c = vc
+            .get("total_warn_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let fail_c = vc
+            .get("total_fail_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">VISION: {txt} ({}, score {}, {active}/6 {}, {pass_c}P/{warn_c}W/{fail_c}F)</span> ",
+            escape_html(overall),
+            escape_html(&crate::mcu_vision_compliance_gate::fmt_vision_permille_pct(
+                score
+            )),
+            escape_html(mask),
         );
     }
     out.push_str("</div></header>\n");
@@ -6919,6 +6963,125 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6as) MCU Vision Compliance Gate
+    if let Some(vc) = inputs.mcu_vision_compliance_gate {
+        let ok = vc.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && vc.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let overall = vc
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = vc
+            .get("floor_vision_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = vc
+            .get("floor_active_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = vc
+            .get("common_active_mask_hex")
+            .and_then(Value::as_str)
+            .unwrap_or("0x00");
+        let pass_c = vc
+            .get("total_pass_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let warn_c = vc
+            .get("total_warn_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let fail_c = vc
+            .get("total_fail_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let worst_chk = vc
+            .get("worst_check")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("none");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU Vision Compliance Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Overall <code>{}</code> &middot; Score Floor <strong>{}</strong> &middot; Active <strong>{active}/6</strong> (<code>{}</code>) &middot; Checks <strong>{pass_c}P / {warn_c}W / {fail_c}F</strong> &middot; Worst Check <code>{}</code></p>",
+            escape_html(overall),
+            escape_html(&crate::mcu_vision_compliance_gate::fmt_vision_permille_pct(
+                score
+            )),
+            escape_html(mask),
+            escape_html(worst_chk),
+        );
+        if let Some(targets) = vc.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th class=\"num\">Score</th><th class=\"num\">Active</th><th>Mask</th><th class=\"num\">Pass</th><th class=\"num\">Warn</th><th class=\"num\">Fail</th><th>Worst Check</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tsc = t
+                    .get("vision_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t.get("active_count").and_then(Value::as_u64).unwrap_or(0);
+                let tmask = t
+                    .get("active_check_mask_hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("0x00");
+                let tp = t.get("pass_count").and_then(Value::as_u64).unwrap_or(0);
+                let tw = t.get("warn_count").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("fail_count").and_then(Value::as_u64).unwrap_or(0);
+                let twc = t
+                    .get("worst_check")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{tact}/6</td><td><code>{}</code></td><td class=\"num\">{tp}</td><td class=\"num\">{tw}</td><td class=\"num\">{tf}</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(tov),
+                    escape_html(&crate::mcu_vision_compliance_gate::fmt_vision_permille_pct(
+                        tsc
+                    )),
+                    escape_html(tmask),
+                    escape_html(twc),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            let has_checks = targets.iter().any(|t| {
+                t.get("checks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|c| !c.is_empty())
+            });
+            if has_checks {
+                out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">ID</th><th>Check</th><th>Verdict</th><th class=\"num\">Detail</th></tr></thead><tbody>\n");
+                for t in targets {
+                    let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                    if let Some(checks) = t.get("checks").and_then(Value::as_array) {
+                        for c in checks {
+                            let id = c.get("id").and_then(Value::as_u64).unwrap_or(0);
+                            let name = c.get("name").and_then(Value::as_str).unwrap_or("?");
+                            let vd = c.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                            let det = c.get("detail").and_then(Value::as_u64).unwrap_or(0);
+                            let _ = writeln!(
+                                out,
+                                "<tr><td><code>{}</code></td><td class=\"num\">{id}</td><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{det}</td></tr>",
+                                escape_html(label),
+                                escape_html(name),
+                                escape_html(vd),
+                            );
+                        }
+                    }
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -6998,7 +7161,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_dma_contention_gate,
         mcu_health_rollup_gate,
         mcu_work_scheduler_gate,
-        mcu_fleet_beacons_gate
+        mcu_fleet_beacons_gate,
+        mcu_vision_compliance_gate
     ),
     outputs(html)
 )]
@@ -7056,6 +7220,7 @@ pub fn report_release_html(
     mcu_health_rollup_gate: Option<&Artifact>,
     mcu_work_scheduler_gate: Option<&Artifact>,
     mcu_fleet_beacons_gate: Option<&Artifact>,
+    mcu_vision_compliance_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -7123,6 +7288,7 @@ pub fn report_release_html(
     let rol_obj = opt_obj("mcu_health_rollup_gate", mcu_health_rollup_gate)?;
     let ws_obj = opt_obj("mcu_work_scheduler_gate", mcu_work_scheduler_gate)?;
     let fb_obj = opt_obj("mcu_fleet_beacons_gate", mcu_fleet_beacons_gate)?;
+    let vc_obj = opt_obj("mcu_vision_compliance_gate", mcu_vision_compliance_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -7274,6 +7440,9 @@ pub fn report_release_html(
     }
     if let Some(o) = fb_obj {
         key = key.input("mcu_fleet_beacons_gate", o.digest);
+    }
+    if let Some(o) = vc_obj {
+        key = key.input("mcu_vision_compliance_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -7992,6 +8161,17 @@ pub fn report_release_html(
                 crate::mcu_fleet_beacons_gate::reject_fleet_beacons_forbidden_min_keys(fb, "")
                     .map_err(fail)?;
             }
+            let vc_val = load_checked_json(
+                "mcu_vision_compliance_gate",
+                vc_obj,
+                "gaia.mcu-vision-compliance-gate",
+            )?;
+            if let Some(ref vc) = vc_val {
+                crate::mcu_vision_compliance_gate::reject_vision_compliance_forbidden_min_keys(
+                    vc, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -8055,6 +8235,7 @@ pub fn report_release_html(
                 mcu_health_rollup_gate: rol_val.as_ref(),
                 mcu_work_scheduler_gate: ws_val.as_ref(),
                 mcu_fleet_beacons_gate: fb_val.as_ref(),
+                mcu_vision_compliance_gate: vc_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -9462,6 +9643,48 @@ mod tests {
                 )
                 .expect("fleet beacons json"),
             ),
+            mcu_vision_compliance_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-vision-compliance-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "verified": true,
+                        "worst_overall": "pass",
+                        "floor_vision_score_permille": 1000,
+                        "floor_active_count": 6,
+                        "common_active_mask": 63,
+                        "common_active_mask_hex": "0x3f",
+                        "total_pass_count": 6,
+                        "total_warn_count": 0,
+                        "total_fail_count": 0,
+                        "worst_check": "",
+                        "targets": [{
+                            "label": "target-0",
+                            "overall": "pass",
+                            "vision_score_permille": 1000,
+                            "active_count": 6,
+                            "pass_count": 6,
+                            "warn_count": 0,
+                            "fail_count": 0,
+                            "active_check_mask": 63,
+                            "active_check_mask_hex": "0x3f",
+                            "worst_check": "",
+                            "checks": [
+                                { "id": 0, "name": "pose",     "verdict": "pass", "detail": 200 },
+                                { "id": 1, "name": "coplanar", "verdict": "pass", "detail": 1000 },
+                                { "id": 2, "name": "latency",  "verdict": "pass", "detail": 1000 },
+                                { "id": 3, "name": "pacer",    "verdict": "pass", "detail": 1000 },
+                                { "id": 4, "name": "ae",       "verdict": "pass", "detail": 8500 },
+                                { "id": 5, "name": "sync",     "verdict": "pass", "detail": 1000 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("vision compliance json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -9521,6 +9744,8 @@ mod tests {
         assert!(html.contains(
             "BEACONS: PASS (ok, 3 online/0 stale, score 100.0%, loop 16800 us, det 6200 us, 0 crit)"
         ));
+        assert!(html.contains("VISION: PASS (pass, score 100.0%, 6/6 0x3f, 6P/0W/0F)"));
+        assert!(html.contains("MCU Vision Compliance Gate"));
         assert!(html.contains("MCU Fleet Health Beacons Gate"));
         assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
         assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
@@ -9698,6 +9923,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

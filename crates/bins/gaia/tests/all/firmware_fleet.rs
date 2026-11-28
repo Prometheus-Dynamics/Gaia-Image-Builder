@@ -5514,6 +5514,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6397,6 +6398,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7400,6 +7402,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9100,6 +9103,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12570,6 +12574,29 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w fleet beacons");
+    std::fs::write(
+        files_dir.join("vision-compliance.json"),
+        r#"{
+  "overall": "pass",
+  "vision_score_permille": 1000,
+  "active_count": 6,
+  "pass_count": 6,
+  "warn_count": 0,
+  "fail_count": 0,
+  "active_check_mask": 63,
+  "worst_check": "",
+  "checks": [
+    { "id": 0, "name": "pose",     "verdict": "pass", "detail": 200 },
+    { "id": 1, "name": "coplanar", "verdict": "pass", "detail": 1000 },
+    { "id": 2, "name": "latency",  "verdict": "pass", "detail": 1000 },
+    { "id": 3, "name": "pacer",    "verdict": "pass", "detail": 1000 },
+    { "id": 4, "name": "ae",       "verdict": "pass", "detail": 8500 },
+    { "id": 5, "name": "sync",     "verdict": "pass", "detail": 1000 }
+  ]
+}
+"#,
+    )
+    .expect("w vision compliance");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12780,12 +12807,15 @@ partition_spec = '''{part_spec}'''
         "mcu.fleet_beacons_report",
         "mcu.fleet_beacons_summary",
         "mcu.fleet_beacons_verify",
+        "mcu.vision_compliance_report",
+        "mcu.vision_compliance_summary",
+        "mcu.vision_compliance_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 118);
+    assert_eq!(repro_keys.len(), 121);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12797,8 +12827,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 38);
-    assert_eq!(pol.total_gates, 38);
+    assert_eq!(pol.passed_gates, 39);
+    assert_eq!(pol.total_gates, 39);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12895,7 +12925,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (38/38)"), "{html}");
+    assert!(html.contains("POLICY PASS (39/39)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12959,6 +12989,11 @@ partition_spec = '''{part_spec}'''
         ),
         "{html}"
     );
+    assert!(
+        html.contains("VISION: PASS (pass, score 100.0%, 6/6 0x3f, 6P/0W/0F)"),
+        "{html}"
+    );
+    assert!(html.contains("MCU Vision Compliance Gate"));
     assert!(html.contains("MCU Fleet Health Beacons Gate"));
     assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
     assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
@@ -21643,6 +21678,293 @@ recipe = "fleet-beacons-proof"
     bad_min["loop_max_us"]["min"] = serde_json::json!(12000);
     std::fs::write(
         files_dir.join("fleet-beacons.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_vision_compliance_gate_reproduces_and_fails_closed_under_empty_path() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_vision: serde_json::Value = serde_json::from_str(
+        r#"{
+        "overall": "pass",
+        "vision_score_permille": 1000,
+        "active_count": 6,
+        "pass_count": 6,
+        "warn_count": 0,
+        "fail_count": 0,
+        "active_check_mask": 63,
+        "worst_check": "",
+        "checks": [
+            { "id": 0, "name": "pose",     "verdict": "pass", "detail": 200 },
+            { "id": 1, "name": "coplanar", "verdict": "pass", "detail": 1000 },
+            { "id": 2, "name": "latency",  "verdict": "pass", "detail": 1000 },
+            { "id": 3, "name": "pacer",    "verdict": "pass", "detail": 1000 },
+            { "id": 4, "name": "ae",       "verdict": "pass", "detail": 8500 },
+            { "id": 5, "name": "sync",     "verdict": "pass", "detail": 1000 }
+        ]
+    }"#,
+    )
+    .expect("good_vision json");
+    std::fs::write(
+        files_dir.join("vision-compliance.json"),
+        serde_json::to_vec_pretty(&good_vision).expect("ser good vision"),
+    )
+    .expect("w good vision");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/vision-compliance-proof.toml"),
+        r#"version = 1
+name = "vision-compliance-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-vision-compliance-gate"
+verify = "gaia.check.mcu-vision-compliance-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "vision-compliance.json"
+"art.kind" = "report"
+"gate.product" = "vision-unit"
+"gate.required_vision_score_permille" = 900
+"gate.required_active_checks" = 6
+"gate.max_warn_count" = 0
+"gate.require_zero_fail_count" = true
+"gate.fail_on_violation" = true
+"verify.required_vision_score_permille" = 900
+"verify.required_active_checks" = 6
+"verify.max_warn_count" = 0
+"verify.require_zero_fail_count" = true
+"policy.product" = "vision-unit"
+"policy.required_formats" = "gaia.mcu-vision-compliance-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "vision-compliance-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "vision"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "vision-compliance-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Verbatim Daedalus /v1/vision/compliance JSON reproduces byte-for-byte across fresh stores under PATH="".
+    let s1 = root.join("store-a");
+    let s2 = root.join("store-b");
+    let r1 = run(&s1);
+    assert!(
+        r1.status.success(),
+        "clean vision-compliance gate failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let r2 = run(&s2);
+    assert!(
+        r2.status.success(),
+        "second vision-compliance gate failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out1 = parse_map(&r1.stdout);
+    let out2 = parse_map(&r2.stdout);
+    for key in [
+        "vision.report",
+        "vision.summary",
+        "vision.verify",
+        "vision.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out1[key]).expect("ra"),
+            std::fs::read(&out2[key]).expect("rb"),
+            "{key} must reproduce byte-for-byte under PATH=\"\""
+        );
+    }
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out1["vision.verify"]).expect("rv")).expect("pv");
+    assert_eq!(ver_json["format"], "gaia.mcu-vision-compliance-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_overall"], "pass");
+    assert_eq!(ver_json["floor_vision_score_permille"], 1000);
+    assert_eq!(ver_json["floor_active_count"], 6);
+    assert_eq!(ver_json["common_active_mask"], 63);
+    assert_eq!(ver_json["common_active_mask_hex"], "0x3f");
+    assert_eq!(ver_json["total_pass_count"], 6);
+    assert_eq!(ver_json["total_warn_count"], 0);
+    assert_eq!(ver_json["total_fail_count"], 0);
+
+    // 2. Fail-closed on all 4 vision-compliance policy thresholds.
+    let bad_pol: serde_json::Value = serde_json::from_str(
+        r#"{
+        "overall": "fail",
+        "vision_score_permille": 525,
+        "active_count": 4,
+        "pass_count": 2,
+        "warn_count": 1,
+        "fail_count": 1,
+        "active_check_mask": 15,
+        "worst_check": "latency",
+        "checks": [
+            { "id": 0, "name": "pose",     "verdict": "pass", "detail": 200 },
+            { "id": 1, "name": "coplanar", "verdict": "warn", "detail": 750 },
+            { "id": 2, "name": "latency",  "verdict": "fail", "detail": 600 },
+            { "id": 3, "name": "pacer",    "verdict": "pass", "detail": 995 }
+        ]
+    }"#,
+    )
+    .expect("bad_pol json");
+    std::fs::write(
+        files_dir.join("vision-compliance.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violation must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_pol.contains("required_vision_score_permille"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("required_active_checks"), "{err_pol}");
+    assert!(err_pol.contains("max_warn_count"), "{err_pol}");
+    assert!(err_pol.contains("require_zero_fail_count"), "{err_pol}");
+
+    // 3. Fail-closed on pass_count + warn_count + fail_count != active_check_mask.count_ones().
+    let mut bad_sum = good_vision.clone();
+    bad_sum["pass_count"] = serde_json::json!(5);
+    std::fs::write(
+        files_dir.join("vision-compliance.json"),
+        serde_json::to_vec_pretty(&bad_sum).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-sum"));
+    assert!(!res.status.success(), "count sum mismatch must fail");
+    let err_sum = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_sum.contains("active_check_mask.count_ones()"),
+        "{err_sum}"
+    );
+
+    // 4. Fail-closed on verdict contradiction (overall=pass with fail_count=1).
+    let bad_verdict: serde_json::Value = serde_json::from_str(
+        r#"{
+        "overall": "pass",
+        "vision_score_permille": 650,
+        "active_count": 2,
+        "pass_count": 1,
+        "warn_count": 0,
+        "fail_count": 1,
+        "active_check_mask": 3,
+        "worst_check": "",
+        "checks": [
+            { "id": 0, "name": "pose",     "verdict": "pass", "detail": 200 },
+            { "id": 1, "name": "coplanar", "verdict": "fail", "detail": 400 }
+        ]
+    }"#,
+    )
+    .expect("bad_verdict json");
+    std::fs::write(
+        files_dir.join("vision-compliance.json"),
+        serde_json::to_vec_pretty(&bad_verdict).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-verdict"));
+    assert!(!res.status.success(), "verdict contradiction must fail");
+    let err_verdict = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_verdict.contains("contradicts verdict counts"),
+        "{err_verdict}"
+    );
+
+    // 5. Fail-closed on forbidden `min_*` key.
+    let mut bad_min = good_vision;
+    bad_min["min_score"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("vision-compliance.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

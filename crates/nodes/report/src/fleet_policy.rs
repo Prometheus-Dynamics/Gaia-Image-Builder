@@ -109,6 +109,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-stage-profiler-gate-verify",
     "gaia.mcu-thermal-power-gate",
     "gaia.mcu-thermal-power-gate-verify",
+    "gaia.mcu-vision-compliance-gate",
+    "gaia.mcu-vision-compliance-gate-verify",
     "gaia.mcu-watchdog-gate",
     "gaia.mcu-watchdog-gate-verify",
     "gaia.mcu-work-scheduler-gate",
@@ -3656,6 +3658,126 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             format!(
                                 "verified {overall}, {online} online/{stale} stale, score {}, loop {lp} us, det {dt} us, {crit} crit",
                                 crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-vision-compliance-gate" => {
+            if let Err(err) =
+                crate::mcu_vision_compliance_gate::reject_vision_compliance_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_vision_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask = val
+                            .get("common_active_mask_hex")
+                            .and_then(Value::as_str)
+                            .unwrap_or("0x00");
+                        let pass_c = val
+                            .get("total_pass_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let warn_c = val
+                            .get("total_warn_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let fail_c = val
+                            .get("total_fail_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}, {active}/6 {mask}, {pass_c}P/{warn_c}W/{fail_c}F",
+                                crate::mcu_vision_compliance_gate::fmt_vision_permille_pct(score),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-vision-compliance-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_vision_compliance_gate::reject_vision_compliance_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_vision_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask = val
+                            .get("common_active_mask_hex")
+                            .and_then(Value::as_str)
+                            .unwrap_or("0x00");
+                        let pass_c = val
+                            .get("total_pass_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let warn_c = val
+                            .get("total_warn_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let fail_c = val
+                            .get("total_fail_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}, {active}/6 {mask}, {pass_c}P/{warn_c}W/{fail_c}F",
+                                crate::mcu_vision_compliance_gate::fmt_vision_permille_pct(score),
                             ),
                         )
                     }
