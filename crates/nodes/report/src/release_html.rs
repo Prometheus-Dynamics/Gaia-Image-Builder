@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 37;
+const RECIPE_VERSION: u32 = 38;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -232,6 +232,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_memory_headroom_gate: Option<&'a Value>,
     pub mcu_exposure_gate: Option<&'a Value>,
     pub mcu_max_latency_sla_gate: Option<&'a Value>,
+    pub mcu_core_balance_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1288,6 +1289,42 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(verdict),
             escape_html(&crate::mcu_max_latency_sla_gate::fmt_permille_pct(comp)),
             escape_html(action),
+        );
+    }
+    if let Some(smp) = inputs.mcu_core_balance_gate {
+        let ok = smp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && smp
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let health = smp
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let eff = smp
+            .get("floor_parallel_efficiency_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb_p99 = smp
+            .get("worst_imbalance_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let starved = smp
+            .get("total_starved_peer_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sat = smp
+            .get("total_saturated_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">SMP: {txt} ({}, eff {}, imb p99 {}, {starved} starve, {sat} sat)</span> ",
+            escape_html(health),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(eff)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(imb_p99)),
         );
     }
     out.push_str("</div></header>\n");
@@ -5886,6 +5923,158 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6an) MCU Dual-Core Load Balance & Parallel Efficiency Gate
+    if let Some(smp) = inputs.mcu_core_balance_gate {
+        let ok = smp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && smp
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let health = smp
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let eff = smp
+            .get("floor_parallel_efficiency_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let life_eff = smp
+            .get("floor_lifetime_parallel_efficiency_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c0_p99 = smp
+            .get("worst_core0_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c0_max = smp
+            .get("worst_core0_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c1_p99 = smp
+            .get("worst_core1_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c1_max = smp
+            .get("worst_core1_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb_p99 = smp
+            .get("worst_imbalance_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb_max = smp
+            .get("worst_imbalance_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let starved = smp
+            .get("total_starved_peer_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sat0 = smp
+            .get("total_saturated_core0_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sat1 = smp
+            .get("total_saturated_core1_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skewed = smp
+            .get("total_skewed_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str(
+            "<section class=\"card\">\n<h2>MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate</h2>\n",
+        );
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Health <code>{}</code> &middot; Parallel Eff Floor <strong>{}</strong> (life {}) &middot; Core0 P99/MAX <strong>{}/{}</strong> &middot; Core1 P99/MAX <strong>{}/{}</strong> &middot; Imbalance P99/MAX <strong>{}/{}</strong> &middot; Starved <strong>{starved}</strong> &middot; Saturated C0/C1 <strong>{sat0}/{sat1}</strong> &middot; Skewed <strong>{skewed}</strong></p>",
+            escape_html(health),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(eff)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(life_eff)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(c0_p99)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(c0_max)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(c1_p99)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(c1_max)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(imb_p99)),
+            escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(imb_max)),
+        );
+        if let Some(targets) = smp.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Health</th><th class=\"num\">Eff (Win/Life)</th><th class=\"num\">Core0 (P50/P99/MAX)</th><th class=\"num\">Core1 (P50/P99/MAX)</th><th class=\"num\">Imb (P50/P99/MAX)</th><th class=\"num\">Sat (C0/C1)</th><th class=\"num\">Starved</th><th class=\"num\">Skewed</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let th = t.get("health").and_then(Value::as_str).unwrap_or("?");
+                let teff = t
+                    .get("parallel_efficiency_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tleff = t
+                    .get("lifetime_parallel_efficiency_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let c0 = t.get("core0_permille");
+                let c1 = t.get("core1_permille");
+                let imb = t.get("imbalance_permille");
+                let win = t.get("window");
+                let fmt_dist = |d: Option<&Value>| {
+                    let p50 = d
+                        .and_then(|v| v.get("p50"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let p99 = d
+                        .and_then(|v| v.get("p99"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let mx = d
+                        .and_then(|v| v.get("max"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    format!(
+                        "{}/{}/{}",
+                        crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(p50),
+                        crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(p99),
+                        crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(mx)
+                    )
+                };
+                let ts0 = win
+                    .and_then(|v| v.get("saturated_core0_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ts1 = win
+                    .and_then(|v| v.get("saturated_core1_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tst = win
+                    .and_then(|v| v.get("starved_peer_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsk = win
+                    .and_then(|v| v.get("skewed_frames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{} / {}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{ts0}/{ts1}</td><td class=\"num\">{tst}</td><td class=\"num\">{tsk}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(th),
+                    escape_html(&crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(teff)),
+                    escape_html(
+                        &crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(tleff)
+                    ),
+                    escape_html(&fmt_dist(c0)),
+                    escape_html(&fmt_dist(c1)),
+                    escape_html(&fmt_dist(imb)),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -5960,7 +6149,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_frame_pacer_gate,
         mcu_memory_headroom_gate,
         mcu_exposure_gate,
-        mcu_max_latency_sla_gate
+        mcu_max_latency_sla_gate,
+        mcu_core_balance_gate
     ),
     outputs(html)
 )]
@@ -6013,6 +6203,7 @@ pub fn report_release_html(
     mcu_memory_headroom_gate: Option<&Artifact>,
     mcu_exposure_gate: Option<&Artifact>,
     mcu_max_latency_sla_gate: Option<&Artifact>,
+    mcu_core_balance_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -6075,6 +6266,7 @@ pub fn report_release_html(
     let mem_headroom_obj = opt_obj("mcu_memory_headroom_gate", mcu_memory_headroom_gate)?;
     let exposure_obj = opt_obj("mcu_exposure_gate", mcu_exposure_gate)?;
     let sla_obj = opt_obj("mcu_max_latency_sla_gate", mcu_max_latency_sla_gate)?;
+    let smp_obj = opt_obj("mcu_core_balance_gate", mcu_core_balance_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -6211,6 +6403,9 @@ pub fn report_release_html(
     }
     if let Some(o) = sla_obj {
         key = key.input("mcu_max_latency_sla_gate", o.digest);
+    }
+    if let Some(o) = smp_obj {
+        key = key.input("mcu_core_balance_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -6884,6 +7079,15 @@ pub fn report_release_html(
                 crate::mcu_max_latency_sla_gate::reject_sla_forbidden_min_keys(sla, "")
                     .map_err(fail)?;
             }
+            let smp_val = load_checked_json(
+                "mcu_core_balance_gate",
+                smp_obj,
+                "gaia.mcu-core-balance-gate",
+            )?;
+            if let Some(ref smp) = smp_val {
+                crate::mcu_core_balance_gate::reject_core_balance_forbidden_min_keys(smp, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -6942,6 +7146,7 @@ pub fn report_release_html(
                 mcu_memory_headroom_gate: mem_headroom_val.as_ref(),
                 mcu_exposure_gate: exposure_val.as_ref(),
                 mcu_max_latency_sla_gate: sla_val.as_ref(),
+                mcu_core_balance_gate: smp_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -8145,6 +8350,43 @@ mod tests {
                 )
                 .expect("sla json"),
             ),
+            mcu_core_balance_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-core-balance-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "verified": true,
+                        "worst_health": "balanced",
+                        "floor_parallel_efficiency_permille": 960,
+                        "floor_lifetime_parallel_efficiency_permille": 950,
+                        "worst_core0_p99_permille": 550,
+                        "worst_core0_max_permille": 560,
+                        "worst_core1_p99_permille": 530,
+                        "worst_core1_max_permille": 540,
+                        "worst_imbalance_p99_permille": 88,
+                        "worst_imbalance_max_permille": 100,
+                        "total_starved_peer_frames": 0,
+                        "total_saturated_core0_frames": 0,
+                        "total_saturated_core1_frames": 0,
+                        "total_saturated_frames": 0,
+                        "total_skewed_frames": 0,
+                        "targets": [{
+                            "label": "target-0",
+                            "health": "balanced",
+                            "parallel_efficiency_permille": 960,
+                            "lifetime_parallel_efficiency_permille": 950,
+                            "window": { "frames": 120, "saturated_core0_frames": 0, "saturated_core1_frames": 0, "starved_peer_frames": 0, "skewed_frames": 0 },
+                            "core0_permille": { "p50": 508, "p99": 550, "max": 560 },
+                            "core1_permille": { "p50": 488, "p99": 530, "max": 540 },
+                            "imbalance_permille": { "p50": 40, "p99": 88, "max": 100 },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("smp json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -8193,6 +8435,8 @@ mod tests {
         assert!(
             html.contains("SLA: PASS (compliant, 100.0% comp, 0 breach, streak 0, action none)")
         );
+        assert!(html.contains("SMP: PASS (balanced, eff 96.0%, imb p99 8.8%, 0 starve, 0 sat)"));
+        assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
         assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
         assert!(html.contains("MCU AE/AWB Exposure Telemetry Gate"));
         assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
@@ -8365,6 +8609,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

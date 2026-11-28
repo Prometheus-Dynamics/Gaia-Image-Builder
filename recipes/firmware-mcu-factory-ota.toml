@@ -2,9 +2,9 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, `memory-headroom.json`, `exposure-telemetry.json`, `max-latency-sla.json`, and `web/` static UI assets) plus declarative
+# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, `memory-headroom.json`, `exposure-telemetry.json`, `max-latency-sla.json`, `core-balance.json`, and `web/` static UI assets) plus declarative
 # partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
-# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, SRAM/PSRAM/stack memory headroom/fragmentation/OOM, AE/AWB exposure telemetry, hard worst-case MAX latency SLA guard, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
+# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, SRAM/PSRAM/stack memory headroom/fragmentation/OOM, AE/AWB exposure telemetry, hard worst-case MAX latency SLA guard, dual-core load balance & parallel efficiency, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -78,10 +78,12 @@
 #     (MCU AE/AWB exposure telemetry & frame-budget overrun readiness gate; strictly rejects `min` keys)
 # 32. `gaia.report.mcu-max-latency-sla-gate` + `gaia.check.mcu-max-latency-sla-gate`
 #     (hard worst-case per-stage & loop MAX latency SLA compliance, breach streak & shedding action gate; strictly rejects `min` keys)
-# 33. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 33. `gaia.report.mcu-core-balance-gate` + `gaia.check.mcu-core-balance-gate`
+#     (dual-core MCU load balance, peer-starvation & parallel efficiency readiness gate; strictly rejects `min` keys)
+# 34. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 34. `gaia.check.fleet-policy` (unified 33-gate compliance scorecard)
-# 35. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 35. `gaia.check.fleet-policy` (unified 34-gate compliance scorecard)
+# 36. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
@@ -98,12 +100,13 @@
 #     & RTT readiness card, multi-stage pipeline latency profiler & spike attribution
 #     readiness card, camera/display frame pacer discipline & VSYNC slip card,
 #     SRAM/PSRAM & stack memory headroom readiness card, AE/AWB exposure telemetry
-#     readiness card, and hard worst-case MAX latency SLA guard readiness card)
+#     readiness card, hard worst-case MAX latency SLA guard readiness card, and
+#     dual-core load balance & parallel efficiency readiness card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 33 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 34 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -159,6 +162,8 @@ pick_exposure = "gaia.tree.pick"
 art_exposure = "gaia.tree.artifact"
 pick_max_latency_sla = "gaia.tree.pick"
 art_max_latency_sla = "gaia.tree.artifact"
+pick_core_balance = "gaia.tree.pick"
+art_core_balance = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -222,6 +227,8 @@ mcu_exposure_gate = "gaia.report.mcu-exposure-gate"
 mcu_exposure_verify = "gaia.check.mcu-exposure-gate"
 mcu_max_latency_sla_gate = "gaia.report.mcu-max-latency-sla-gate"
 mcu_max_latency_sla_verify = "gaia.check.mcu-max-latency-sla-gate"
+mcu_core_balance_gate = "gaia.report.mcu-core-balance-gate"
+mcu_core_balance_verify = "gaia.check.mcu-core-balance-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -257,6 +264,7 @@ release_html = "gaia.report.release-html"
 "art_memory_headroom.kind" = "report"
 "art_exposure.kind" = "report"
 "art_max_latency_sla.kind" = "report"
+"art_core_balance.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -372,6 +380,10 @@ to = "art_exposure.tree"
 [[connects]]
 from = "pick_max_latency_sla.tree"
 to = "art_max_latency_sla.tree"
+
+[[connects]]
+from = "pick_core_balance.tree"
+to = "art_core_balance.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -966,6 +978,18 @@ from = "mcu_max_latency_sla_verify.report"
 to = "policy.gates32"
 
 [[connects]]
+from = "art_core_balance.artifact"
+to = "mcu_core_balance_gate.telemetry"
+
+[[connects]]
+from = "mcu_core_balance_gate.report"
+to = "mcu_core_balance_verify.report"
+
+[[connects]]
+from = "mcu_core_balance_verify.report"
+to = "policy.gates33"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -1093,8 +1117,12 @@ to = "release_html.mcu_exposure_gate"
 from = "mcu_max_latency_sla_gate.report"
 to = "release_html.mcu_max_latency_sla_gate"
 
+[[connects]]
+from = "mcu_core_balance_gate.report"
+to = "release_html.mcu_core_balance_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "pick_core_balance.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -1198,6 +1226,9 @@ exposure_verify = "mcu_exposure_verify.report"
 max_latency_sla_report = "mcu_max_latency_sla_gate.report"
 max_latency_sla_summary = "mcu_max_latency_sla_gate.summary"
 max_latency_sla_verify = "mcu_max_latency_sla_verify.report"
+core_balance_report = "mcu_core_balance_gate.report"
+core_balance_summary = "mcu_core_balance_gate.summary"
+core_balance_verify = "mcu_core_balance_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -1207,8 +1238,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_core_balance_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -2283,9 +2314,45 @@ default = true
 description = "When true, any SLA compliance, breach count, consecutive breach streak, or chronic-breach violation fails gaia.report.mcu-max-latency-sla-gate."
 sets = ["mcu_max_latency_sla_gate.fail_on_violation"]
 
+[parameters.core_balance_path]
+type = "string"
+default = "core-balance.json"
+description = "Relative path to the MCU dual-core load balance & parallel efficiency telemetry JSON inside the device component."
+sets = ["pick_core_balance.path"]
+
+[parameters.core_balance_max_imbalance_p99_permille]
+type = "int"
+default = 350
+description = "Hard ceiling on rolling imbalance_permille.p99 (0..=1000; 0 disables; default 350 = 35.0%)."
+sets = ["mcu_core_balance_gate.max_imbalance_p99_permille", "mcu_core_balance_verify.max_imbalance_p99_permille"]
+
+[parameters.core_balance_required_parallel_efficiency_permille]
+type = "int"
+default = 750
+description = "Required floor on rolling parallel_efficiency_permille (0..=1000; 0 disables; default 750 = 75.0%)."
+sets = ["mcu_core_balance_gate.required_parallel_efficiency_permille", "mcu_core_balance_verify.required_parallel_efficiency_permille"]
+
+[parameters.core_balance_max_starved_peer_frames]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window starved_peer_frames (default 0 = zero peer-starved frames)."
+sets = ["mcu_core_balance_gate.max_starved_peer_frames", "mcu_core_balance_verify.max_starved_peer_frames"]
+
+[parameters.core_balance_max_saturated_frames]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window saturated core frames across core0 + core1 (default 0 = zero saturated frames)."
+sets = ["mcu_core_balance_gate.max_saturated_frames", "mcu_core_balance_verify.max_saturated_frames"]
+
+[parameters.fail_on_core_balance_violation]
+type = "bool"
+default = true
+description = "When true, any imbalance P99, parallel efficiency floor, starved-peer, or saturated-frame violation fails gaia.report.mcu-core-balance-gate."
+sets = ["mcu_core_balance_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.mcu-core-balance-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

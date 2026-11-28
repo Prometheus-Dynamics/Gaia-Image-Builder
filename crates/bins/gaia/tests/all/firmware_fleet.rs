@@ -5509,6 +5509,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6392,6 +6393,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7390,6 +7392,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9085,6 +9088,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12262,6 +12266,63 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("max latency sla json"),
     )
     .expect("w max latency sla");
+    std::fs::write(
+        files_dir.join("core-balance.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "health": "balanced",
+            "window_samples": 120,
+            "windows_completed": 3,
+            "parallel_efficiency_permille": 960,
+            "lifetime_parallel_efficiency_permille": 950,
+            "last_core0_permille": 520,
+            "last_core1_permille": 480,
+            "last_imbalance_permille": 76,
+            "last_parallel_efficiency_permille": 961,
+            "window": {
+                "frames": 120,
+                "saturated_core0_frames": 0,
+                "saturated_core1_frames": 0,
+                "starved_peer_frames": 0,
+                "skewed_frames": 0
+            },
+            "lifetime": {
+                "frames": 360,
+                "saturated_core0_frames": 0,
+                "saturated_core1_frames": 0,
+                "starved_peer_frames": 0,
+                "skewed_frames": 0
+            },
+            "core0_permille": {
+                "samples": 120,
+                "avg": 510,
+                "p50": 508,
+                "p90": 535,
+                "p99": 550,
+                "max": 560,
+                "lifetime_max": 580
+            },
+            "core1_permille": {
+                "samples": 120,
+                "avg": 490,
+                "p50": 488,
+                "p90": 515,
+                "p99": 530,
+                "max": 540,
+                "lifetime_max": 560
+            },
+            "imbalance_permille": {
+                "samples": 120,
+                "avg": 42,
+                "p50": 40,
+                "p90": 72,
+                "p99": 88,
+                "max": 100,
+                "lifetime_max": 120
+            }
+        }))
+        .expect("core balance json"),
+    )
+    .expect("w core balance");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12457,12 +12518,15 @@ partition_spec = '''{part_spec}'''
         "mcu.max_latency_sla_report",
         "mcu.max_latency_sla_summary",
         "mcu.max_latency_sla_verify",
+        "mcu.core_balance_report",
+        "mcu.core_balance_summary",
+        "mcu.core_balance_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 103);
+    assert_eq!(repro_keys.len(), 106);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12474,8 +12538,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 33);
-    assert_eq!(pol.total_gates, 33);
+    assert_eq!(pol.passed_gates, 34);
+    assert_eq!(pol.total_gates, 34);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12572,7 +12636,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (33/33)"), "{html}");
+    assert!(html.contains("POLICY PASS (34/34)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12612,6 +12676,11 @@ partition_spec = '''{part_spec}'''
         html.contains("SLA: PASS (compliant, 100.0% comp, 0 breach, streak 0, action none)"),
         "{html}"
     );
+    assert!(
+        html.contains("SMP: PASS (balanced, eff 96.0%, imb p99 8.8%, 0 starve, 0 sat)"),
+        "{html}"
+    );
+    assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
     assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
     assert!(html.contains("MCU AE/AWB Exposure Telemetry Gate"));
     assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
@@ -19790,6 +19859,276 @@ recipe = "max-latency-sla-proof"
     bad_min["stages"][0]["min_us"] = serde_json::json!(120);
     std::fs::write(
         files_dir.join("max-latency-sla.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_core_balance_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_smp = serde_json::json!({
+        "health": "balanced",
+        "window_samples": 120,
+        "windows_completed": 3,
+        "parallel_efficiency_permille": 960,
+        "lifetime_parallel_efficiency_permille": 950,
+        "last_core0_permille": 520,
+        "last_core1_permille": 480,
+        "last_imbalance_permille": 76,
+        "last_parallel_efficiency_permille": 961,
+        "window": {
+            "frames": 120,
+            "saturated_core0_frames": 0,
+            "saturated_core1_frames": 0,
+            "starved_peer_frames": 0,
+            "skewed_frames": 0
+        },
+        "lifetime": {
+            "frames": 360,
+            "saturated_core0_frames": 0,
+            "saturated_core1_frames": 0,
+            "starved_peer_frames": 0,
+            "skewed_frames": 0
+        },
+        "core0_permille": {
+            "samples": 120,
+            "avg": 510,
+            "p50": 508,
+            "p90": 535,
+            "p99": 550,
+            "max": 560,
+            "lifetime_max": 580
+        },
+        "core1_permille": {
+            "samples": 120,
+            "avg": 490,
+            "p50": 488,
+            "p90": 515,
+            "p99": 530,
+            "max": 540,
+            "lifetime_max": 560
+        },
+        "imbalance_permille": {
+            "samples": 120,
+            "avg": 42,
+            "p50": 40,
+            "p90": 72,
+            "p99": 88,
+            "max": 100,
+            "lifetime_max": 120
+        }
+    });
+    std::fs::write(
+        files_dir.join("core-balance.json"),
+        serde_json::to_vec_pretty(&good_smp).expect("ser good smp"),
+    )
+    .expect("w good smp");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/core-balance-proof.toml"),
+        r#"version = 1
+name = "core-balance-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-core-balance-gate"
+verify = "gaia.check.mcu-core-balance-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "core-balance.json"
+"art.kind" = "report"
+"gate.product" = "smp-unit"
+"gate.max_imbalance_p99_permille" = 350
+"gate.required_parallel_efficiency_permille" = 750
+"gate.max_starved_peer_frames" = 0
+"gate.max_saturated_frames" = 0
+"gate.fail_on_violation" = true
+"verify.max_imbalance_p99_permille" = 350
+"verify.required_parallel_efficiency_permille" = 750
+"verify.max_starved_peer_frames" = 0
+"verify.max_saturated_frames" = 0
+"policy.product" = "smp-unit"
+"policy.required_formats" = "gaia.mcu-core-balance-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "core-balance-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "smp"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "core-balance-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean Daedalus core-balance JSON reproduces byte-for-byte across fresh stores under PATH="".
+    let s1 = root.join("store-a");
+    let s2 = root.join("store-b");
+    let r1 = run(&s1);
+    assert!(
+        r1.status.success(),
+        "clean core-balance gate failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let r2 = run(&s2);
+    assert!(
+        r2.status.success(),
+        "second core-balance gate failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out1 = parse_map(&r1.stdout);
+    let out2 = parse_map(&r2.stdout);
+    for key in ["smp.report", "smp.summary", "smp.verify", "smp.policy"] {
+        assert_eq!(
+            std::fs::read(&out1[key]).expect("ra"),
+            std::fs::read(&out2[key]).expect("rb"),
+            "{key} must reproduce byte-for-byte under PATH=\"\""
+        );
+    }
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out1["smp.verify"]).expect("rv")).expect("pv");
+    assert_eq!(ver_json["format"], "gaia.mcu-core-balance-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_health"], "balanced");
+    assert_eq!(ver_json["floor_parallel_efficiency_permille"], 960);
+    assert_eq!(ver_json["worst_imbalance_p99_permille"], 88);
+
+    // 2. Fail-closed on imbalance p99, parallel efficiency floor, starved peer, and saturated frames.
+    let mut bad_pol = good_smp.clone();
+    bad_pol["health"] = serde_json::json!("saturated");
+    bad_pol["parallel_efficiency_permille"] = serde_json::json!(700);
+    bad_pol["lifetime_parallel_efficiency_permille"] = serde_json::json!(700);
+    bad_pol["window"]["saturated_core0_frames"] = serde_json::json!(15);
+    bad_pol["window"]["starved_peer_frames"] = serde_json::json!(30);
+    bad_pol["window"]["skewed_frames"] = serde_json::json!(40);
+    bad_pol["lifetime"]["saturated_core0_frames"] = serde_json::json!(15);
+    bad_pol["lifetime"]["starved_peer_frames"] = serde_json::json!(30);
+    bad_pol["lifetime"]["skewed_frames"] = serde_json::json!(40);
+    bad_pol["imbalance_permille"]["p99"] = serde_json::json!(600);
+    bad_pol["imbalance_permille"]["max"] = serde_json::json!(620);
+    bad_pol["imbalance_permille"]["lifetime_max"] = serde_json::json!(620);
+    std::fs::write(
+        files_dir.join("core-balance.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violation must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(err_pol.contains("max_imbalance_p99_permille"), "{err_pol}");
+    assert!(
+        err_pol.contains("required_parallel_efficiency_permille"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("max_starved_peer_frames"), "{err_pol}");
+    assert!(err_pol.contains("max_saturated_frames"), "{err_pol}");
+
+    // 3. Fail-closed on non-monotonic distribution window.
+    let mut bad_win = good_smp.clone();
+    bad_win["core0_permille"]["p90"] = serde_json::json!(590);
+    std::fs::write(
+        files_dir.join("core-balance.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic window must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_smp;
+    bad_min["imbalance_permille"]["min"] = serde_json::json!(5);
+    std::fs::write(
+        files_dir.join("core-balance.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

@@ -68,6 +68,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-calib-session-gate-verify",
     "gaia.mcu-clock-sync-gate",
     "gaia.mcu-clock-sync-gate-verify",
+    "gaia.mcu-core-balance-gate",
+    "gaia.mcu-core-balance-gate-verify",
     "gaia.mcu-exposure-gate",
     "gaia.mcu-exposure-gate-verify",
     "gaia.mcu-fleet-manifest",
@@ -3094,6 +3096,112 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             format!(
                                 "verified {verdict}, {} comp, {breaches} breach, streak {streak}, action {action}",
                                 crate::mcu_max_latency_sla_gate::fmt_permille_pct(comp),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-core-balance-gate" => {
+            if let Err(err) =
+                crate::mcu_core_balance_gate::reject_core_balance_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let eff = val
+                            .get("floor_parallel_efficiency_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let imb_p99 = val
+                            .get("worst_imbalance_p99_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let starved = val
+                            .get("total_starved_peer_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let sat = val
+                            .get("total_saturated_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{health}, eff {}, imb p99 {}, {starved} starve, {sat} sat",
+                                crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(eff),
+                                crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(
+                                    imb_p99
+                                ),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-core-balance-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_core_balance_gate::reject_core_balance_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let eff = val
+                            .get("floor_parallel_efficiency_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let imb_p99 = val
+                            .get("worst_imbalance_p99_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let starved = val
+                            .get("total_starved_peer_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let sat = val
+                            .get("total_saturated_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {health}, eff {}, imb p99 {}, {starved} starve, {sat} sat",
+                                crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(eff),
+                                crate::mcu_core_balance_gate::fmt_core_balance_permille_pct(
+                                    imb_p99
+                                ),
                             ),
                         )
                     }
