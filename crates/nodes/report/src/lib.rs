@@ -33,6 +33,7 @@ mod fleet_matrix;
 mod fleet_policy;
 mod hardware_proof;
 mod masking;
+mod mcu_image_pack;
 mod model;
 mod ota_manifest;
 mod proof_archive_ingest;
@@ -123,6 +124,13 @@ pub use hardware_proof::{
     report_hardware_proof, verify_hardware_proof,
 };
 pub use masking::{MASK, is_secret_name, mask_url, mask_value};
+pub use mcu_image_pack::{
+    BudgetHeadroom, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_IMAGE_PACK_VERIFY_VERSION,
+    MCU_OTA_BUNDLE_FORMAT, MCU_OTA_BUNDLE_VERSION, McuElfArtifactSummary, McuImagePackOptions,
+    McuImagePackVerifyReport, McuOtaBundleManifest, McuSymbolHygieneSummary, McuWebAssetMode,
+    McuWebBundleSummary, check_mcu_image_pack, evaluate_mcu_image_pack, firmware_mcu_image_pack,
+    render_mcu_ota_bundle_markdown, verify_mcu_image_pack_dir,
+};
 pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
@@ -181,7 +189,8 @@ pub use web_bundle::{
     WebAssetRecord, WebBundleManifest, WebBundleOptions, WebBundleVerifyReport,
     build_web_bundle_from_dir, build_web_bundle_with_options, canonical_mime_type,
     check_web_bundle, firmware_web_bundle, is_immutable_route, render_web_bundle_index_rs,
-    strong_etag_from_sha256, validate_web_bundle_manifest, verify_web_bundle_dir,
+    strong_etag_from_sha256, validate_web_bundle_manifest, verify_web_bundle_bytes,
+    verify_web_bundle_dir,
 };
 
 use daedalus::prelude::*;
@@ -216,7 +225,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 32] = [
+pub const NODES: [&NodeRecord; 34] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -244,6 +253,8 @@ pub const NODES: [&NodeRecord; 32] = [
     &fleet_policy::CHECK_FLEET_POLICY_NODE,
     &hardware_proof::REPORT_HARDWARE_PROOF_NODE,
     &hardware_proof::CHECK_HARDWARE_PROOF_NODE,
+    &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
+    &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
     &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,

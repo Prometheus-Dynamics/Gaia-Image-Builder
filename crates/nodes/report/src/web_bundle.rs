@@ -713,8 +713,25 @@ pub fn verify_web_bundle_dir(
 
     let man_bytes = std::fs::read(bundle_dir.join(MANIFEST_FILE))
         .map_err(|e| format!("reading `{MANIFEST_FILE}`: {e}"))?;
-    let manifest: WebBundleManifest = serde_json::from_slice(&man_bytes)
-        .map_err(|e| format!("parsing `{MANIFEST_FILE}`: {e}"))?;
+    let blob = std::fs::read(bundle_dir.join(ASSETS_FILE))
+        .map_err(|e| format!("reading `{ASSETS_FILE}`: {e}"))?;
+    let disk_index = std::fs::read_to_string(bundle_dir.join(INDEX_RS_FILE))
+        .map_err(|e| format!("reading `{INDEX_RS_FILE}`: {e}"))?;
+    let (_, report) = verify_web_bundle_bytes(&man_bytes, &blob, &disk_index, max_total_bytes)?;
+    Ok(report)
+}
+
+/// Pure in-memory fail-closed verifier for `web-bundle.json`, `assets.bin`, and
+/// `web_bundle_index.rs` bytes, returning the verified [`WebBundleManifest`] and
+/// [`WebBundleVerifyReport`].
+pub fn verify_web_bundle_bytes(
+    man_bytes: &[u8],
+    blob: &[u8],
+    disk_index: &str,
+    max_total_bytes: u64,
+) -> Result<(WebBundleManifest, WebBundleVerifyReport), String> {
+    let manifest: WebBundleManifest =
+        serde_json::from_slice(man_bytes).map_err(|e| format!("parsing `{MANIFEST_FILE}`: {e}"))?;
     if manifest.assets_file != ASSETS_FILE || manifest.index_rs_file != INDEX_RS_FILE {
         return Err(format!(
             "`{MANIFEST_FILE}` references unexpected filenames (`{}`, `{}`)",
@@ -723,8 +740,6 @@ pub fn verify_web_bundle_dir(
     }
     validate_web_bundle_manifest(&manifest)?;
 
-    let blob = std::fs::read(bundle_dir.join(ASSETS_FILE))
-        .map_err(|e| format!("reading `{ASSETS_FILE}`: {e}"))?;
     if blob.len() as u64 != manifest.total_bytes {
         return Err(format!(
             "`{ASSETS_FILE}` size mismatch (expected {} B, got {} B)",
@@ -739,14 +754,14 @@ pub fn verify_web_bundle_dir(
         ));
     }
 
-    let got_sha = Digest::of_bytes(&blob).hex();
+    let got_sha = Digest::of_bytes(blob).hex();
     if got_sha != manifest.assets_sha256 {
         return Err(format!(
             "`{ASSETS_FILE}` SHA-256 mismatch (expected {}, got {got_sha})",
             manifest.assets_sha256
         ));
     }
-    let got_crc = fmt_crc32c(crc32c(&blob));
+    let got_crc = fmt_crc32c(crc32c(blob));
     if got_crc != manifest.assets_crc32c {
         return Err(format!(
             "`{ASSETS_FILE}` CRC-32C mismatch (expected {}, got {got_crc})",
@@ -865,8 +880,6 @@ pub fn verify_web_bundle_dir(
         ));
     }
 
-    let disk_index = std::fs::read_to_string(bundle_dir.join(INDEX_RS_FILE))
-        .map_err(|e| format!("reading `{INDEX_RS_FILE}`: {e}"))?;
     let expected_index = render_web_bundle_index_rs(&manifest);
     if disk_index != expected_index {
         return Err(format!(
@@ -874,7 +887,7 @@ pub fn verify_web_bundle_dir(
         ));
     }
 
-    Ok(WebBundleVerifyReport {
+    let report = WebBundleVerifyReport {
         format: WEB_BUNDLE_VERIFY_FORMAT.into(),
         version: WEB_BUNDLE_VERIFY_VERSION,
         verified: true,
@@ -883,11 +896,12 @@ pub fn verify_web_bundle_dir(
         gzip_asset_count: manifest.gzip_asset_count,
         immutable_asset_count: manifest.immutable_asset_count,
         skipped_duplicate_count: manifest.skipped_duplicate_count,
-        spa_fallback: manifest.spa_fallback,
-        assets_sha256: manifest.assets_sha256,
-        assets_crc32c: manifest.assets_crc32c,
+        spa_fallback: manifest.spa_fallback.clone(),
+        assets_sha256: manifest.assets_sha256.clone(),
+        assets_crc32c: manifest.assets_crc32c.clone(),
         index_rs_verified: true,
-    })
+    };
+    Ok((manifest, report))
 }
 
 fn resolve_web_subdir(base: &Path, subdir: Option<&str>) -> Result<std::path::PathBuf, String> {

@@ -37,23 +37,25 @@ use gaia_report::{
     FlashManifestVerifyReport, FleetHtmlArtifacts, FleetMatrixReport, FleetPolicyReport,
     FleetSizeDiff, HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT,
     HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION, HardwareProofReport,
-    HardwareProofVerifyReport, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT,
-    OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogVerifyReport,
-    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
-    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseExtras,
-    ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
-    SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport, UsbMatch,
-    WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
-    WebBundleManifest, WebBundleVerifyReport, build_firmware_release, build_firmware_release_full,
-    build_firmware_release_with_extras, build_firmware_release_with_section_map,
-    build_flash_manifest_artifact, build_fleet_html, build_fleet_matrix,
-    build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle, check_clip_bundle,
-    check_flash_manifest, check_hardware_proof, check_ota_manifest, check_release_verify,
-    check_sbom, check_web_bundle, evaluate_fleet_policy, firmware_calibration_bundle,
-    firmware_clip_bundle, firmware_sbom, firmware_soak_summary, firmware_web_bundle,
-    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
-    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
-    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
+    HardwareProofVerifyReport, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_OTA_BUNDLE_FORMAT,
+    McuImagePackVerifyReport, McuOtaBundleManifest, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT,
+    OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog,
+    OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
+    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
+    ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
+    SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
+    UsbMatch, WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION,
+    WEB_BUNDLE_VERSION, WebBundleManifest, WebBundleVerifyReport, build_firmware_release,
+    build_firmware_release_full, build_firmware_release_with_extras,
+    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_html,
+    build_fleet_matrix, build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle,
+    check_clip_bundle, check_flash_manifest, check_hardware_proof, check_ota_manifest,
+    check_release_verify, check_sbom, check_web_bundle, evaluate_fleet_policy,
+    firmware_calibration_bundle, firmware_clip_bundle, firmware_sbom, firmware_soak_summary,
+    firmware_web_bundle, report_cargo_sbom, report_hardware_proof, report_release_diff,
+    report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
+    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
+    verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -9756,5 +9758,425 @@ recipe = "spa-web-bundle"
     assert!(
         stderr.contains("RFC 1952 gzip header magic"),
         "expected gzip magic error, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn mcu_image_pack_validates_budgets_symbol_hygiene_and_reproduces_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let gz = |tag: &[u8]| -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03];
+        out.extend_from_slice(tag);
+        out
+    };
+
+    // Helper to synthesize a valid little-endian ELF32 RISC-V binary with optional
+    // PSRAM section and optional forbidden symbols.
+    let make_elf = |text_sz: u32,
+                    rodata_sz: u32,
+                    data_sz: u32,
+                    bss_sz: u32,
+                    psram_sz: u32,
+                    syms: &[(&str, u32)]|
+     -> Vec<u8> {
+        let mut secs: Vec<(&str, u32, u32, u32, u32)> = vec![
+            (".text", 1, 0x6, 0x4200_0000, text_sz),
+            (".rodata", 1, 0x2, 0x3c00_0000, rodata_sz),
+            (".data", 1, 0x3, 0x3fc8_0000, data_sz),
+            (".bss", 8, 0x3, 0x3fc8_4000, bss_sz),
+        ];
+        if psram_sz > 0 {
+            secs.push((".psram.bss", 8, 0x3, 0x4800_0000, psram_sz));
+        }
+        let shstrtab_idx = (secs.len() + 1) as u16;
+        let strtab_idx = (secs.len() + 2) as u16;
+        let total_shnum = (secs.len() + 4) as u16;
+
+        let mut shstrtab = vec![0u8];
+        let mut sec_name_offs = Vec::with_capacity(secs.len());
+        for s in &secs {
+            sec_name_offs.push(shstrtab.len() as u32);
+            shstrtab.extend_from_slice(s.0.as_bytes());
+            shstrtab.push(0);
+        }
+        let shstrtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".shstrtab\0");
+        let strtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".strtab\0");
+        let symtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".symtab\0");
+
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 16];
+        for (name, sz) in syms {
+            let name_off = strtab.len() as u32;
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+            let mut ent = [0u8; 16];
+            ent[0..4].copy_from_slice(&name_off.to_le_bytes());
+            ent[4..8].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+            ent[8..12].copy_from_slice(&sz.to_le_bytes());
+            ent[12] = (1 << 4) | 2;
+            ent[14..16].copy_from_slice(&1u16.to_le_bytes());
+            symtab.extend_from_slice(&ent);
+        }
+
+        let mut out = vec![0u8; 52];
+        let mut sec_file_offs = Vec::with_capacity(secs.len());
+        for s in &secs {
+            if s.1 == 8 {
+                sec_file_offs.push(52u32);
+            } else {
+                let off = out.len() as u32;
+                sec_file_offs.push(off);
+                out.resize(out.len() + s.4 as usize, 0x13);
+            }
+        }
+        let shstrtab_off = out.len() as u32;
+        out.extend_from_slice(&shstrtab);
+        let strtab_off = out.len() as u32;
+        out.extend_from_slice(&strtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let symtab_off = out.len() as u32;
+        out.extend_from_slice(&symtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+
+        let shoff = out.len() as u32;
+        let push_shdr = |buf: &mut Vec<u8>,
+                         name: u32,
+                         kind: u32,
+                         flags: u32,
+                         addr: u32,
+                         offset: u32,
+                         size: u32,
+                         link: u32,
+                         entsize: u32| {
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&kind.to_le_bytes());
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&addr.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&size.to_le_bytes());
+            buf.extend_from_slice(&link.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (i, s) in secs.iter().enumerate() {
+            push_shdr(
+                &mut out,
+                sec_name_offs[i],
+                s.1,
+                s.2,
+                s.3,
+                sec_file_offs[i],
+                s.4,
+                0,
+                0,
+            );
+        }
+        push_shdr(
+            &mut out,
+            shstrtab_name_off,
+            3,
+            0,
+            0,
+            shstrtab_off,
+            shstrtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            strtab_name_off,
+            3,
+            0,
+            0,
+            strtab_off,
+            strtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            symtab_name_off,
+            2,
+            0,
+            0,
+            symtab_off,
+            symtab.len() as u32,
+            u32::from(strtab_idx),
+            16,
+        );
+
+        out[0..4].copy_from_slice(b"\x7fELF");
+        out[4] = 1;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&243u16.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&shoff.to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes());
+        out[46..48].copy_from_slice(&40u16.to_le_bytes());
+        out[48..50].copy_from_slice(&total_shnum.to_le_bytes());
+        out[50..52].copy_from_slice(&shstrtab_idx.to_le_bytes());
+        out
+    };
+
+    // Component layout: firmware ELF + precompressed SPA dist/.
+    let files_dir = root.join("components/device/files");
+    let dist_dir = files_dir.join("dist");
+    std::fs::create_dir_all(dist_dir.join("_app/immutable/entry")).expect("mkdir dist");
+    std::fs::write(
+        files_dir.join("firmware.elf"),
+        make_elf(65536, 16384, 2048, 8192, 0, &[("run_pipeline", 512)]),
+    )
+    .expect("w elf");
+    std::fs::write(dist_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
+    std::fs::write(dist_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
+    std::fs::write(dist_dir.join("index.html.br"), b"skip-br").expect("w html.br");
+    std::fs::write(
+        dist_dir.join("_app/immutable/entry/app.js"),
+        "export const ok = 1;\n",
+    )
+    .expect("w js");
+    std::fs::write(
+        dist_dir.join("_app/immutable/entry/app.js.gz"),
+        gz(&vec![b'A'; 4096]),
+    )
+    .expect("w js.gz");
+    std::fs::write(dist_dir.join("_app/immutable/entry/app.js.br"), b"skip-br").expect("w js.br");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/mcu-pack-proof.toml"),
+        r#"version = 1
+name = "mcu-pack-proof"
+description = "Zero-external-tool MCU ELF + web-bundle pack, verify, and fleet-policy gate."
+
+[stages]
+pick_elf = "gaia.tree.pick"
+art_elf = "gaia.tree.artifact"
+web = "gaia.firmware.web-bundle"
+web_verify = "gaia.check.web-bundle"
+pack = "gaia.firmware.mcu-image-pack"
+pack_verify = "gaia.check.mcu-image-pack"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_elf.path" = "firmware.elf"
+"art_elf.kind" = "elf"
+"web.subdir" = "dist"
+"web.max_total_bytes" = 65536
+"web.prefer_gzip" = true
+"web.spa_fallback" = ""
+"web_verify.max_total_bytes" = 65536
+"pack.profile" = "compact-4m"
+"pack.web_mode" = "paired"
+"pack.total_flash_budget_bytes" = 262144
+"pack.app_flash_budget_bytes" = 196608
+"pack.web_flash_budget_bytes" = 65536
+"pack.sram_budget_bytes" = 65536
+"pack.psram_budget_bytes" = 0
+"pack.symbol_profiles" = "no-soft-f64,no-u64-div"
+"pack.fail_on_violation" = true
+"pack_verify.max_total_flash_bytes" = 262144
+"pack_verify.max_sram_bytes" = 65536
+"pack_verify.max_psram_bytes" = 0
+"pack_verify.required_symbol_profiles" = "no-soft-f64,no-u64-div"
+"policy.product" = "mcu-pack-proof"
+"policy.required_formats" = "gaia.web-bundle-verify,gaia.mcu-image-pack-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_elf.tree"
+to = "art_elf.tree"
+
+[[connects]]
+from = "web.bundle"
+to = "web_verify.bundle"
+
+[[connects]]
+from = "art_elf.artifact"
+to = "pack.elf"
+
+[[connects]]
+from = "web.bundle"
+to = "pack.web_bundle"
+
+[[connects]]
+from = "pack.bundle"
+to = "pack_verify.bundle"
+
+[[connects]]
+from = "web_verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "pack_verify.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick_elf.tree", "web.assets"]
+
+[outputs]
+ota_manifest = "pack.manifest"
+ota_summary = "pack.summary"
+pack_verify_report = "pack_verify.report"
+policy_report = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-pack-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "mcu-pack-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+    for key in [
+        "mcu.ota_manifest",
+        "mcu.ota_summary",
+        "mcu.pack_verify_report",
+        "mcu.policy_report",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let man: McuOtaBundleManifest = serde_json::from_slice(
+        &std::fs::read(&out_a["mcu.ota_manifest"]).expect("read ota_manifest"),
+    )
+    .expect("parse ota_manifest");
+    assert_eq!(man.format, MCU_OTA_BUNDLE_FORMAT);
+    assert!(man.passed);
+    assert_eq!(man.profile, "compact-4m");
+    assert_eq!(man.elf.flash_bytes, 65536 + 16384 + 2048);
+    assert_eq!(man.web_bundle.total_bytes, (10 + 8) + (10 + 4096));
+    assert_eq!(
+        man.flash_total.used_bytes,
+        man.elf.flash_bytes + man.web_bundle.total_bytes
+    );
+    assert_eq!(
+        man.flash_total.headroom_bytes,
+        Some(262144 - man.flash_total.used_bytes as i64)
+    );
+    assert!(man.symbol_hygiene.passed);
+
+    let ver: McuImagePackVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["mcu.pack_verify_report"]).expect("read verify"),
+    )
+    .expect("parse verify");
+    assert_eq!(ver.format, MCU_IMAGE_PACK_VERIFY_FORMAT);
+    assert!(ver.verified);
+    assert!(ver.symbol_hygiene_passed);
+    assert!(ver.web_bundle_verified);
+    assert!(ver.summary_md_verified);
+
+    let pol: FleetPolicyReport =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.policy_report"]).expect("read policy"))
+            .expect("parse policy");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 2);
+
+    // Fail-closed: injecting a forbidden soft-f64 symbol (__adddf3) rejects the build.
+    std::fs::write(
+        files_dir.join("firmware.elf"),
+        make_elf(
+            65536,
+            16384,
+            2048,
+            8192,
+            0,
+            &[("run_pipeline", 512), ("__adddf3", 128)],
+        ),
+    )
+    .expect("w bad sym elf");
+    let bad = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad-sym"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run bad sym build");
+    assert!(
+        !bad.status.success(),
+        "forbidden __adddf3 symbol must fail closed"
+    );
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("__adddf3"),
+        "expected __adddf3 in failure output:\n{stderr}"
     );
 }

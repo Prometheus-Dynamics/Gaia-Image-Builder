@@ -1172,6 +1172,7 @@ dependencies = [
  "gaia-compress",
  "gaia-lock",
  "gaia-sign",
+ "gaia-size",
  "gaia-source-files",
  "gaia-source-git",
  "gaia-source-oci",
