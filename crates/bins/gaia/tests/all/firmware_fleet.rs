@@ -5513,6 +5513,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6396,6 +6397,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7398,6 +7400,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9097,6 +9100,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12459,6 +12463,113 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("work scheduler json"),
     )
     .expect("w work scheduler");
+    std::fs::write(
+        files_dir.join("fleet-beacons.json"),
+        r#"{
+  "online_nodes": 3,
+  "stale_nodes": 0,
+  "ok_nodes": 3,
+  "warn_nodes": 0,
+  "degraded_nodes": 0,
+  "critical_nodes": 0,
+  "worst_overall": "ok",
+  "worst_node_hash": 287454020,
+  "worst_loop_max_us": 16800,
+  "worst_det_max_us": 6200,
+  "fleet_health_score_permille": 1000,
+  "total_beacons_ingested": 360,
+  "total_seq_gaps": 0,
+  "total_out_of_order": 0,
+  "decode_errors": 0,
+  "stale_evictions": 0,
+  "loop_max_us": {
+    "samples": 3,
+    "avg": 15200,
+    "p50": 15200,
+    "p90": 16800,
+    "p99": 16800,
+    "max": 16800
+  },
+  "temp_c_x10": {
+    "samples": 3,
+    "avg": 510,
+    "p50": 510,
+    "p90": 545,
+    "p99": 545,
+    "max": 545
+  },
+  "nodes": [
+    {
+      "node_id_hash": 287454020,
+      "stale": false,
+      "age_ms": 120,
+      "seq": 120,
+      "beacons_received": 120,
+      "seq_gaps": 0,
+      "out_of_order": 0,
+      "overall_verdict": "ok",
+      "health_score_permille": 1000,
+      "active_subsystem_mask": 65535,
+      "verdict_packed": 0,
+      "fps_x10": 600,
+      "det_p50_us": 4800,
+      "det_max_us": 6200,
+      "loop_p50_us": 14000,
+      "loop_p99_us": 16200,
+      "loop_max_us": 16800,
+      "temp_c_x10": 545,
+      "sram_util_permille": 520,
+      "active_tags": 3
+    },
+    {
+      "node_id_hash": 573785173,
+      "stale": false,
+      "age_ms": 90,
+      "seq": 120,
+      "beacons_received": 120,
+      "seq_gaps": 0,
+      "out_of_order": 0,
+      "overall_verdict": "ok",
+      "health_score_permille": 1000,
+      "active_subsystem_mask": 65535,
+      "verdict_packed": 0,
+      "fps_x10": 600,
+      "det_p50_us": 4500,
+      "det_max_us": 5600,
+      "loop_p50_us": 13500,
+      "loop_p99_us": 14900,
+      "loop_max_us": 15200,
+      "temp_c_x10": 510,
+      "sram_util_permille": 480,
+      "active_tags": 2
+    },
+    {
+      "node_id_hash": 860116326,
+      "stale": false,
+      "age_ms": 110,
+      "seq": 120,
+      "beacons_received": 120,
+      "seq_gaps": 0,
+      "out_of_order": 0,
+      "overall_verdict": "ok",
+      "health_score_permille": 1000,
+      "active_subsystem_mask": 65535,
+      "verdict_packed": 0,
+      "fps_x10": 600,
+      "det_p50_us": 4200,
+      "det_max_us": 5100,
+      "loop_p50_us": 12800,
+      "loop_p99_us": 13400,
+      "loop_max_us": 13600,
+      "temp_c_x10": 475,
+      "sram_util_permille": 450,
+      "active_tags": 2
+    }
+  ]
+}
+"#,
+    )
+    .expect("w fleet beacons");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12666,12 +12777,15 @@ partition_spec = '''{part_spec}'''
         "mcu.work_scheduler_report",
         "mcu.work_scheduler_summary",
         "mcu.work_scheduler_verify",
+        "mcu.fleet_beacons_report",
+        "mcu.fleet_beacons_summary",
+        "mcu.fleet_beacons_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 115);
+    assert_eq!(repro_keys.len(), 118);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12683,8 +12797,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 37);
-    assert_eq!(pol.total_gates, 37);
+    assert_eq!(pol.passed_gates, 38);
+    assert_eq!(pol.total_gates, 38);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12781,7 +12895,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (37/37)"), "{html}");
+    assert!(html.contains("POLICY PASS (38/38)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12839,6 +12953,13 @@ partition_spec = '''{part_spec}'''
         html.contains("SCHED: PASS (balanced, 0 ovr, def p99 1f/max 2f, ewma 2200 us, 6 col)"),
         "{html}"
     );
+    assert!(
+        html.contains(
+            "BEACONS: PASS (ok, 3 online/0 stale, score 100.0%, loop 16800 us, det 6200 us, 0 crit)"
+        ),
+        "{html}"
+    );
+    assert!(html.contains("MCU Fleet Health Beacons Gate"));
     assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
     assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
     assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
@@ -21101,6 +21222,427 @@ recipe = "work-scheduler-proof"
     bad_min["headroom_us"]["min"] = serde_json::json!(1000);
     std::fs::write(
         files_dir.join("work-scheduler.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_fleet_beacons_gate_reproduces_and_fails_closed_under_empty_path() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_beacons: serde_json::Value = serde_json::from_str(
+        r#"{
+        "online_nodes": 3,
+        "stale_nodes": 0,
+        "ok_nodes": 3,
+        "warn_nodes": 0,
+        "degraded_nodes": 0,
+        "critical_nodes": 0,
+        "worst_overall": "ok",
+        "worst_node_hash": 287454020,
+        "worst_loop_max_us": 16800,
+        "worst_det_max_us": 6200,
+        "fleet_health_score_permille": 1000,
+        "total_beacons_ingested": 360,
+        "total_seq_gaps": 0,
+        "total_out_of_order": 0,
+        "decode_errors": 0,
+        "stale_evictions": 0,
+        "loop_max_us": {
+            "samples": 3,
+            "avg": 15200,
+            "p50": 15200,
+            "p90": 16800,
+            "p99": 16800,
+            "max": 16800
+        },
+        "temp_c_x10": {
+            "samples": 3,
+            "avg": 510,
+            "p50": 510,
+            "p90": 545,
+            "p99": 545,
+            "max": 545
+        },
+        "nodes": [
+            {
+                "node_id_hash": 287454020,
+                "stale": false,
+                "age_ms": 120,
+                "seq": 120,
+                "beacons_received": 120,
+                "seq_gaps": 0,
+                "out_of_order": 0,
+                "overall_verdict": "ok",
+                "health_score_permille": 1000,
+                "active_subsystem_mask": 65535,
+                "verdict_packed": 0,
+                "fps_x10": 600,
+                "det_p50_us": 4800,
+                "det_max_us": 6200,
+                "loop_p50_us": 14000,
+                "loop_p99_us": 16200,
+                "loop_max_us": 16800,
+                "temp_c_x10": 545,
+                "sram_util_permille": 520,
+                "active_tags": 3
+            },
+            {
+                "node_id_hash": 573785173,
+                "stale": false,
+                "age_ms": 90,
+                "seq": 120,
+                "beacons_received": 120,
+                "seq_gaps": 0,
+                "out_of_order": 0,
+                "overall_verdict": "ok",
+                "health_score_permille": 1000,
+                "active_subsystem_mask": 65535,
+                "verdict_packed": 0,
+                "fps_x10": 600,
+                "det_p50_us": 4500,
+                "det_max_us": 5600,
+                "loop_p50_us": 13500,
+                "loop_p99_us": 14900,
+                "loop_max_us": 15200,
+                "temp_c_x10": 510,
+                "sram_util_permille": 480,
+                "active_tags": 2
+            },
+            {
+                "node_id_hash": 860116326,
+                "stale": false,
+                "age_ms": 110,
+                "seq": 120,
+                "beacons_received": 120,
+                "seq_gaps": 0,
+                "out_of_order": 0,
+                "overall_verdict": "ok",
+                "health_score_permille": 1000,
+                "active_subsystem_mask": 65535,
+                "verdict_packed": 0,
+                "fps_x10": 600,
+                "det_p50_us": 4200,
+                "det_max_us": 5100,
+                "loop_p50_us": 12800,
+                "loop_p99_us": 13400,
+                "loop_max_us": 13600,
+                "temp_c_x10": 475,
+                "sram_util_permille": 450,
+                "active_tags": 2
+            }
+        ]
+    }"#,
+    )
+    .expect("good_beacons json");
+    std::fs::write(
+        files_dir.join("fleet-beacons.json"),
+        serde_json::to_vec_pretty(&good_beacons).expect("ser good beacons"),
+    )
+    .expect("w good beacons");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/fleet-beacons-proof.toml"),
+        r#"version = 1
+name = "fleet-beacons-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-fleet-beacons-gate"
+verify = "gaia.check.mcu-fleet-beacons-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "fleet-beacons.json"
+"art.kind" = "report"
+"gate.product" = "beacons-unit"
+"gate.required_online_nodes" = 2
+"gate.required_fleet_health_score_permille" = 900
+"gate.max_worst_loop_max_us" = 33333
+"gate.max_worst_det_max_us" = 12000
+"gate.require_zero_critical_nodes" = true
+"gate.fail_on_violation" = true
+"verify.required_online_nodes" = 2
+"verify.required_fleet_health_score_permille" = 900
+"verify.max_worst_loop_max_us" = 33333
+"verify.max_worst_det_max_us" = 12000
+"verify.require_zero_critical_nodes" = true
+"policy.product" = "beacons-unit"
+"policy.required_formats" = "gaia.mcu-fleet-beacons-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "fleet-beacons-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "beacons"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "fleet-beacons-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Verbatim Daedalus /v1/fleet/beacons JSON reproduces byte-for-byte across fresh stores under PATH="".
+    let s1 = root.join("store-a");
+    let s2 = root.join("store-b");
+    let r1 = run(&s1);
+    assert!(
+        r1.status.success(),
+        "clean fleet-beacons gate failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let r2 = run(&s2);
+    assert!(
+        r2.status.success(),
+        "second fleet-beacons gate failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out1 = parse_map(&r1.stdout);
+    let out2 = parse_map(&r2.stdout);
+    for key in [
+        "beacons.report",
+        "beacons.summary",
+        "beacons.verify",
+        "beacons.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out1[key]).expect("ra"),
+            std::fs::read(&out2[key]).expect("rb"),
+            "{key} must reproduce byte-for-byte under PATH=\"\""
+        );
+    }
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out1["beacons.verify"]).expect("rv")).expect("pv");
+    assert_eq!(ver_json["format"], "gaia.mcu-fleet-beacons-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_overall"], "ok");
+    assert_eq!(ver_json["floor_online_nodes"], 3);
+    assert_eq!(ver_json["total_online_nodes"], 3);
+    assert_eq!(ver_json["total_stale_nodes"], 0);
+    assert_eq!(ver_json["total_critical_nodes"], 0);
+    assert_eq!(ver_json["floor_fleet_health_score_permille"], 1000);
+    assert_eq!(ver_json["worst_loop_max_us"], 16800);
+    assert_eq!(ver_json["worst_det_max_us"], 6200);
+    assert_eq!(ver_json["worst_temp_max_c_x10"], 545);
+
+    // 2. Fail-closed on all 5 fleet-beacons policy thresholds.
+    let bad_pol: serde_json::Value = serde_json::from_str(
+        r#"{
+        "online_nodes": 1,
+        "stale_nodes": 1,
+        "ok_nodes": 0,
+        "warn_nodes": 0,
+        "degraded_nodes": 0,
+        "critical_nodes": 1,
+        "worst_overall": "critical",
+        "worst_node_hash": 287454020,
+        "worst_loop_max_us": 42000,
+        "worst_det_max_us": 15500,
+        "fleet_health_score_permille": 450,
+        "total_beacons_ingested": 20,
+        "total_seq_gaps": 0,
+        "total_out_of_order": 0,
+        "decode_errors": 0,
+        "stale_evictions": 0,
+        "loop_max_us": {
+            "samples": 1,
+            "avg": 42000,
+            "p50": 42000,
+            "p90": 42000,
+            "p99": 42000,
+            "max": 42000
+        },
+        "temp_c_x10": {
+            "samples": 1,
+            "avg": 815,
+            "p50": 815,
+            "p90": 815,
+            "p99": 815,
+            "max": 815
+        },
+        "nodes": [
+            {
+                "node_id_hash": 287454020,
+                "stale": false,
+                "age_ms": 120,
+                "seq": 10,
+                "beacons_received": 10,
+                "seq_gaps": 0,
+                "out_of_order": 0,
+                "overall_verdict": "critical",
+                "health_score_permille": 450,
+                "active_subsystem_mask": 65535,
+                "verdict_packed": 3,
+                "fps_x10": 238,
+                "det_p50_us": 11000,
+                "det_max_us": 15500,
+                "loop_p50_us": 36000,
+                "loop_p99_us": 41000,
+                "loop_max_us": 42000,
+                "temp_c_x10": 815,
+                "sram_util_permille": 910,
+                "active_tags": 1
+            },
+            {
+                "node_id_hash": 573785173,
+                "stale": true,
+                "age_ms": 9500,
+                "seq": 10,
+                "beacons_received": 10,
+                "seq_gaps": 0,
+                "out_of_order": 0,
+                "overall_verdict": "ok",
+                "health_score_permille": 1000,
+                "active_subsystem_mask": 65535,
+                "verdict_packed": 0,
+                "fps_x10": 600,
+                "det_p50_us": 4500,
+                "det_max_us": 5600,
+                "loop_p50_us": 13500,
+                "loop_p99_us": 14900,
+                "loop_max_us": 15200,
+                "temp_c_x10": 510,
+                "sram_util_permille": 480,
+                "active_tags": 2
+            }
+        ]
+    }"#,
+    )
+    .expect("bad_pol json");
+    std::fs::write(
+        files_dir.join("fleet-beacons.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violation must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(err_pol.contains("required_online_nodes"), "{err_pol}");
+    assert!(
+        err_pol.contains("required_fleet_health_score_permille"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("max_worst_loop_max_us"), "{err_pol}");
+    assert!(err_pol.contains("max_worst_det_max_us"), "{err_pol}");
+    assert!(err_pol.contains("require_zero_critical_nodes"), "{err_pol}");
+
+    // 3. Fail-closed on non-monotonic signed temp_c_x10 window.
+    let mut bad_win = good_beacons.clone();
+    bad_win["temp_c_x10"]["p90"] = serde_json::json!(600);
+    std::fs::write(
+        files_dir.join("fleet-beacons.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic window must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on count invariant contradiction (reported verdict counts != online nodes).
+    let mut bad_cnt = good_beacons.clone();
+    bad_cnt["ok_nodes"] = serde_json::json!(2);
+    std::fs::write(
+        files_dir.join("fleet-beacons.json"),
+        serde_json::to_vec_pretty(&bad_cnt).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-cnt"));
+    assert!(!res.status.success(), "count contradiction must fail");
+    let err_cnt = String::from_utf8_lossy(&res.stderr);
+    assert!(err_cnt.contains("contradict online nodes"), "{err_cnt}");
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_beacons;
+    bad_min["loop_max_us"]["min"] = serde_json::json!(12000);
+    std::fs::write(
+        files_dir.join("fleet-beacons.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 41;
+const RECIPE_VERSION: u32 = 42;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -236,6 +236,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_dma_contention_gate: Option<&'a Value>,
     pub mcu_health_rollup_gate: Option<&'a Value>,
     pub mcu_work_scheduler_gate: Option<&'a Value>,
+    pub mcu_fleet_beacons_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1450,6 +1451,48 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">SCHED: {txt} ({}, {ovr} ovr, def p99 {p99}f/max {max_d}f, ewma {ewma} us, {col} col)</span> ",
             escape_html(health),
+        );
+    }
+    if let Some(fb) = inputs.mcu_fleet_beacons_gate {
+        let ok = fb.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fb.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let overall = fb
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let online = fb
+            .get("floor_online_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = fb
+            .get("total_stale_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let score = fb
+            .get("floor_fleet_health_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lp = fb
+            .get("worst_loop_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dt = fb
+            .get("worst_det_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = fb
+            .get("total_critical_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">BEACONS: {txt} ({}, {online} online/{stale} stale, score {}, loop {lp} us, det {dt} us, {crit} crit)</span> ",
+            escape_html(overall),
+            escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(
+                score
+            )),
         );
     }
     out.push_str("</div></header>\n");
@@ -6662,6 +6705,220 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ar) MCU Fleet Health Beacons Gate
+    if let Some(fb) = inputs.mcu_fleet_beacons_gate {
+        let ok = fb.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fb.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let overall = fb
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let online = fb
+            .get("total_online_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = fb
+            .get("total_stale_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ok_n = fb
+            .get("total_ok_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let warn_n = fb
+            .get("total_warn_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg_n = fb
+            .get("total_degraded_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit_n = fb
+            .get("total_critical_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let score = fb
+            .get("floor_fleet_health_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lp = fb
+            .get("worst_loop_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dt = fb
+            .get("worst_det_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let temp_max = fb
+            .get("worst_temp_max_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(crate::mcu_fleet_beacons_gate::BEACON_TEMP_NA_X10);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU Fleet Health Beacons Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Overall <code>{}</code> &middot; Nodes <strong>{online} online / {stale} stale</strong> (OK/W/D/C <strong>{ok_n}/{warn_n}/{deg_n}/{crit_n}</strong>) &middot; Score Floor <strong>{}</strong> &middot; Loop MAX <strong>{lp} us</strong> &middot; Det MAX <strong>{dt} us</strong> &middot; Temp MAX <strong>{}</strong></p>",
+            escape_html(overall),
+            escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(
+                score
+            )),
+            escape_html(&crate::mcu_fleet_beacons_gate::fmt_beacon_temp_c_x10(
+                temp_max
+            )),
+        );
+        if let Some(targets) = fb.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th class=\"num\">Online/Stale</th><th class=\"num\">OK/W/D/C</th><th class=\"num\">Score</th><th>Worst Node</th><th class=\"num\">Loop p50/p99/max (us)</th><th class=\"num\">Det max (us)</th><th class=\"num\">Temp p50/max</th><th class=\"num\">Gaps/OOO/Err</th><th>Status</th></tr></thead><tbody>\n");
+            let mut has_nodes = false;
+            for t in targets {
+                let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tov = t
+                    .get("worst_overall")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let ton = t.get("online_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tst = t.get("stale_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tok_n = t.get("ok_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tw_n = t.get("warn_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let td_n = t.get("degraded_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tc_n = t.get("critical_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tsc = t
+                    .get("fleet_health_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let whash = t
+                    .get("worst_node_hash_hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("0x00000000");
+                let lp50 = t
+                    .pointer("/loop_max_us/p50")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let lp99 = t
+                    .pointer("/loop_max_us/p99")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let lpmax = t
+                    .pointer("/loop_max_us/max")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dmax = t
+                    .get("worst_det_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp50 = t
+                    .pointer("/temp_c_x10/p50")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(crate::mcu_fleet_beacons_gate::BEACON_TEMP_NA_X10);
+                let tpmax = t
+                    .pointer("/temp_c_x10/max")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(crate::mcu_fleet_beacons_gate::BEACON_TEMP_NA_X10);
+                let gaps = t.get("total_seq_gaps").and_then(Value::as_u64).unwrap_or(0);
+                let ooo = t
+                    .get("total_out_of_order")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let derr = t.get("decode_errors").and_then(Value::as_u64).unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                if t.get("nodes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|n| !n.is_empty())
+                {
+                    has_nodes = true;
+                }
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{ton}/{tst}</td><td class=\"num\">{tok_n}/{tw_n}/{td_n}/{tc_n}</td><td class=\"num\">{}</td><td><code>{}</code></td><td class=\"num\">{lp50}/{lp99}/{lpmax}</td><td class=\"num\">{dmax}</td><td class=\"num\">{} / {}</td><td class=\"num\">{gaps}/{ooo}/{derr}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(tov),
+                    escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(tsc)),
+                    escape_html(whash),
+                    escape_html(&crate::mcu_fleet_beacons_gate::fmt_beacon_temp_c_x10(tp50)),
+                    escape_html(&crate::mcu_fleet_beacons_gate::fmt_beacon_temp_c_x10(tpmax)),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            if has_nodes {
+                out.push_str("<table><thead><tr><th>Target</th><th>Node Hash</th><th>State</th><th class=\"num\">Age (ms)</th><th>Verdict</th><th class=\"num\">Score</th><th>Mask</th><th class=\"num\">FPS</th><th class=\"num\">Loop p50/p99/max (us)</th><th class=\"num\">Det p50/max (us)</th><th class=\"num\">Temp</th><th class=\"num\">SRAM</th><th class=\"num\">Seq/Rx/Gaps</th></tr></thead><tbody>\n");
+                for t in targets {
+                    let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                    if let Some(nodes) = t.get("nodes").and_then(Value::as_array) {
+                        for n in nodes {
+                            let nhash = n
+                                .get("node_id_hash_hex")
+                                .and_then(Value::as_str)
+                                .unwrap_or("0x00000000");
+                            let stale = n.get("stale").and_then(Value::as_bool).unwrap_or(false);
+                            let age = n.get("age_ms").and_then(Value::as_u64).unwrap_or(0);
+                            let verd = n
+                                .get("overall_verdict")
+                                .and_then(Value::as_str)
+                                .unwrap_or("?");
+                            let sc = n
+                                .get("health_score_permille")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let mask = n
+                                .get("active_subsystem_mask_hex")
+                                .and_then(Value::as_str)
+                                .unwrap_or("0xffff");
+                            let fps = n.get("fps_x10").and_then(Value::as_u64).unwrap_or(0);
+                            let lp50 = n.get("loop_p50_us").and_then(Value::as_u64).unwrap_or(0);
+                            let lp99 = n.get("loop_p99_us").and_then(Value::as_u64).unwrap_or(0);
+                            let lpmax = n.get("loop_max_us").and_then(Value::as_u64).unwrap_or(0);
+                            let dp50 = n.get("det_p50_us").and_then(Value::as_u64).unwrap_or(0);
+                            let dmax = n.get("det_max_us").and_then(Value::as_u64).unwrap_or(0);
+                            let tc = n
+                                .get("temp_c_x10")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(crate::mcu_fleet_beacons_gate::BEACON_TEMP_NA_X10);
+                            let sram = n
+                                .get("sram_util_permille")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let seq = n.get("seq").and_then(Value::as_u64).unwrap_or(0);
+                            let rx = n
+                                .get("beacons_received")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let gaps = n.get("seq_gaps").and_then(Value::as_u64).unwrap_or(0);
+                            let vcls = match verd {
+                                "ok" => "pass",
+                                "warn" => "warn",
+                                _ => "fail",
+                            };
+                            let _ = writeln!(
+                                out,
+                                "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"num\">{age}</td><td><span class=\"pill {vcls}\">{}</span></td><td class=\"num\">{}</td><td><code>{}</code></td><td class=\"num\">{}.{}</td><td class=\"num\">{lp50}/{lp99}/{lpmax}</td><td class=\"num\">{dp50}/{dmax}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{seq}/{rx}/{gaps}</td></tr>",
+                                escape_html(label),
+                                escape_html(nhash),
+                                if stale { "stale" } else { "online" },
+                                escape_html(verd),
+                                escape_html(
+                                    &crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(sc)
+                                ),
+                                escape_html(mask),
+                                fps / 10,
+                                fps % 10,
+                                escape_html(&crate::mcu_fleet_beacons_gate::fmt_beacon_temp_c_x10(
+                                    tc
+                                )),
+                                escape_html(
+                                    &crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(sram)
+                                ),
+                            );
+                        }
+                    }
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -6740,7 +6997,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_core_balance_gate,
         mcu_dma_contention_gate,
         mcu_health_rollup_gate,
-        mcu_work_scheduler_gate
+        mcu_work_scheduler_gate,
+        mcu_fleet_beacons_gate
     ),
     outputs(html)
 )]
@@ -6797,6 +7055,7 @@ pub fn report_release_html(
     mcu_dma_contention_gate: Option<&Artifact>,
     mcu_health_rollup_gate: Option<&Artifact>,
     mcu_work_scheduler_gate: Option<&Artifact>,
+    mcu_fleet_beacons_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -6863,6 +7122,7 @@ pub fn report_release_html(
     let dma_obj = opt_obj("mcu_dma_contention_gate", mcu_dma_contention_gate)?;
     let rol_obj = opt_obj("mcu_health_rollup_gate", mcu_health_rollup_gate)?;
     let ws_obj = opt_obj("mcu_work_scheduler_gate", mcu_work_scheduler_gate)?;
+    let fb_obj = opt_obj("mcu_fleet_beacons_gate", mcu_fleet_beacons_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -7011,6 +7271,9 @@ pub fn report_release_html(
     }
     if let Some(o) = ws_obj {
         key = key.input("mcu_work_scheduler_gate", o.digest);
+    }
+    if let Some(o) = fb_obj {
+        key = key.input("mcu_fleet_beacons_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -7720,6 +7983,15 @@ pub fn report_release_html(
                 crate::mcu_work_scheduler_gate::reject_work_scheduler_forbidden_min_keys(ws, "")
                     .map_err(fail)?;
             }
+            let fb_val = load_checked_json(
+                "mcu_fleet_beacons_gate",
+                fb_obj,
+                "gaia.mcu-fleet-beacons-gate",
+            )?;
+            if let Some(ref fb) = fb_val {
+                crate::mcu_fleet_beacons_gate::reject_fleet_beacons_forbidden_min_keys(fb, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -7782,6 +8054,7 @@ pub fn report_release_html(
                 mcu_dma_contention_gate: dma_val.as_ref(),
                 mcu_health_rollup_gate: rol_val.as_ref(),
                 mcu_work_scheduler_gate: ws_val.as_ref(),
+                mcu_fleet_beacons_gate: fb_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -9141,6 +9414,54 @@ mod tests {
                 )
                 .expect("work scheduler json"),
             ),
+            mcu_fleet_beacons_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-fleet-beacons-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "verified": true,
+                        "worst_overall": "ok",
+                        "floor_online_nodes": 3,
+                        "total_online_nodes": 3,
+                        "total_stale_nodes": 0,
+                        "total_ok_nodes": 3,
+                        "total_warn_nodes": 0,
+                        "total_degraded_nodes": 0,
+                        "total_critical_nodes": 0,
+                        "floor_fleet_health_score_permille": 1000,
+                        "worst_loop_max_us": 16800,
+                        "worst_det_max_us": 6200,
+                        "worst_temp_max_c_x10": 545,
+                        "total_seq_gaps": 0,
+                        "total_out_of_order": 0,
+                        "total_decode_errors": 0,
+                        "targets": [{
+                            "label": "target-0",
+                            "online_nodes": 3,
+                            "stale_nodes": 0,
+                            "ok_nodes": 3,
+                            "warn_nodes": 0,
+                            "degraded_nodes": 0,
+                            "critical_nodes": 0,
+                            "worst_overall": "ok",
+                            "worst_node_hash": 287454020,
+                            "worst_node_hash_hex": "0x11223344",
+                            "worst_loop_max_us": 16800,
+                            "worst_det_max_us": 6200,
+                            "fleet_health_score_permille": 1000,
+                            "loop_max_us": { "samples": 3, "avg": 15200, "p50": 15200, "p90": 16800, "p99": 16800, "max": 16800 },
+                            "temp_c_x10": { "samples": 3, "avg": 510, "p50": 510, "p90": 545, "p99": 545, "max": 545 },
+                            "nodes": [
+                                { "node_id_hash": 287454020, "node_id_hash_hex": "0x11223344", "stale": false, "age_ms": 120, "seq": 120, "beacons_received": 120, "seq_gaps": 0, "out_of_order": 0, "overall_verdict": "ok", "health_score_permille": 1000, "active_subsystem_mask": 65535, "active_subsystem_mask_hex": "0xffff", "verdict_packed": 0, "fps_x10": 600, "det_p50_us": 4800, "det_max_us": 6200, "loop_p50_us": 14000, "loop_p99_us": 16200, "loop_max_us": 16800, "temp_c_x10": 545, "sram_util_permille": 520, "active_tags": 3 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("fleet beacons json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -9197,6 +9518,10 @@ mod tests {
         assert!(
             html.contains("SCHED: PASS (balanced, 0 ovr, def p99 1f/max 2f, ewma 2200 us, 6 col)")
         );
+        assert!(html.contains(
+            "BEACONS: PASS (ok, 3 online/0 stale, score 100.0%, loop 16800 us, det 6200 us, 0 crit)"
+        ));
+        assert!(html.contains("MCU Fleet Health Beacons Gate"));
         assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
         assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
         assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
@@ -9373,6 +9698,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

@@ -41,6 +41,7 @@ mod mcu_clock_sync_gate;
 mod mcu_core_balance_gate;
 mod mcu_dma_contention_gate;
 mod mcu_exposure_gate;
+mod mcu_fleet_beacons_gate;
 mod mcu_fleet_manifest;
 mod mcu_fleet_peers_gate;
 mod mcu_frame_budget_gate;
@@ -218,6 +219,16 @@ pub use mcu_exposure_gate::{
     McuExposureGateVerifyReport, McuExposureRow, check_mcu_exposure_gate,
     evaluate_mcu_exposure_gate, reject_exposure_forbidden_min_keys,
     render_mcu_exposure_gate_markdown, report_mcu_exposure_gate, verify_mcu_exposure_gate_bytes,
+};
+pub use mcu_fleet_beacons_gate::{
+    BEACON_TEMP_NA_X10, FleetBeaconNodeRow, FleetBeaconTempDist, FleetBeaconU64Dist,
+    MCU_FLEET_BEACONS_GATE_FORMAT, MCU_FLEET_BEACONS_GATE_VERIFY_FORMAT,
+    MCU_FLEET_BEACONS_GATE_VERIFY_VERSION, MCU_FLEET_BEACONS_GATE_VERSION, McuFleetBeaconsCeilings,
+    McuFleetBeaconsGateReport, McuFleetBeaconsGateVerifyReport, McuFleetBeaconsRow,
+    check_mcu_fleet_beacons_gate, evaluate_mcu_fleet_beacons_gate, fmt_beacon_temp_c_x10,
+    fmt_node_hash_hex, reject_fleet_beacons_forbidden_min_keys,
+    render_mcu_fleet_beacons_gate_markdown, report_mcu_fleet_beacons_gate,
+    verify_mcu_fleet_beacons_gate_bytes,
 };
 pub use mcu_fleet_manifest::{
     MCU_FLEET_MANIFEST_FORMAT, MCU_FLEET_MANIFEST_VERIFY_FORMAT, MCU_FLEET_MANIFEST_VERIFY_VERSION,
@@ -479,7 +490,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 86] = [
+pub const NODES: [&NodeRecord; 88] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -523,6 +534,8 @@ pub const NODES: [&NodeRecord; 86] = [
     &mcu_dma_contention_gate::CHECK_MCU_DMA_CONTENTION_GATE_NODE,
     &mcu_exposure_gate::REPORT_MCU_EXPOSURE_GATE_NODE,
     &mcu_exposure_gate::CHECK_MCU_EXPOSURE_GATE_NODE,
+    &mcu_fleet_beacons_gate::REPORT_MCU_FLEET_BEACONS_GATE_NODE,
+    &mcu_fleet_beacons_gate::CHECK_MCU_FLEET_BEACONS_GATE_NODE,
     &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_manifest::CHECK_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_peers_gate::REPORT_MCU_FLEET_PEERS_GATE_NODE,

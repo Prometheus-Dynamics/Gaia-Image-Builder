@@ -74,6 +74,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-dma-contention-gate-verify",
     "gaia.mcu-exposure-gate",
     "gaia.mcu-exposure-gate-verify",
+    "gaia.mcu-fleet-beacons-gate",
+    "gaia.mcu-fleet-beacons-gate-verify",
     "gaia.mcu-fleet-manifest",
     "gaia.mcu-fleet-manifest-verify",
     "gaia.mcu-fleet-peers-gate",
@@ -3538,6 +3540,122 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             PolicyGateStatus::Pass,
                             format!(
                                 "verified {health}, {ovr} ovr, def p99 {p99}f/max {max_d}f, ewma {ewma} us, {col} col"
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-fleet-beacons-gate" => {
+            if let Err(err) =
+                crate::mcu_fleet_beacons_gate::reject_fleet_beacons_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let online = val
+                            .get("floor_online_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let stale = val
+                            .get("total_stale_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let score = val
+                            .get("floor_fleet_health_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let lp = val
+                            .get("worst_loop_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let dt = val
+                            .get("worst_det_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crit = val
+                            .get("total_critical_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, {online} online/{stale} stale, score {}, loop {lp} us, det {dt} us, {crit} crit",
+                                crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-fleet-beacons-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_fleet_beacons_gate::reject_fleet_beacons_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let online = val
+                            .get("floor_online_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let stale = val
+                            .get("total_stale_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let score = val
+                            .get("floor_fleet_health_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let lp = val
+                            .get("worst_loop_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let dt = val
+                            .get("worst_det_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crit = val
+                            .get("total_critical_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, {online} online/{stale} stale, score {}, loop {lp} us, det {dt} us, {crit} crit",
+                                crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
                             ),
                         )
                     }
