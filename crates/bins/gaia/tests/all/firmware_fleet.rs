@@ -5505,6 +5505,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6388,6 +6389,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7382,6 +7384,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9073,6 +9076,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11965,6 +11969,67 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("stage profiler json"),
     )
     .expect("w stage profiler");
+    std::fs::write(
+        files_dir.join("frame-pacer.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "nominal_period_us": 33333,
+            "margin_us": 2000,
+            "pacing_verdict": "locked",
+            "on_time_permille": 1000,
+            "lifetime_on_time_permille": 1000,
+            "window_samples": 120,
+            "windows_completed": 1,
+            "window": {
+                "frames": 120,
+                "on_time_frames": 120,
+                "jitter_frames": 0,
+                "single_slip_frames": 0,
+                "double_slip_frames": 0,
+                "severe_slip_frames": 0,
+                "vsync_timeout_count": 0,
+                "underrun_count": 0
+            },
+            "lifetime": {
+                "frames": 120,
+                "on_time_frames": 120,
+                "jitter_frames": 0,
+                "single_slip_frames": 0,
+                "double_slip_frames": 0,
+                "severe_slip_frames": 0,
+                "vsync_timeout_count": 0,
+                "underrun_count": 0
+            },
+            "frame_period_us": {
+                "samples": 120,
+                "avg_us": 33340,
+                "p50_us": 33333,
+                "p90_us": 33520,
+                "p99_us": 33680,
+                "max_us": 33800,
+                "lifetime_max_us": 33950
+            },
+            "capture_wait_us": {
+                "samples": 120,
+                "avg_us": 1820,
+                "p50_us": 1800,
+                "p90_us": 2150,
+                "p99_us": 2400,
+                "max_us": 2600,
+                "lifetime_max_us": 2800
+            },
+            "display_vsync_us": {
+                "samples": 120,
+                "avg_us": 1150,
+                "p50_us": 1120,
+                "p90_us": 1350,
+                "p99_us": 1500,
+                "max_us": 1600,
+                "lifetime_max_us": 1750
+            }
+        }))
+        .expect("frame pacer json"),
+    )
+    .expect("w frame pacer");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12148,12 +12213,15 @@ partition_spec = '''{part_spec}'''
         "mcu.stage_profiler_report",
         "mcu.stage_profiler_summary",
         "mcu.stage_profiler_verify",
+        "mcu.frame_pacer_report",
+        "mcu.frame_pacer_summary",
+        "mcu.frame_pacer_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 91);
+    assert_eq!(repro_keys.len(), 94);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12165,8 +12233,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 29);
-    assert_eq!(pol.total_gates, 29);
+    assert_eq!(pol.passed_gates, 30);
+    assert_eq!(pol.total_gates, 30);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12263,7 +12331,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (29/29)"), "{html}");
+    assert!(html.contains("POLICY PASS (30/30)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12289,6 +12357,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
     assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
     assert!(html.contains("STAGES: PASS (p99 18.5ms, max 21.2ms, dom det 61.3%, 0 spikes)"));
+    assert!(html.contains("PACER: PASS (locked, 100.0% on-time, max 33.8ms, 0 sev, 0 to, 0 ur)"));
+    assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
     assert!(html.contains("Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate"));
     assert!(html.contains("Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate"));
     assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
@@ -18258,6 +18328,266 @@ recipe = "stage-profiler-gate-proof"
     bad_min["total"]["min_us"] = serde_json::json!(9000);
     std::fs::write(
         files_dir.join("stage-profiler.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_frame_pacer_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_pacer = serde_json::json!({
+        "nominal_period_us": 33333,
+        "margin_us": 2000,
+        "pacing_verdict": "locked",
+        "on_time_permille": 1000,
+        "lifetime_on_time_permille": 1000,
+        "window_samples": 120,
+        "windows_completed": 1,
+        "window": {
+            "frames": 120,
+            "on_time_frames": 120,
+            "jitter_frames": 0,
+            "single_slip_frames": 0,
+            "double_slip_frames": 0,
+            "severe_slip_frames": 0,
+            "vsync_timeout_count": 0,
+            "underrun_count": 0
+        },
+        "lifetime": {
+            "frames": 120,
+            "on_time_frames": 120,
+            "jitter_frames": 0,
+            "single_slip_frames": 0,
+            "double_slip_frames": 0,
+            "severe_slip_frames": 0,
+            "vsync_timeout_count": 0,
+            "underrun_count": 0
+        },
+        "frame_period_us": {
+            "samples": 120,
+            "avg_us": 33340,
+            "p50_us": 33333,
+            "p90_us": 33520,
+            "p99_us": 33680,
+            "max_us": 33800,
+            "lifetime_max_us": 33950
+        },
+        "capture_wait_us": {
+            "samples": 120,
+            "avg_us": 1820,
+            "p50_us": 1800,
+            "p90_us": 2150,
+            "p99_us": 2400,
+            "max_us": 2600,
+            "lifetime_max_us": 2800
+        },
+        "display_vsync_us": {
+            "samples": 120,
+            "avg_us": 1150,
+            "p50_us": 1120,
+            "p90_us": 1350,
+            "p99_us": 1500,
+            "max_us": 1600,
+            "lifetime_max_us": 1750
+        }
+    });
+    std::fs::write(
+        files_dir.join("frame-pacer.json"),
+        serde_json::to_vec_pretty(&good_pacer).expect("pacer json"),
+    )
+    .expect("w pacer");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/frame-pacer-gate-proof.toml"),
+        r#"version = 1
+name = "frame-pacer-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-frame-pacer-gate"
+verify = "gaia.check.mcu-frame-pacer-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "frame-pacer.json"
+"art.kind" = "report"
+"gate.product" = "pacer-demo"
+"gate.required_on_time_permille" = 980
+"gate.max_severe_slip_frames" = 0
+"gate.max_vsync_timeout_count" = 0
+"gate.max_underrun_count" = 0
+"gate.max_frame_period_max_us" = 40000
+"gate.fail_on_violation" = true
+"verify.required_on_time_permille" = 980
+"verify.max_severe_slip_frames" = 0
+"verify.max_vsync_timeout_count" = 0
+"verify.max_underrun_count" = 0
+"verify.max_frame_period_max_us" = 40000
+"policy.product" = "pacer-demo"
+"policy.required_formats" = "gaia.mcu-frame-pacer-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.frame_pacer_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "frame-pacer-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "frame-pacer-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean frame-pacer gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on severe VSYNC slip, timeout, underrun, period MAX, low on-time, and stalled verdict.
+    let mut bad_slip = good_pacer.clone();
+    bad_slip["pacing_verdict"] = serde_json::json!("stalled");
+    bad_slip["on_time_permille"] = serde_json::json!(900);
+    bad_slip["window"]["on_time_frames"] = serde_json::json!(108);
+    bad_slip["window"]["single_slip_frames"] = serde_json::json!(8);
+    bad_slip["window"]["double_slip_frames"] = serde_json::json!(2);
+    bad_slip["window"]["severe_slip_frames"] = serde_json::json!(2);
+    bad_slip["window"]["vsync_timeout_count"] = serde_json::json!(1);
+    bad_slip["window"]["underrun_count"] = serde_json::json!(3);
+    bad_slip["frame_period_us"]["max_us"] = serde_json::json!(112000);
+    bad_slip["frame_period_us"]["lifetime_max_us"] = serde_json::json!(112000);
+    std::fs::write(
+        files_dir.join("frame-pacer.json"),
+        serde_json::to_vec_pretty(&bad_slip).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-slip"));
+    assert!(!res.status.success(), "pacer violations must fail");
+    let err_slip = String::from_utf8_lossy(&res.stderr);
+    assert!(err_slip.contains("on_time_permille"), "{err_slip}");
+    assert!(err_slip.contains("severe_slip_frames"), "{err_slip}");
+    assert!(err_slip.contains("vsync_timeout_count"), "{err_slip}");
+    assert!(err_slip.contains("underrun_count"), "{err_slip}");
+    assert!(err_slip.contains("frame_period_us.max_us"), "{err_slip}");
+    assert!(err_slip.contains("stalled"), "{err_slip}");
+
+    // 3. Fail-closed on non-monotonic latency window.
+    let mut bad_win = good_pacer.clone();
+    bad_win["frame_period_us"]["p99_us"] = serde_json::json!(39000);
+    std::fs::write(
+        files_dir.join("frame-pacer.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic window must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_pacer;
+    bad_min["capture_wait_us"]["min_us"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("frame-pacer.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

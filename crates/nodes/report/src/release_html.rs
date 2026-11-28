@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 33;
+const RECIPE_VERSION: u32 = 34;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -228,6 +228,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_power_rails_gate: Option<&'a Value>,
     pub mcu_fleet_peers_gate: Option<&'a Value>,
     pub mcu_stage_profiler_gate: Option<&'a Value>,
+    pub mcu_frame_pacer_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1120,6 +1121,43 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
                 share
             ))
+        );
+    }
+    if let Some(fp) = inputs.mcu_frame_pacer_gate {
+        let ok = fp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fp.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let verdict = fp
+            .get("worst_pacing_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let pm = fp
+            .get("floor_on_time_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max = fp
+            .get("worst_frame_period_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sev = fp
+            .get("total_severe_slip_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let to = fp
+            .get("total_vsync_timeout_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = fp
+            .get("total_underrun_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">PACER: {txt} ({}, {} on-time, max {}, {sev} sev, {to} to, {ur} ur)</span> ",
+            escape_html(verdict),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(pm)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(max))
         );
     }
     out.push_str("</div></header>\n");
@@ -5131,6 +5169,144 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6aj) Camera/Display Frame Pacer Discipline & VSYNC Slip Gate
+    if let Some(fp) = inputs.mcu_frame_pacer_gate {
+        let ok = fp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fp.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let tcount = fp.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let verdict = fp
+            .get("worst_pacing_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let pm = fp
+            .get("floor_on_time_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sev = fp
+            .get("total_severe_slip_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let to = fp
+            .get("total_vsync_timeout_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = fp
+            .get("total_underrun_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let fp_p99 = fp
+            .get("worst_frame_period_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let fp_max = fp
+            .get("worst_frame_period_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cw_max = fp
+            .get("worst_capture_wait_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dv_max = fp
+            .get("worst_display_vsync_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n<h2>Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate (<code>gaia.mcu-frame-pacer-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> &nbsp; Targets: <code>{tcount}</code> &nbsp; Verdict: <code>{}</code> &nbsp; On-Time Floor: <code>{}</code> &nbsp; Frame Period P99 / MAX: <code>{} / {}</code> &nbsp; Capture Wait MAX: <code>{}</code> &nbsp; Display VSYNC MAX: <code>{}</code> &nbsp; Severe Slips: <code>{sev}</code> &nbsp; Timeouts: <code>{to}</code> &nbsp; Underruns: <code>{ur}</code></p>",
+            escape_html(verdict),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(pm)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(fp_p99)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(fp_max)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(cw_max)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(dv_max))
+        );
+        if let Some(targets) = fp.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Verdict</th><th class=\"num\">Nominal (us)</th><th class=\"num\">On-Time</th><th>Buckets (OT / Jit / 1x / 2x / Sev)</th><th class=\"num\">Timeouts / Underruns</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let rv = row
+                    .get("pacing_verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let nom = row
+                    .get("nominal_period_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rpm = row
+                    .get("on_time_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ot = row
+                    .get("on_time_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let jit = row
+                    .get("jitter_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s1 = row
+                    .get("single_slip_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s2 = row
+                    .get("double_slip_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s3 = row
+                    .get("severe_slip_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rto = row
+                    .get("vsync_timeout_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rur = row
+                    .get("underrun_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let rcls = if rok { "pass" } else { "fail" };
+                let rtxt = if rok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{nom}</td><td class=\"num\">{}</td><td>{ot} / {jit} / {s1} / {s2} / {s3}</td><td class=\"num\">{rto} / {rur}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(rv),
+                    escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(rpm))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+
+            out.push_str("<table><thead><tr><th>Target</th><th>Metric</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th class=\"num\">Lifetime MAX (us)</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                for metric in ["frame_period_us", "capture_wait_us", "display_vsync_us"] {
+                    if let Some(w) = row.get(metric) {
+                        let avg = w.get("avg_us").and_then(Value::as_u64).unwrap_or(0);
+                        let p50 = w.get("p50_us").and_then(Value::as_u64).unwrap_or(0);
+                        let p90 = w.get("p90_us").and_then(Value::as_u64).unwrap_or(0);
+                        let p99 = w.get("p99_us").and_then(Value::as_u64).unwrap_or(0);
+                        let max = w.get("max_us").and_then(Value::as_u64).unwrap_or(0);
+                        let lt = w
+                            .get("lifetime_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(max);
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td><code>{metric}</code></td><td class=\"num\">{avg}</td><td class=\"num\">{p50}</td><td class=\"num\">{p90}</td><td class=\"num\">{p99}</td><td class=\"num\">{max}</td><td class=\"num\">{lt}</td></tr>",
+                            escape_html(label)
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -5201,7 +5377,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_calib_session_gate,
         mcu_power_rails_gate,
         mcu_fleet_peers_gate,
-        mcu_stage_profiler_gate
+        mcu_stage_profiler_gate,
+        mcu_frame_pacer_gate
     ),
     outputs(html)
 )]
@@ -5250,6 +5427,7 @@ pub fn report_release_html(
     mcu_power_rails_gate: Option<&Artifact>,
     mcu_fleet_peers_gate: Option<&Artifact>,
     mcu_stage_profiler_gate: Option<&Artifact>,
+    mcu_frame_pacer_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -5308,6 +5486,7 @@ pub fn report_release_html(
     let power_rails_obj = opt_obj("mcu_power_rails_gate", mcu_power_rails_gate)?;
     let fleet_peers_obj = opt_obj("mcu_fleet_peers_gate", mcu_fleet_peers_gate)?;
     let stage_prof_obj = opt_obj("mcu_stage_profiler_gate", mcu_stage_profiler_gate)?;
+    let frame_pacer_obj = opt_obj("mcu_frame_pacer_gate", mcu_frame_pacer_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -5432,6 +5611,9 @@ pub fn report_release_html(
     }
     if let Some(o) = stage_prof_obj {
         key = key.input("mcu_stage_profiler_gate", o.digest);
+    }
+    if let Some(o) = frame_pacer_obj {
+        key = key.input("mcu_frame_pacer_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -6069,6 +6251,15 @@ pub fn report_release_html(
                 crate::mcu_stage_profiler_gate::reject_stage_profiler_forbidden_min_keys(sp, "")
                     .map_err(fail)?;
             }
+            let frame_pacer_val = load_checked_json(
+                "mcu_frame_pacer_gate",
+                frame_pacer_obj,
+                "gaia.mcu-frame-pacer-gate",
+            )?;
+            if let Some(ref fp) = frame_pacer_val {
+                crate::mcu_frame_pacer_gate::reject_frame_pacer_forbidden_min_keys(fp, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -6123,6 +6314,7 @@ pub fn report_release_html(
                 mcu_power_rails_gate: power_rails_val.as_ref(),
                 mcu_fleet_peers_gate: fleet_peers_val.as_ref(),
                 mcu_stage_profiler_gate: stage_prof_val.as_ref(),
+                mcu_frame_pacer_gate: frame_pacer_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -7133,6 +7325,49 @@ mod tests {
                 )
                 .expect("stage profiler json"),
             ),
+            mcu_frame_pacer_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-frame-pacer-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "passed_targets": 1,
+                        "failed_targets": 0,
+                        "worst_pacing_verdict": "locked",
+                        "floor_on_time_permille": 1000,
+                        "total_severe_slip_frames": 0,
+                        "total_vsync_timeout_count": 0,
+                        "total_underrun_count": 0,
+                        "worst_frame_period_p99_us": 33600,
+                        "worst_frame_period_max_us": 33800,
+                        "worst_capture_wait_max_us": 2600,
+                        "worst_display_vsync_max_us": 1600,
+                        "targets": [{
+                            "label": "pacer",
+                            "nominal_period_us": 33333,
+                            "frames": 120,
+                            "on_time_frames": 120,
+                            "jitter_frames": 0,
+                            "single_slip_frames": 0,
+                            "double_slip_frames": 0,
+                            "severe_slip_frames": 0,
+                            "vsync_timeout_count": 0,
+                            "underrun_count": 0,
+                            "on_time_permille": 1000,
+                            "pacing_verdict": "locked",
+                            "frame_period_us": { "avg_us": 33340, "p50_us": 33333, "p90_us": 33450, "p99_us": 33600, "max_us": 33800, "lifetime_max_us": 34000 },
+                            "capture_wait_us": { "avg_us": 2100, "p50_us": 2050, "p90_us": 2300, "p99_us": 2450, "max_us": 2600, "lifetime_max_us": 2800 },
+                            "display_vsync_us": { "avg_us": 1200, "p50_us": 1150, "p90_us": 1350, "p99_us": 1450, "max_us": 1600, "lifetime_max_us": 1700 },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("frame pacer json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -7167,6 +7402,10 @@ mod tests {
         assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
         assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
         assert!(html.contains("STAGES: PASS (p99 18.5ms, max 21.2ms, dom det 61.3%, 0 spikes)"));
+        assert!(
+            html.contains("PACER: PASS (locked, 100.0% on-time, max 33.8ms, 0 sev, 0 to, 0 ur)")
+        );
+        assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
         assert!(
             html.contains("Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate")
         );
@@ -7335,6 +7574,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

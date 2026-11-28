@@ -74,6 +74,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-fleet-peers-gate-verify",
     "gaia.mcu-frame-budget-gate",
     "gaia.mcu-frame-budget-gate-verify",
+    "gaia.mcu-frame-pacer-gate",
+    "gaia.mcu-frame-pacer-gate-verify",
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
@@ -2679,6 +2681,100 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 ),
             }
         }
+        "gaia.mcu-frame-pacer-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let verdict = val
+                    .get("worst_pacing_verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let pm = val
+                    .get("floor_on_time_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = val
+                    .get("worst_frame_period_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sev = val
+                    .get("total_severe_slip_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let to = val
+                    .get("total_vsync_timeout_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ur = val
+                    .get("total_underrun_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{verdict}, {} on-time, max {}, {sev} sev, {to} to, {ur} ur",
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(pm),
+                        crate::mcu_link_health_gate::fmt_rtt_compact(max)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-frame-pacer-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let verdict = val
+                    .get("worst_pacing_verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let pm = val
+                    .get("floor_on_time_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = val
+                    .get("worst_frame_period_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sev = val
+                    .get("total_severe_slip_frames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let to = val
+                    .get("total_vsync_timeout_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ur = val
+                    .get("total_underrun_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified {verdict}, {} on-time, max {}, {sev} sev, {to} to, {ur} ur",
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(pm),
+                        crate::mcu_link_health_gate::fmt_rtt_compact(max)
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
         "gaia.boot-health-pack" => match (
             val.get("pass").and_then(Value::as_bool),
             val.get("verified").and_then(Value::as_bool),

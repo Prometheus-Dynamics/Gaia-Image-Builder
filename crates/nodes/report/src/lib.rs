@@ -41,6 +41,7 @@ mod mcu_clock_sync_gate;
 mod mcu_fleet_manifest;
 mod mcu_fleet_peers_gate;
 mod mcu_frame_budget_gate;
+mod mcu_frame_pacer_gate;
 mod mcu_image_pack;
 mod mcu_latency_gate;
 mod mcu_link_health_gate;
@@ -211,6 +212,15 @@ pub use mcu_frame_budget_gate::{
     fmt_fault_mask_hex, fmt_overrun_permille_1dp, reject_frame_budget_forbidden_min_keys,
     render_mcu_frame_budget_gate_markdown, report_mcu_frame_budget_gate,
     verify_mcu_frame_budget_gate_bytes,
+};
+pub use mcu_frame_pacer_gate::{
+    FramePacerWindowUs, FramePacingVerdict, MCU_FRAME_PACER_GATE_FORMAT,
+    MCU_FRAME_PACER_GATE_VERIFY_FORMAT, MCU_FRAME_PACER_GATE_VERIFY_VERSION,
+    MCU_FRAME_PACER_GATE_VERSION, McuFramePacerCeilings, McuFramePacerGateReport,
+    McuFramePacerGateVerifyReport, McuFramePacerRow, check_mcu_frame_pacer_gate,
+    evaluate_mcu_frame_pacer_gate, reject_frame_pacer_forbidden_min_keys,
+    render_mcu_frame_pacer_gate_markdown, report_mcu_frame_pacer_gate,
+    verify_mcu_frame_pacer_gate_bytes,
 };
 pub use mcu_image_pack::{
     BudgetHeadroom, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_IMAGE_PACK_VERIFY_VERSION,
@@ -400,7 +410,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 70] = [
+pub const NODES: [&NodeRecord; 72] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -444,6 +454,8 @@ pub const NODES: [&NodeRecord; 70] = [
     &mcu_fleet_peers_gate::CHECK_MCU_FLEET_PEERS_GATE_NODE,
     &mcu_frame_budget_gate::REPORT_MCU_FRAME_BUDGET_GATE_NODE,
     &mcu_frame_budget_gate::CHECK_MCU_FRAME_BUDGET_GATE_NODE,
+    &mcu_frame_pacer_gate::REPORT_MCU_FRAME_PACER_GATE_NODE,
+    &mcu_frame_pacer_gate::CHECK_MCU_FRAME_PACER_GATE_NODE,
     &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &mcu_latency_gate::REPORT_MCU_LATENCY_GATE_NODE,
