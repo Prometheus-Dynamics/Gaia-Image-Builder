@@ -61,6 +61,7 @@ mod mcu_nvram_health_gate;
 mod mcu_ops_health_gate;
 mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
+mod mcu_peripherals_health_gate;
 mod mcu_power_rails_gate;
 mod mcu_quad_stability_gate;
 mod mcu_relay_link_gate;
@@ -404,6 +405,16 @@ pub use mcu_ota_rollout_gate::{
     render_mcu_ota_rollout_gate_markdown, report_mcu_ota_rollout_gate,
     verify_mcu_ota_rollout_gate_bytes,
 };
+pub use mcu_peripherals_health_gate::{
+    MCU_PERIPHERALS_HEALTH_GATE_FORMAT, MCU_PERIPHERALS_HEALTH_GATE_VERIFY_FORMAT,
+    MCU_PERIPHERALS_HEALTH_GATE_VERIFY_VERSION, MCU_PERIPHERALS_HEALTH_GATE_VERSION,
+    McuPeripheralsHealthGateReport, McuPeripheralsHealthGateVerifyReceipt,
+    McuPeripheralsHealthPolicy, McuPeripheralsHealthTargetReport, PERIPHERALS_MONITOR_NAMES,
+    PeripheralsMonitorReport, check_mcu_peripherals_health_gate,
+    evaluate_mcu_peripherals_health_payload, reject_peripherals_health_forbidden_min_keys,
+    render_mcu_peripherals_health_markdown, report_mcu_peripherals_health_gate,
+    verify_mcu_peripherals_health_gate_report,
+};
 pub use mcu_power_rails_gate::{
     MCU_POWER_RAILS_GATE_FORMAT, MCU_POWER_RAILS_GATE_VERIFY_FORMAT,
     MCU_POWER_RAILS_GATE_VERIFY_VERSION, MCU_POWER_RAILS_GATE_VERSION, McuPowerRailEntry,
@@ -591,7 +602,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 108] = [
+pub const NODES: [&NodeRecord; 110] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -675,6 +686,8 @@ pub const NODES: [&NodeRecord; 108] = [
     &mcu_optics_gate::CHECK_MCU_OPTICS_GATE_NODE,
     &mcu_ota_rollout_gate::REPORT_MCU_OTA_ROLLOUT_GATE_NODE,
     &mcu_ota_rollout_gate::CHECK_MCU_OTA_ROLLOUT_GATE_NODE,
+    &mcu_peripherals_health_gate::REPORT_MCU_PERIPHERALS_HEALTH_GATE_NODE,
+    &mcu_peripherals_health_gate::CHECK_MCU_PERIPHERALS_HEALTH_GATE_NODE,
     &mcu_power_rails_gate::REPORT_MCU_POWER_RAILS_GATE_NODE,
     &mcu_power_rails_gate::CHECK_MCU_POWER_RAILS_GATE_NODE,
     &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,

@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 52;
+const RECIPE_VERSION: u32 = 53;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -247,6 +247,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_fleet_executive_gate: Option<&'a Value>,
     pub mcu_ops_health_gate: Option<&'a Value>,
     pub mcu_reliability_gate: Option<&'a Value>,
+    pub mcu_peripherals_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1946,6 +1947,59 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             score % 10,
             wear / 10,
             wear % 10,
+        );
+    }
+    if let Some(periph) = inputs.mcu_peripherals_health_gate {
+        let ok = periph
+            .get("passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let overall = periph
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = periph
+            .get("floor_peripherals_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = periph
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = periph
+            .get("total_nominal_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = periph
+            .get("total_degraded_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = periph
+            .get("total_faulted_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let blur = periph
+            .get("worst_motion_blur_risk_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let i2c = periph
+            .get("total_i2c_errors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let touch = periph
+            .get("worst_touch_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">PERIPH: {txt} ({}, score {}.{}%, {active}/3, {nom}N/{deg}D/{flt}F, blur {}.{}%, i2c {i2c}, touch {touch} us)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            blur / 10,
+            blur % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -8795,6 +8849,147 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bc) MCU 3-Monitor Peripherals Health Gate (gaia.mcu-peripherals-health-gate)
+    if let Some(periph) = inputs.mcu_peripherals_health_gate {
+        let ok = periph
+            .get("passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = periph
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let worst_mon = periph
+            .get("worst_monitor")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let score = periph
+            .get("floor_peripherals_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_active = periph
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = periph
+            .get("total_nominal_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = periph
+            .get("total_degraded_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = periph
+            .get("total_faulted_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let blur = periph
+            .get("worst_motion_blur_risk_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let i2c = periph
+            .get("total_i2c_errors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let touch = periph
+            .get("worst_touch_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU 3-Monitor Peripherals Health Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"meta\">Overall <code>{}</code> (worst monitor <code>{}</code>) &middot; Peripherals score floor <strong>{}.{}%</strong> ({score} permille) &middot; Active monitors floor <strong>{floor_active}/3</strong> ({nom}N / {deg}D / {flt}F) &middot; Worst motion-blur risk <strong>{}.{}%</strong> ({blur} permille) &middot; I2C errors <strong>{i2c}</strong> &middot; Worst touch p99 <strong>{touch} us</strong></p>",
+            escape_html(overall),
+            escape_html(worst_mon),
+            score / 10,
+            score % 10,
+            blur / 10,
+            blur % 10,
+        );
+        if let Some(targets) = periph.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Score</th><th>Mask</th><th>N/D/F</th><th>Worst Monitor</th><th>Blur Risk</th><th>I2C Errors</th><th>Touch p99</th><th>Monitors</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("default");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let twm = t
+                    .get("worst_monitor")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tsc = t
+                    .get("peripherals_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmask = t
+                    .get("active_monitor_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t
+                    .get("active_monitor_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tn = t.get("nominal_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("faulted_count").and_then(Value::as_u64).unwrap_or(0);
+                let tblur = t
+                    .get("motion_blur_risk_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ti2c = t
+                    .get("total_i2c_errors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ttouch = t
+                    .get("worst_touch_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let mon_summary = t
+                    .get("monitors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|m| {
+                                let mn = m.get("name").and_then(Value::as_str).unwrap_or("?");
+                                let mp = m.get("present").and_then(Value::as_bool).unwrap_or(false);
+                                if mp {
+                                    let mv =
+                                        m.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                                    let md = m.get("detail").and_then(Value::as_u64).unwrap_or(0);
+                                    format!("{mn}:{mv}({md})")
+                                } else {
+                                    format!("{mn}:absent")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}.{}%</td><td><code>0x{tmask:02x}</code> ({tact}/3)</td><td>{tn}/{td}/{tf}</td><td><code>{}</code></td><td>{}.{}%</td><td>{ti2c}</td><td>{ttouch} us</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twm),
+                    tblur / 10,
+                    tblur % 10,
+                    escape_html(&mon_summary),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -8884,7 +9079,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_node_executive_gate,
         mcu_fleet_executive_gate,
         mcu_ops_health_gate,
-        mcu_reliability_gate
+        mcu_reliability_gate,
+        mcu_peripherals_health_gate
     ),
     outputs(html)
 )]
@@ -8952,6 +9148,7 @@ pub fn report_release_html(
     mcu_fleet_executive_gate: Option<&Artifact>,
     mcu_ops_health_gate: Option<&Artifact>,
     mcu_reliability_gate: Option<&Artifact>,
+    mcu_peripherals_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -9029,6 +9226,7 @@ pub fn report_release_html(
     let fe_obj = opt_obj("mcu_fleet_executive_gate", mcu_fleet_executive_gate)?;
     let ops_obj = opt_obj("mcu_ops_health_gate", mcu_ops_health_gate)?;
     let rel_gate_obj = opt_obj("mcu_reliability_gate", mcu_reliability_gate)?;
+    let periph_obj = opt_obj("mcu_peripherals_health_gate", mcu_peripherals_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -9210,6 +9408,9 @@ pub fn report_release_html(
     }
     if let Some(o) = rel_gate_obj {
         key = key.input("mcu_reliability_gate", o.digest);
+    }
+    if let Some(o) = periph_obj {
+        key = key.input("mcu_peripherals_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -10019,6 +10220,17 @@ pub fn report_release_html(
                 crate::mcu_reliability_gate::reject_reliability_forbidden_min_keys(rel, "")
                     .map_err(fail)?;
             }
+            let periph_val = load_checked_json(
+                "mcu_peripherals_health_gate",
+                periph_obj,
+                "gaia.mcu-peripherals-health-gate",
+            )?;
+            if let Some(ref periph) = periph_val {
+                crate::mcu_peripherals_health_gate::reject_peripherals_health_forbidden_min_keys(
+                    periph, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -10092,6 +10304,7 @@ pub fn report_release_html(
                 mcu_fleet_executive_gate: fe_val.as_ref(),
                 mcu_ops_health_gate: ops_val.as_ref(),
                 mcu_reliability_gate: rel_gate_val.as_ref(),
+                mcu_peripherals_health_gate: periph_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -11909,6 +12122,47 @@ mod tests {
                 )
                 .expect("reliability json"),
             ),
+            mcu_peripherals_health_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-peripherals-health-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "nominal",
+                        "worst_monitor": "none",
+                        "floor_peripherals_score_permille": 1000,
+                        "floor_active_monitors": 3,
+                        "total_active_monitors": 3,
+                        "total_nominal_monitors": 3,
+                        "total_degraded_monitors": 0,
+                        "total_faulted_monitors": 0,
+                        "worst_motion_blur_risk_permille": 35,
+                        "total_i2c_errors": 0,
+                        "worst_touch_p99_us": 4200,
+                        "targets": [{
+                            "label": "periph",
+                            "overall": "nominal",
+                            "worst_monitor": "none",
+                            "active_monitor_mask": 7,
+                            "active_monitor_count": 3,
+                            "nominal_count": 3,
+                            "degraded_count": 0,
+                            "faulted_count": 0,
+                            "peripherals_score_permille": 1000,
+                            "motion_blur_risk_permille": 35,
+                            "total_i2c_errors": 0,
+                            "worst_touch_p99_us": 4200,
+                            "monitors": [
+                                { "name": "imu", "present": true, "verdict": "nominal", "detail": 35 },
+                                { "name": "touch", "present": true, "verdict": "nominal", "detail": 4200 },
+                                { "name": "i2c", "present": true, "verdict": "nominal", "detail": 0 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("peripherals health json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -12000,6 +12254,10 @@ mod tests {
                 "REL: PASS (healthy, score 100.0%, 3/3, 3H/0D/0F, wear 12.0%, rb 0, rst 0)"
             )
         );
+        assert!(html.contains(
+            "PERIPH: PASS (nominal, score 100.0%, 3/3, 3N/0D/0F, blur 3.5%, i2c 0, touch 4200 us)"
+        ));
+        assert!(html.contains("MCU 3-Monitor Peripherals Health Gate"));
         assert!(html.contains("MCU 3-Monitor Persistence &amp; Reliability Gate"));
         assert!(html.contains("MCU 4-Monitor Operations Health Gate"));
         assert!(html.contains("MCU Multi-Node Fleet Executive Rollup Gate"));
@@ -12187,6 +12445,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

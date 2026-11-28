@@ -5524,6 +5524,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6407,6 +6408,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7420,6 +7422,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9130,6 +9133,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -13014,6 +13018,28 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w reliability health");
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
+        r#"{
+  "overall": "nominal",
+  "worst_monitor": "none",
+  "active_monitor_mask": 7,
+  "nominal_count": 3,
+  "degraded_count": 0,
+  "faulted_count": 0,
+  "peripherals_score_permille": 1000,
+  "motion_blur_risk_permille": 35,
+  "total_i2c_errors": 0,
+  "worst_touch_p99_us": 4200,
+  "monitors": [
+    { "name": "imu", "present": true, "verdict": "nominal", "detail": 35 },
+    { "name": "touch", "present": true, "verdict": "nominal", "detail": 4200 },
+    { "name": "i2c", "present": true, "verdict": "nominal", "detail": 0 }
+  ]
+}
+"#,
+    )
+    .expect("w peripherals health");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13254,12 +13280,15 @@ partition_spec = '''{part_spec}'''
         "mcu.reliability_report",
         "mcu.reliability_summary",
         "mcu.reliability_verify",
+        "mcu.peripherals_health_report",
+        "mcu.peripherals_health_summary",
+        "mcu.peripherals_health_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 148);
+    assert_eq!(repro_keys.len(), 151);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13271,8 +13300,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 48);
-    assert_eq!(pol.total_gates, 48);
+    assert_eq!(pol.passed_gates, 49);
+    assert_eq!(pol.total_gates, 49);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13369,7 +13398,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (48/48)"), "{html}");
+    assert!(html.contains("POLICY PASS (49/49)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13481,6 +13510,16 @@ partition_spec = '''{part_spec}'''
     );
     assert!(
         html.contains("REL: PASS (healthy, score 100.0%, 3/3, 3H/0D/0F, wear 12.0%, rb 0, rst 0)"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "PERIPH: PASS (nominal, score 100.0%, 3/3, 3N/0D/0F, blur 3.5%, i2c 0, touch 4200 us)"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU 3-Monitor Peripherals Health Gate"),
         "{html}"
     );
     assert!(
@@ -25397,6 +25436,391 @@ recipe = "reliability-proof"
     bad_min["monitors"][0]["min_wear"] = serde_json::json!(10);
     std::fs::write(
         files_dir.join("reliability-health.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_peripherals_health_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_periph = serde_json::json!({
+        "overall": "nominal",
+        "worst_monitor": "none",
+        "active_monitor_mask": 7,
+        "nominal_count": 3,
+        "degraded_count": 0,
+        "faulted_count": 0,
+        "peripherals_score_permille": 1000,
+        "motion_blur_risk_permille": 35,
+        "total_i2c_errors": 0,
+        "worst_touch_p99_us": 4200,
+        "monitors": [
+            { "name": "imu", "present": true, "verdict": "nominal", "detail": 35 },
+            { "name": "touch", "present": true, "verdict": "nominal", "detail": 4200 },
+            { "name": "i2c", "present": true, "verdict": "nominal", "detail": 0 }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
+        serde_json::to_vec_pretty(&good_periph).expect("serialize periph"),
+    )
+    .expect("w peripherals-health.json");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/peripherals-health-proof.toml"),
+        r#"version = 1
+name = "peripherals-health-proof"
+description = "Standalone MCU 3-monitor peripherals health gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-peripherals-health-gate"
+verify = "gaia.check.mcu-peripherals-health-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "peripherals-health.json"
+"art.kind" = "report"
+"gate.product" = "mcu-periph-demo"
+"gate.required_peripherals_score_permille" = 850
+"gate.required_active_monitors" = 3
+"gate.max_degraded_count" = 0
+"gate.require_zero_faulted_count" = true
+"gate.max_motion_blur_risk_permille" = 250
+"gate.max_total_i2c_errors" = 0
+"gate.max_worst_touch_p99_us" = 15000
+"gate.fail_on_violation" = true
+"verify.required_peripherals_score_permille" = 850
+"verify.required_active_monitors" = 3
+"verify.max_degraded_count" = 0
+"verify.require_zero_faulted_count" = true
+"verify.max_motion_blur_risk_permille" = 250
+"verify.max_total_i2c_errors" = 0
+"verify.max_worst_touch_p99_us" = 15000
+"policy.product" = "mcu-periph-demo"
+"policy.required_formats" = "gaia.mcu-peripherals-health-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.peripherals_health"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+peripherals_health_report = "gate.report"
+peripherals_health_summary = "gate.summary"
+peripherals_health_verify = "verify.report"
+peripherals_health_policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-periph-demo"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "peripherals-health-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("PATH", "")
+            .env("GAIA_STORE", store)
+            .args(["build", "product.toml"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_out = |stdout: &[u8]| {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Cross-store byte-for-byte reproducibility under PATH=""
+    let a = run(&root.join("store-a"));
+    assert!(
+        a.status.success(),
+        "run a failed: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    let b = run(&root.join("store-b"));
+    assert!(
+        b.status.success(),
+        "run b failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let out_a = parse_out(&a.stdout);
+    let out_b = parse_out(&b.stdout);
+    for key in [
+        "mcu.peripherals_health_report",
+        "mcu.peripherals_health_summary",
+        "mcu.peripherals_health_verify",
+        "mcu.peripherals_health_policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must be byte-identical across clean stores under PATH=\"\""
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.peripherals_health_report"]).expect("r"))
+            .expect("parse report");
+    assert_eq!(report_json["format"], "gaia.mcu-peripherals-health-gate");
+    assert_eq!(report_json["passed"], true);
+    assert_eq!(report_json["worst_overall"], "nominal");
+    assert_eq!(report_json["floor_peripherals_score_permille"], 1000);
+    assert_eq!(report_json["floor_active_monitors"], 3);
+    assert_eq!(report_json["worst_motion_blur_risk_permille"], 35);
+    assert_eq!(report_json["total_i2c_errors"], 0);
+    assert_eq!(report_json["worst_touch_p99_us"], 4200);
+
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.peripherals_health_verify"]).expect("v"))
+            .expect("parse verify");
+    assert_eq!(
+        verify_json["format"],
+        "gaia.mcu-peripherals-health-gate-verify"
+    );
+    assert_eq!(verify_json["verified"], true);
+
+    let policy_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.peripherals_health_policy"]).expect("p"))
+            .expect("parse policy");
+    assert_eq!(policy_json["format"], "gaia.fleet-policy");
+    assert_eq!(policy_json["passed"], true);
+    assert_eq!(policy_json["total_gates"], 1);
+
+    // 2. Fail-closed on all 7 policy thresholds
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "low-score",
+            {
+                let mut f = good_periph.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_monitor"] = serde_json::json!("imu");
+                f["nominal_count"] = serde_json::json!(2);
+                f["degraded_count"] = serde_json::json!(1);
+                f["peripherals_score_permille"] = serde_json::json!(800);
+                f["monitors"][0]["verdict"] = serde_json::json!("degraded");
+                f
+            },
+            "required_peripherals_score_permille",
+        ),
+        (
+            "degraded",
+            {
+                let mut f = good_periph.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_monitor"] = serde_json::json!("touch");
+                f["nominal_count"] = serde_json::json!(2);
+                f["degraded_count"] = serde_json::json!(1);
+                f["peripherals_score_permille"] = serde_json::json!(900);
+                f["monitors"][1]["verdict"] = serde_json::json!("degraded");
+                f
+            },
+            "max_degraded_count",
+        ),
+        (
+            "active-monitors",
+            {
+                let mut f = good_periph.clone();
+                f["active_monitor_mask"] = serde_json::json!(3);
+                f["nominal_count"] = serde_json::json!(2);
+                f["monitors"][2]["present"] = serde_json::json!(false);
+                f["monitors"][2]["detail"] = serde_json::json!(0);
+                f
+            },
+            "required_active_monitors",
+        ),
+        (
+            "faulted",
+            {
+                let mut f = good_periph.clone();
+                f["overall"] = serde_json::json!("faulted");
+                f["worst_monitor"] = serde_json::json!("i2c");
+                f["nominal_count"] = serde_json::json!(2);
+                f["faulted_count"] = serde_json::json!(1);
+                f["peripherals_score_permille"] = serde_json::json!(550);
+                f["monitors"][2]["verdict"] = serde_json::json!("faulted");
+                f
+            },
+            "require_zero_faulted_count",
+        ),
+        (
+            "blur-risk",
+            {
+                let mut f = good_periph.clone();
+                f["motion_blur_risk_permille"] = serde_json::json!(320);
+                f["monitors"][0]["detail"] = serde_json::json!(320);
+                f
+            },
+            "max_motion_blur_risk_permille",
+        ),
+        (
+            "i2c-errors",
+            {
+                let mut f = good_periph.clone();
+                f["total_i2c_errors"] = serde_json::json!(2);
+                f["monitors"][2]["detail"] = serde_json::json!(2);
+                f
+            },
+            "max_total_i2c_errors",
+        ),
+        (
+            "touch-p99",
+            {
+                let mut f = good_periph.clone();
+                f["worst_touch_p99_us"] = serde_json::json!(16000);
+                f["monitors"][1]["detail"] = serde_json::json!(16000);
+                f
+            },
+            "max_worst_touch_p99_us",
+        ),
+    ];
+
+    for (tag, payload, needle) in cases {
+        std::fs::write(
+            files_dir.join("peripherals-health.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-{tag}")));
+        assert!(!res.status.success(), "{tag} violation must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Fail-closed on active_monitor_mask > 0x07
+    let mut bad_mask = good_periph.clone();
+    bad_mask["active_monitor_mask"] = serde_json::json!(8);
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
+        serde_json::to_vec_pretty(&bad_mask).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mask"));
+    assert!(!res.status.success(), "mask > 0x07 must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds 3-monitor range 0x07"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on count/popcount mismatch
+    let mut bad_counts = good_periph.clone();
+    bad_counts["nominal_count"] = serde_json::json!(2);
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
+        serde_json::to_vec_pretty(&bad_counts).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-counts"));
+    assert!(!res.status.success(), "count mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr)
+            .contains("does not equal active_monitor_mask popcount"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on IMU blur parity mismatch
+    let mut bad_blur = good_periph.clone();
+    bad_blur["motion_blur_risk_permille"] = serde_json::json!(36);
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
+        serde_json::to_vec_pretty(&bad_blur).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-blur-parity"));
+    assert!(!res.status.success(), "blur parity mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("does not match present imu monitor"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 6. Fail-closed on touch p99 parity mismatch
+    let mut bad_touch = good_periph.clone();
+    bad_touch["worst_touch_p99_us"] = serde_json::json!(4201);
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
+        serde_json::to_vec_pretty(&bad_touch).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-touch-parity"));
+    assert!(!res.status.success(), "touch parity mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("does not match present touch monitor"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 7. Fail-closed on forbidden `min` key inside monitors
+    let mut bad_min = good_periph;
+    bad_min["monitors"][0]["min_blur"] = serde_json::json!(5);
+    std::fs::write(
+        files_dir.join("peripherals-health.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

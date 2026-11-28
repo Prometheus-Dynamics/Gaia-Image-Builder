@@ -113,6 +113,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-optics-gate-verify",
     "gaia.mcu-ota-rollout-gate",
     "gaia.mcu-ota-rollout-gate-verify",
+    "gaia.mcu-peripherals-health-gate",
+    "gaia.mcu-peripherals-health-gate-verify",
     "gaia.mcu-power-rails-gate",
     "gaia.mcu-power-rails-gate-verify",
     "gaia.mcu-quad-stability-gate",
@@ -4563,6 +4565,120 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 score % 10,
                                 wear / 10,
                                 wear % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-peripherals-health-gate" => {
+            if let Err(err) =
+                crate::mcu_peripherals_health_gate::reject_peripherals_health_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_peripherals_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let blur = val
+                            .get("worst_motion_blur_risk_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let i2c = val
+                            .get("total_i2c_errors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let touch = val
+                            .get("worst_touch_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {active}/3 monitors, blur {}.{}%, i2c {i2c}, touch {touch} us",
+                                score / 10,
+                                score % 10,
+                                blur / 10,
+                                blur % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("passed=false");
+                        (PolicyGateStatus::Fail, detail.to_string())
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-peripherals-health-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_peripherals_health_gate::reject_peripherals_health_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_peripherals_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let blur = val
+                            .get("worst_motion_blur_risk_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let i2c = val
+                            .get("total_i2c_errors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let touch = val
+                            .get("worst_touch_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {active}/3 monitors, blur {}.{}%, i2c {i2c}, touch {touch} us",
+                                score / 10,
+                                score % 10,
+                                blur / 10,
+                                blur % 10,
                             ),
                         )
                     }
