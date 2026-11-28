@@ -2,9 +2,9 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, and `web/` static UI assets) plus declarative
+# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, `memory-headroom.json`, and `web/` static UI assets) plus declarative
 # partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
-# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
+# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, SRAM/PSRAM/stack memory headroom/fragmentation/OOM, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -72,10 +72,12 @@
 #     (multi-stage pipeline latency profiler & worst-frame spike attribution gate; strictly rejects `min` keys)
 # 29. `gaia.report.mcu-frame-pacer-gate` + `gaia.check.mcu-frame-pacer-gate`
 #     (camera/display frame pacer discipline & VSYNC slip readiness gate; strictly rejects `min` keys)
-# 30. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 30. `gaia.report.mcu-memory-headroom-gate` + `gaia.check.mcu-memory-headroom-gate`
+#     (SRAM/PSRAM & stack memory headroom, fragmentation & OOM readiness gate; strictly rejects `min` keys)
+# 31. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 31. `gaia.check.fleet-policy` (unified 30-gate compliance scorecard)
-# 32. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 32. `gaia.check.fleet-policy` (unified 31-gate compliance scorecard)
+# 33. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
@@ -90,12 +92,13 @@
 #     camera calibration coverage & reprojection readiness card, multi-rail power,
 #     brownout & PoE budget readiness card, multi-MCU fleet peer health, coordinator
 #     & RTT readiness card, multi-stage pipeline latency profiler & spike attribution
-#     readiness card, and camera/display frame pacer discipline & VSYNC slip card)
+#     readiness card, camera/display frame pacer discipline & VSYNC slip card, and
+#     SRAM/PSRAM & stack memory headroom readiness card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 30 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 31 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -145,6 +148,8 @@ pick_stage_profiler = "gaia.tree.pick"
 art_stage_profiler = "gaia.tree.artifact"
 pick_frame_pacer = "gaia.tree.pick"
 art_frame_pacer = "gaia.tree.artifact"
+pick_memory_headroom = "gaia.tree.pick"
+art_memory_headroom = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -202,6 +207,8 @@ mcu_stage_profiler_gate = "gaia.report.mcu-stage-profiler-gate"
 mcu_stage_profiler_verify = "gaia.check.mcu-stage-profiler-gate"
 mcu_frame_pacer_gate = "gaia.report.mcu-frame-pacer-gate"
 mcu_frame_pacer_verify = "gaia.check.mcu-frame-pacer-gate"
+mcu_memory_headroom_gate = "gaia.report.mcu-memory-headroom-gate"
+mcu_memory_headroom_verify = "gaia.check.mcu-memory-headroom-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -234,6 +241,7 @@ release_html = "gaia.report.release-html"
 "art_fleet_peers.kind" = "report"
 "art_stage_profiler.kind" = "report"
 "art_frame_pacer.kind" = "report"
+"art_memory_headroom.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -337,6 +345,10 @@ to = "art_stage_profiler.tree"
 [[connects]]
 from = "pick_frame_pacer.tree"
 to = "art_frame_pacer.tree"
+
+[[connects]]
+from = "pick_memory_headroom.tree"
+to = "art_memory_headroom.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -895,6 +907,18 @@ from = "mcu_frame_pacer_verify.report"
 to = "policy.gates29"
 
 [[connects]]
+from = "art_memory_headroom.artifact"
+to = "mcu_memory_headroom_gate.memory_headroom_json"
+
+[[connects]]
+from = "mcu_memory_headroom_gate.report"
+to = "mcu_memory_headroom_verify.receipt"
+
+[[connects]]
+from = "mcu_memory_headroom_verify.report"
+to = "policy.gates30"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -1010,8 +1034,12 @@ to = "release_html.mcu_stage_profiler_gate"
 from = "mcu_frame_pacer_gate.report"
 to = "release_html.mcu_frame_pacer_gate"
 
+[[connects]]
+from = "mcu_memory_headroom_gate.report"
+to = "release_html.mcu_memory_headroom_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -1106,6 +1134,9 @@ stage_profiler_verify = "mcu_stage_profiler_verify.report"
 frame_pacer_report = "mcu_frame_pacer_gate.report"
 frame_pacer_summary = "mcu_frame_pacer_gate.summary"
 frame_pacer_verify = "mcu_frame_pacer_verify.report"
+memory_headroom_report = "mcu_memory_headroom_gate.report"
+memory_headroom_summary = "mcu_memory_headroom_gate.summary"
+memory_headroom_verify = "mcu_memory_headroom_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -1115,8 +1146,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -2071,9 +2102,51 @@ default = true
 description = "When true, any on-time permille, severe slip, VSYNC timeout, underrun, or frame-period MAX violation fails gaia.report.mcu-frame-pacer-gate."
 sets = ["mcu_frame_pacer_gate.fail_on_violation"]
 
+[parameters.memory_headroom_path]
+type = "string"
+default = "memory-headroom.json"
+description = "Relative path to the SRAM/PSRAM & stack memory headroom telemetry JSON inside the device component."
+sets = ["pick_memory_headroom.path"]
+
+[parameters.memory_max_sram_util_permille]
+type = "int"
+default = 850
+description = "Hard ceiling on SRAM window_max_util_permille (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_memory_headroom_gate.max_sram_util_permille", "mcu_memory_headroom_verify.max_sram_util_permille"]
+
+[parameters.memory_max_psram_util_permille]
+type = "int"
+default = 850
+description = "Hard ceiling on PSRAM window_max_util_permille when PSRAM is present (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_memory_headroom_gate.max_psram_util_permille", "mcu_memory_headroom_verify.max_psram_util_permille"]
+
+[parameters.memory_max_stack_util_permille]
+type = "int"
+default = 800
+description = "Hard ceiling on stack window_max_util_permille (0..=1000; 0 disables; default 800 = 80.0%)."
+sets = ["mcu_memory_headroom_gate.max_stack_util_permille", "mcu_memory_headroom_verify.max_stack_util_permille"]
+
+[parameters.memory_max_heap_frag_permille]
+type = "int"
+default = 350
+description = "Hard ceiling on heap fragmentation permille across SRAM and present PSRAM (0..=1000; 0 disables; default 350 = 35.0%)."
+sets = ["mcu_memory_headroom_gate.max_heap_frag_permille", "mcu_memory_headroom_verify.max_heap_frag_permille"]
+
+[parameters.memory_require_zero_oom_events]
+type = "bool"
+default = true
+description = "When true, any rolling or lifetime OOM event fails gaia.report.mcu-memory-headroom-gate and gaia.check.mcu-memory-headroom-gate."
+sets = ["mcu_memory_headroom_gate.require_zero_oom_events", "mcu_memory_headroom_verify.require_zero_oom_events"]
+
+[parameters.fail_on_memory_headroom_violation]
+type = "bool"
+default = true
+description = "When true, any SRAM/PSRAM/stack utilization, fragmentation, OOM, or exhausted-health violation fails gaia.report.mcu-memory-headroom-gate."
+sets = ["mcu_memory_headroom_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

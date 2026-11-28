@@ -5506,6 +5506,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6389,6 +6390,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7384,6 +7386,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9076,6 +9079,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12030,6 +12034,87 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("frame pacer json"),
     )
     .expect("w frame pacer");
+    std::fs::write(
+        files_dir.join("memory-headroom.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "health": "nominal",
+            "samples": 120,
+            "window_samples": 120,
+            "windows_completed": 1,
+            "oom_events": 0,
+            "lifetime_oom_events": 0,
+            "sram": {
+                "total_bytes": 524288,
+                "used_bytes": 262144,
+                "free_bytes": 262144,
+                "largest_free_bytes": 204800,
+                "util_permille": 500,
+                "window_max_util_permille": 540,
+                "frag_permille": 218,
+                "window_max_frag_permille": 250,
+                "used_kb": {
+                    "samples": 120,
+                    "avg": 248,
+                    "p50": 246,
+                    "p90": 262,
+                    "p99": 270,
+                    "max": 276,
+                    "lifetime_max": 280
+                }
+            },
+            "psram": {
+                "present": true,
+                "total_bytes": 16777216,
+                "used_bytes": 4194304,
+                "free_bytes": 12582912,
+                "largest_free_bytes": 10485760,
+                "util_permille": 250,
+                "window_max_util_permille": 280,
+                "frag_permille": 166,
+                "window_max_frag_permille": 190,
+                "used_kb": {
+                    "samples": 120,
+                    "avg": 3950,
+                    "p50": 3900,
+                    "p90": 4120,
+                    "p99": 4300,
+                    "max": 4500,
+                    "lifetime_max": 4600
+                }
+            },
+            "stack": {
+                "util_permille": 468,
+                "window_max_util_permille": 500,
+                "cores": [
+                    {
+                        "core": 0,
+                        "total_bytes": 32768,
+                        "used_bytes": 15360,
+                        "util_permille": 468,
+                        "lifetime_peak_bytes": 16384
+                    },
+                    {
+                        "core": 1,
+                        "total_bytes": 16384,
+                        "used_bytes": 6144,
+                        "util_permille": 375,
+                        "lifetime_peak_bytes": 6656
+                    }
+                ],
+                "peak_bytes": {
+                    "samples": 120,
+                    "avg": 14800,
+                    "p50": 14500,
+                    "p90": 15600,
+                    "p99": 16000,
+                    "max": 16384,
+                    "lifetime_max": 16384
+                }
+            }
+        }))
+        .expect("memory headroom json"),
+    )
+    .expect("w memory headroom");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12216,12 +12301,15 @@ partition_spec = '''{part_spec}'''
         "mcu.frame_pacer_report",
         "mcu.frame_pacer_summary",
         "mcu.frame_pacer_verify",
+        "mcu.memory_headroom_report",
+        "mcu.memory_headroom_summary",
+        "mcu.memory_headroom_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 94);
+    assert_eq!(repro_keys.len(), 97);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12233,8 +12321,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 30);
-    assert_eq!(pol.total_gates, 30);
+    assert_eq!(pol.passed_gates, 31);
+    assert_eq!(pol.total_gates, 31);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12331,7 +12419,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (30/30)"), "{html}");
+    assert!(html.contains("POLICY PASS (31/31)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12358,6 +12446,12 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
     assert!(html.contains("STAGES: PASS (p99 18.5ms, max 21.2ms, dom det 61.3%, 0 spikes)"));
     assert!(html.contains("PACER: PASS (locked, 100.0% on-time, max 33.8ms, 0 sev, 0 to, 0 ur)"));
+    assert!(
+        html.contains(
+            "MEM: PASS (nominal, SRAM 54.0%, PSRAM 28.0%, stack 50.0%, frag 25.0%, 0 OOM)"
+        )
+    );
+    assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
     assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
     assert!(html.contains("Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate"));
     assert!(html.contains("Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate"));
@@ -18588,6 +18682,392 @@ recipe = "frame-pacer-gate-proof"
     bad_min["capture_wait_us"]["min_us"] = serde_json::json!(900);
     std::fs::write(
         files_dir.join("frame-pacer.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_memory_headroom_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_mem = serde_json::json!({
+        "health": "nominal",
+        "samples": 120,
+        "window_samples": 120,
+        "windows_completed": 1,
+        "oom_events": 0,
+        "lifetime_oom_events": 0,
+        "sram": {
+            "total_bytes": 524288,
+            "used_bytes": 262144,
+            "free_bytes": 262144,
+            "largest_free_bytes": 204800,
+            "util_permille": 500,
+            "window_max_util_permille": 540,
+            "frag_permille": 218,
+            "window_max_frag_permille": 250,
+            "used_kb": {
+                "samples": 120,
+                "avg": 248,
+                "p50": 246,
+                "p90": 262,
+                "p99": 270,
+                "max": 276,
+                "lifetime_max": 280
+            }
+        },
+        "psram": {
+            "present": true,
+            "total_bytes": 16777216,
+            "used_bytes": 4194304,
+            "free_bytes": 12582912,
+            "largest_free_bytes": 10485760,
+            "util_permille": 250,
+            "window_max_util_permille": 280,
+            "frag_permille": 166,
+            "window_max_frag_permille": 190,
+            "used_kb": {
+                "samples": 120,
+                "avg": 3950,
+                "p50": 3900,
+                "p90": 4120,
+                "p99": 4300,
+                "max": 4500,
+                "lifetime_max": 4600
+            }
+        },
+        "stack": {
+            "util_permille": 468,
+            "window_max_util_permille": 500,
+            "cores": [
+                {
+                    "core": 0,
+                    "total_bytes": 32768,
+                    "used_bytes": 15360,
+                    "util_permille": 468,
+                    "lifetime_peak_bytes": 16384
+                },
+                {
+                    "core": 1,
+                    "total_bytes": 16384,
+                    "used_bytes": 6144,
+                    "util_permille": 375,
+                    "lifetime_peak_bytes": 6656
+                }
+            ],
+            "peak_bytes": {
+                "samples": 120,
+                "avg": 14800,
+                "p50": 14500,
+                "p90": 15600,
+                "p99": 16000,
+                "max": 16384,
+                "lifetime_max": 16384
+            }
+        }
+    });
+    std::fs::write(
+        files_dir.join("memory-headroom.json"),
+        serde_json::to_vec_pretty(&good_mem).expect("mem json"),
+    )
+    .expect("w mem");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/memory-headroom-gate-proof.toml"),
+        r#"version = 1
+name = "memory-headroom-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-memory-headroom-gate"
+verify = "gaia.check.mcu-memory-headroom-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "memory-headroom.json"
+"art.kind" = "report"
+"gate.product" = "mem-demo"
+"gate.max_sram_util_permille" = 850
+"gate.max_psram_util_permille" = 850
+"gate.max_stack_util_permille" = 800
+"gate.max_heap_frag_permille" = 350
+"gate.require_zero_oom_events" = true
+"gate.fail_on_violation" = true
+"verify.max_sram_util_permille" = 850
+"verify.max_psram_util_permille" = 850
+"verify.max_stack_util_permille" = 800
+"verify.max_heap_frag_permille" = 350
+"verify.require_zero_oom_events" = true
+"policy.product" = "mem-demo"
+"policy.required_formats" = "gaia.mcu-memory-headroom-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.memory_headroom_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "memory-headroom-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "memory-headroom-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean dual-core PSRAM cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean memory-headroom gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Clean 0-PSRAM single-core chip passes and reproduces byte-for-byte under PATH="".
+    let zero_psram = serde_json::json!({
+        "health": "nominal",
+        "samples": 120,
+        "window_samples": 120,
+        "windows_completed": 1,
+        "oom_events": 0,
+        "lifetime_oom_events": 0,
+        "sram": {
+            "total_bytes": 524288,
+            "used_bytes": 262144,
+            "free_bytes": 262144,
+            "largest_free_bytes": 229376,
+            "util_permille": 500,
+            "window_max_util_permille": 520,
+            "frag_permille": 125,
+            "window_max_frag_permille": 150,
+            "used_kb": {
+                "samples": 120,
+                "avg": 250,
+                "p50": 248,
+                "p90": 260,
+                "p99": 264,
+                "max": 266,
+                "lifetime_max": 270
+            }
+        },
+        "psram": {
+            "present": false,
+            "total_bytes": 0,
+            "used_bytes": 0,
+            "free_bytes": 0,
+            "largest_free_bytes": 0,
+            "util_permille": 0,
+            "window_max_util_permille": 0,
+            "frag_permille": 0,
+            "window_max_frag_permille": 0,
+            "used_kb": {
+                "samples": 120,
+                "avg": 0,
+                "p50": 0,
+                "p90": 0,
+                "p99": 0,
+                "max": 0,
+                "lifetime_max": 0
+            }
+        },
+        "stack": {
+            "util_permille": 437,
+            "window_max_util_permille": 468,
+            "cores": [
+                {
+                    "core": 0,
+                    "total_bytes": 16384,
+                    "used_bytes": 7168,
+                    "util_permille": 437,
+                    "lifetime_peak_bytes": 7680
+                },
+                {
+                    "core": 1,
+                    "total_bytes": 0,
+                    "used_bytes": 0,
+                    "util_permille": 0,
+                    "lifetime_peak_bytes": 0
+                }
+            ],
+            "peak_bytes": {
+                "samples": 120,
+                "avg": 6900,
+                "p50": 6800,
+                "p90": 7168,
+                "p99": 7400,
+                "max": 7680,
+                "lifetime_max": 7680
+            }
+        }
+    });
+    std::fs::write(
+        files_dir.join("memory-headroom.json"),
+        serde_json::to_vec_pretty(&zero_psram).expect("s"),
+    )
+    .expect("w");
+    let out_z1 = run(&root.join("store-z1"));
+    let out_z2 = run(&root.join("store-z2"));
+    assert!(
+        out_z1.status.success(),
+        "0-PSRAM memory-headroom gate failed:\n{}",
+        String::from_utf8_lossy(&out_z1.stderr)
+    );
+    assert!(out_z2.status.success());
+    let mz1 = parse_map(&out_z1.stdout);
+    let mz2 = parse_map(&out_z2.stdout);
+    assert_eq!(
+        std::fs::read(&mz1["mcu.report"]).expect("z1"),
+        std::fs::read(&mz2["mcu.report"]).expect("z2")
+    );
+
+    // 3. Fail-closed on SRAM/PSRAM/stack utilization, fragmentation, OOM, and exhausted health.
+    let mut bad_pol = good_mem.clone();
+    bad_pol["health"] = serde_json::json!("exhausted");
+    bad_pol["oom_events"] = serde_json::json!(1);
+    bad_pol["lifetime_oom_events"] = serde_json::json!(1);
+    bad_pol["sram"]["window_max_util_permille"] = serde_json::json!(920);
+    bad_pol["sram"]["window_max_frag_permille"] = serde_json::json!(420);
+    bad_pol["psram"]["window_max_util_permille"] = serde_json::json!(910);
+    bad_pol["stack"]["window_max_util_permille"] = serde_json::json!(880);
+    std::fs::write(
+        files_dir.join("memory-headroom.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "memory violations must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_pol.contains("sram.window_max_util_permille"),
+        "{err_pol}"
+    );
+    assert!(
+        err_pol.contains("psram.window_max_util_permille"),
+        "{err_pol}"
+    );
+    assert!(
+        err_pol.contains("stack.window_max_util_permille"),
+        "{err_pol}"
+    );
+    assert!(
+        err_pol.contains("sram.window_max_frag_permille"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("OOM events"), "{err_pol}");
+    assert!(err_pol.contains("exhausted"), "{err_pol}");
+
+    // 4. Fail-closed on non-monotonic window.
+    let mut bad_win = good_mem.clone();
+    bad_win["sram"]["used_kb"]["p90"] = serde_json::json!(310);
+    std::fs::write(
+        files_dir.join("memory-headroom.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic window must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_mem;
+    bad_min["stack"]["peak_bytes"]["min_bytes"] = serde_json::json!(1024);
+    std::fs::write(
+        files_dir.join("memory-headroom.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

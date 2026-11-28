@@ -81,6 +81,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-latency-gate-verify",
     "gaia.mcu-link-health-gate",
     "gaia.mcu-link-health-gate-verify",
+    "gaia.mcu-memory-headroom-gate",
+    "gaia.mcu-memory-headroom-gate-verify",
     "gaia.mcu-nvram-health-gate",
     "gaia.mcu-nvram-health-gate-verify",
     "gaia.mcu-optics-gate",
@@ -2775,6 +2777,122 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 "missing boolean `verified` field".into(),
             ),
         },
+        "gaia.mcu-memory-headroom-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let health = val
+                    .get("worst_health")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let sram = val
+                    .get("worst_sram_util_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let psram_targets = val
+                    .get("psram_present_targets")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let psram = val
+                    .get("worst_psram_util_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let stack = val
+                    .get("worst_stack_util_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let frag = val
+                    .get("worst_heap_frag_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let oom = val
+                    .get("total_oom_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let psram_txt = if psram_targets > 0 {
+                    crate::mcu_stage_profiler_gate::fmt_share_permille_pct(psram)
+                } else {
+                    "none".to_string()
+                };
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{health}, SRAM {}, PSRAM {psram_txt}, stack {}, frag {}, {oom} OOM",
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(sram),
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(stack),
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(frag),
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-memory-headroom-gate-verify" => {
+            match val.get("verified").and_then(Value::as_bool) {
+                Some(true) => {
+                    let health = val
+                        .get("worst_health")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let sram = val
+                        .get("worst_sram_util_permille")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let psram_targets = val
+                        .get("psram_present_targets")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let psram = val
+                        .get("worst_psram_util_permille")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let stack = val
+                        .get("worst_stack_util_permille")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let frag = val
+                        .get("worst_heap_frag_permille")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let oom = val
+                        .get("total_oom_events")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let psram_txt = if psram_targets > 0 {
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(psram)
+                    } else {
+                        "none".to_string()
+                    };
+                    (
+                        PolicyGateStatus::Pass,
+                        format!(
+                            "verified {health}, SRAM {}, PSRAM {psram_txt}, stack {}, frag {}, {oom} OOM",
+                            crate::mcu_stage_profiler_gate::fmt_share_permille_pct(sram),
+                            crate::mcu_stage_profiler_gate::fmt_share_permille_pct(stack),
+                            crate::mcu_stage_profiler_gate::fmt_share_permille_pct(frag),
+                        ),
+                    )
+                }
+                Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                None => (
+                    PolicyGateStatus::Fail,
+                    "missing boolean `verified` field".into(),
+                ),
+            }
+        }
         "gaia.boot-health-pack" => match (
             val.get("pass").and_then(Value::as_bool),
             val.get("verified").and_then(Value::as_bool),

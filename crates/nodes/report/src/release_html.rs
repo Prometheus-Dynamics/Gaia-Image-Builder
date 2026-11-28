@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 34;
+const RECIPE_VERSION: u32 = 35;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -229,6 +229,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_fleet_peers_gate: Option<&'a Value>,
     pub mcu_stage_profiler_gate: Option<&'a Value>,
     pub mcu_frame_pacer_gate: Option<&'a Value>,
+    pub mcu_memory_headroom_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1158,6 +1159,60 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(verdict),
             escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(pm)),
             escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(max))
+        );
+    }
+    if let Some(mh) = inputs.mcu_memory_headroom_gate {
+        let ok = mh.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && mh.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let health = mh
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let sram = mh
+            .get("worst_sram_util_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let psram_targets = mh
+            .get("psram_present_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let psram = mh
+            .get("worst_psram_util_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stack = mh
+            .get("worst_stack_util_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let frag = mh
+            .get("worst_heap_frag_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let oom = mh
+            .get("total_oom_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let psram_txt = if psram_targets > 0 {
+            crate::mcu_stage_profiler_gate::fmt_share_permille_pct(psram)
+        } else {
+            "none".to_string()
+        };
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">MEM: {txt} ({}, SRAM {}, PSRAM {}, stack {}, frag {}, {oom} OOM)</span> ",
+            escape_html(health),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                sram
+            )),
+            escape_html(&psram_txt),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                stack
+            )),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                frag
+            )),
         );
     }
     out.push_str("</div></header>\n");
@@ -5307,6 +5362,171 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ak) MCU SRAM/PSRAM & Stack Memory Headroom Gate
+    if let Some(mh) = inputs.mcu_memory_headroom_gate {
+        let ok = mh.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && mh.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let tcount = mh.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let psram_targets = mh
+            .get("psram_present_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let health = mh
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let sram = mh
+            .get("worst_sram_util_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let psram = mh
+            .get("worst_psram_util_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stack = mh
+            .get("worst_stack_util_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let frag = mh
+            .get("worst_heap_frag_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let oom = mh
+            .get("total_oom_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let life_oom = mh
+            .get("total_lifetime_oom_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let psram_txt = if psram_targets > 0 {
+            crate::mcu_stage_profiler_gate::fmt_share_permille_pct(psram)
+        } else {
+            "none (0-PSRAM)".to_string()
+        };
+        out.push_str("<section class=\"card\">\n<h2>MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate (<code>gaia.mcu-memory-headroom-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> &nbsp; Targets: <code>{tcount}</code> ({psram_targets} PSRAM) &nbsp; Health: <code>{}</code> &nbsp; SRAM Max Util: <code>{}</code> &nbsp; PSRAM Max Util: <code>{}</code> &nbsp; Stack Max Util: <code>{}</code> &nbsp; Heap Frag Max: <code>{}</code> &nbsp; OOM (win / life): <code>{oom} / {life_oom}</code></p>",
+            escape_html(health),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                sram
+            )),
+            escape_html(&psram_txt),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                stack
+            )),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                frag
+            )),
+        );
+        if let Some(targets) = mh.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Health</th><th>SRAM Util / Frag (Max)</th><th>PSRAM Util / Frag (Max)</th><th class=\"num\">Stack Util (Max)</th><th class=\"num\">OOM (win / life)</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let rh = row.get("health").and_then(Value::as_str).unwrap_or("?");
+                let s_u = row
+                    .get("sram")
+                    .and_then(|s| s.get("window_max_util_permille"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s_f = row
+                    .get("sram")
+                    .and_then(|s| s.get("window_max_frag_permille"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let p_present = row
+                    .get("psram")
+                    .and_then(|p| p.get("present"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let psram_cell = if p_present {
+                    let p_u = row
+                        .get("psram")
+                        .and_then(|p| p.get("window_max_util_permille"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let p_f = row
+                        .get("psram")
+                        .and_then(|p| p.get("window_max_frag_permille"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    format!(
+                        "{} / {}",
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(p_u),
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(p_f)
+                    )
+                } else {
+                    "none (0-PSRAM)".to_string()
+                };
+                let st_u = row
+                    .get("stack")
+                    .and_then(|s| s.get("window_max_util_permille"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let room = row.get("oom_events").and_then(Value::as_u64).unwrap_or(0);
+                let rloom = row
+                    .get("lifetime_oom_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let rcls = if rok { "pass" } else { "fail" };
+                let rtxt = if rok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{} / {}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{room} / {rloom}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(rh),
+                    escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(s_u)),
+                    escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(s_f)),
+                    escape_html(&psram_cell),
+                    escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                        st_u
+                    )),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+
+            out.push_str("<table><thead><tr><th>Target</th><th>Metric</th><th class=\"num\">AVG</th><th class=\"num\">P50</th><th class=\"num\">P90</th><th class=\"num\">P99</th><th class=\"num\">MAX</th><th class=\"num\">Lifetime MAX</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let mut windows: Vec<(&str, &Value)> = Vec::new();
+                if let Some(w) = row.get("sram").and_then(|s| s.get("used_kb")) {
+                    windows.push(("sram.used_kb", w));
+                }
+                if row
+                    .get("psram")
+                    .and_then(|p| p.get("present"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    && let Some(w) = row.get("psram").and_then(|p| p.get("used_kb"))
+                {
+                    windows.push(("psram.used_kb", w));
+                }
+                if let Some(w) = row.get("stack").and_then(|s| s.get("peak_bytes")) {
+                    windows.push(("stack.peak_bytes", w));
+                }
+                for (metric, w) in windows {
+                    let avg = w.get("avg").and_then(Value::as_u64).unwrap_or(0);
+                    let p50 = w.get("p50").and_then(Value::as_u64).unwrap_or(0);
+                    let p90 = w.get("p90").and_then(Value::as_u64).unwrap_or(0);
+                    let p99 = w.get("p99").and_then(Value::as_u64).unwrap_or(0);
+                    let max = w.get("max").and_then(Value::as_u64).unwrap_or(0);
+                    let lt = w.get("lifetime_max").and_then(Value::as_u64).unwrap_or(max);
+                    let _ = writeln!(
+                        out,
+                        "<tr><td><code>{}</code></td><td><code>{metric}</code></td><td class=\"num\">{avg}</td><td class=\"num\">{p50}</td><td class=\"num\">{p90}</td><td class=\"num\">{p99}</td><td class=\"num\">{max}</td><td class=\"num\">{lt}</td></tr>",
+                        escape_html(label)
+                    );
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -5378,7 +5598,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_power_rails_gate,
         mcu_fleet_peers_gate,
         mcu_stage_profiler_gate,
-        mcu_frame_pacer_gate
+        mcu_frame_pacer_gate,
+        mcu_memory_headroom_gate
     ),
     outputs(html)
 )]
@@ -5428,6 +5649,7 @@ pub fn report_release_html(
     mcu_fleet_peers_gate: Option<&Artifact>,
     mcu_stage_profiler_gate: Option<&Artifact>,
     mcu_frame_pacer_gate: Option<&Artifact>,
+    mcu_memory_headroom_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -5487,6 +5709,7 @@ pub fn report_release_html(
     let fleet_peers_obj = opt_obj("mcu_fleet_peers_gate", mcu_fleet_peers_gate)?;
     let stage_prof_obj = opt_obj("mcu_stage_profiler_gate", mcu_stage_profiler_gate)?;
     let frame_pacer_obj = opt_obj("mcu_frame_pacer_gate", mcu_frame_pacer_gate)?;
+    let mem_headroom_obj = opt_obj("mcu_memory_headroom_gate", mcu_memory_headroom_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -5614,6 +5837,9 @@ pub fn report_release_html(
     }
     if let Some(o) = frame_pacer_obj {
         key = key.input("mcu_frame_pacer_gate", o.digest);
+    }
+    if let Some(o) = mem_headroom_obj {
+        key = key.input("mcu_memory_headroom_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -6260,6 +6486,15 @@ pub fn report_release_html(
                 crate::mcu_frame_pacer_gate::reject_frame_pacer_forbidden_min_keys(fp, "")
                     .map_err(fail)?;
             }
+            let mem_headroom_val = load_checked_json(
+                "mcu_memory_headroom_gate",
+                mem_headroom_obj,
+                "gaia.mcu-memory-headroom-gate",
+            )?;
+            if let Some(ref mh) = mem_headroom_val {
+                crate::mcu_memory_headroom_gate::reject_memory_headroom_forbidden_min_keys(mh, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -6315,6 +6550,7 @@ pub fn report_release_html(
                 mcu_fleet_peers_gate: fleet_peers_val.as_ref(),
                 mcu_stage_profiler_gate: stage_prof_val.as_ref(),
                 mcu_frame_pacer_gate: frame_pacer_val.as_ref(),
+                mcu_memory_headroom_gate: mem_headroom_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -7368,6 +7604,71 @@ mod tests {
                 )
                 .expect("frame pacer json"),
             ),
+            mcu_memory_headroom_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-memory-headroom-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "passed_targets": 1,
+                        "failed_targets": 0,
+                        "psram_present_targets": 1,
+                        "worst_health": "nominal",
+                        "worst_sram_util_permille": 540,
+                        "worst_psram_util_permille": 280,
+                        "worst_stack_util_permille": 500,
+                        "worst_heap_frag_permille": 250,
+                        "total_oom_events": 0,
+                        "total_lifetime_oom_events": 0,
+                        "targets": [{
+                            "label": "memory",
+                            "health": "nominal",
+                            "samples": 120,
+                            "oom_events": 0,
+                            "lifetime_oom_events": 0,
+                            "sram": {
+                                "present": true,
+                                "total_bytes": 524288,
+                                "used_bytes": 262144,
+                                "free_bytes": 262144,
+                                "largest_free_bytes": 204800,
+                                "util_permille": 500,
+                                "window_max_util_permille": 540,
+                                "frag_permille": 218,
+                                "window_max_frag_permille": 250,
+                                "used_kb": { "avg": 248, "p50": 246, "p90": 262, "p99": 270, "max": 276, "lifetime_max": 280 }
+                            },
+                            "psram": {
+                                "present": true,
+                                "total_bytes": 16777216,
+                                "used_bytes": 4194304,
+                                "free_bytes": 12582912,
+                                "largest_free_bytes": 10485760,
+                                "util_permille": 250,
+                                "window_max_util_permille": 280,
+                                "frag_permille": 166,
+                                "window_max_frag_permille": 190,
+                                "used_kb": { "avg": 3950, "p50": 3900, "p90": 4120, "p99": 4300, "max": 4500, "lifetime_max": 4600 }
+                            },
+                            "stack": {
+                                "util_permille": 468,
+                                "window_max_util_permille": 500,
+                                "cores": [
+                                    { "core": 0, "total_bytes": 32768, "used_bytes": 15360, "util_permille": 468, "lifetime_peak_bytes": 16384 },
+                                    { "core": 1, "total_bytes": 16384, "used_bytes": 6144, "util_permille": 375, "lifetime_peak_bytes": 6656 }
+                                ],
+                                "peak_bytes": { "avg": 14800, "p50": 14500, "p90": 15600, "p99": 16000, "max": 16384, "lifetime_max": 16384 }
+                            },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("memory headroom json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -7405,6 +7706,10 @@ mod tests {
         assert!(
             html.contains("PACER: PASS (locked, 100.0% on-time, max 33.8ms, 0 sev, 0 to, 0 ur)")
         );
+        assert!(html.contains(
+            "MEM: PASS (nominal, SRAM 54.0%, PSRAM 28.0%, stack 50.0%, frag 25.0%, 0 OOM)"
+        ));
+        assert!(html.contains("MCU SRAM/PSRAM &amp; Stack Memory Headroom Gate"));
         assert!(html.contains("Camera/Display Frame Pacer Discipline &amp; VSYNC Slip Gate"));
         assert!(
             html.contains("Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate")
@@ -7574,6 +7879,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
