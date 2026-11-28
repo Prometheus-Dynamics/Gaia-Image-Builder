@@ -62,6 +62,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
     "gaia.ota-manifest-verify",
+    "gaia.ota-sector-diff-verify",
     "gaia.ota-verify-chain",
     "gaia.partition-plan-verify",
     "gaia.partition-table-verify",
@@ -1014,6 +1015,39 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.ota-sector-diff-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let total = val
+                    .get("total_sectors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let modified = val
+                    .get("modified_sectors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let erased = val
+                    .get("erased_sectors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let pct = val
+                    .get("wire_savings_pct_x10")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{total} sectors (mod={modified}, erased={erased}), wire savings {}.{}%, exact apply verified",
+                        pct / 10,
+                        pct.unsigned_abs() % 10
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.flash-image-compose-verify" => match val.get("verified").and_then(Value::as_bool) {

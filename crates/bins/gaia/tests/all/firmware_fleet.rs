@@ -14,17 +14,18 @@ use gaia_firmware_elf::{
     IMAGE_COMPOSE_FORMAT, IMAGE_COMPOSE_VERSION, IMAGE_INSPECT_FORMAT, IMAGE_INSPECT_VERSION,
     IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageComposeManifest, ImageInspectReport,
     ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_DELTA_FORMAT,
-    OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT,
-    OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest,
-    OtaVerifyReport, PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT,
-    PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION, PARTITION_TABLE_BIN_BYTES,
-    PARTITION_TABLE_FORMAT, PARTITION_TABLE_VERIFY_FORMAT, PartitionPlanManifest,
-    PartitionPlanVerifyReport, PartitionTableManifest, PartitionTableVerifyReport,
-    SectionReproStatus, apply_and_verify_ota_delta_dir, check_elf_repro, check_esp_merged,
-    check_firmware_image, check_ota_bundle, check_ota_delta, check_partition_plan,
-    compose_image_artifacts, crc32c, firmware_ota_bundle, firmware_ota_delta, firmware_ota_header,
-    firmware_partition_plan, md5_digest, verify_flash_image_compose_dir, verify_ota_bundle_dir,
-    verify_partition_table_bin,
+    OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_SECTOR_DIFF_FORMAT,
+    OTA_SECTOR_DIFF_VERIFY_FORMAT, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION, Ofw1Location,
+    OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest, OtaSectorDiffManifest,
+    OtaSectorDiffVerifyReport, OtaVerifyReport, PARTITION_PLAN_FORMAT,
+    PARTITION_PLAN_VERIFY_FORMAT, PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION,
+    PARTITION_TABLE_BIN_BYTES, PARTITION_TABLE_FORMAT, PARTITION_TABLE_VERIFY_FORMAT,
+    PartitionPlanManifest, PartitionPlanVerifyReport, PartitionTableManifest,
+    PartitionTableVerifyReport, SectionReproStatus, apply_and_verify_ota_delta_dir,
+    check_elf_repro, check_esp_merged, check_firmware_image, check_ota_bundle, check_ota_delta,
+    check_partition_plan, compose_image_artifacts, crc32c, firmware_ota_bundle, firmware_ota_delta,
+    firmware_ota_header, firmware_partition_plan, md5_digest, verify_flash_image_compose_dir,
+    verify_ota_bundle_dir, verify_ota_sector_diff_dir, verify_partition_table_bin,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -10826,4 +10827,222 @@ recipe = "mcu-factory-closed-loop"
     let err = verify_flash_image_compose_dir(&tam_bun, 4 * 1024 * 1024, true)
         .expect_err("flipped byte in flash-image.bin must fail closed");
     assert!(err.contains("SHA-256 mismatch"), "{err}");
+}
+
+#[test]
+fn ota_sector_diff_reproduces_and_rejects_wrong_base_and_corrupt_crc_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    // 32 sectors (128 KiB + 512 B partial tail):
+    // 26 unchanged, 3 modified (sectors 1, 14, and partial tail 32), 3 erased 0xFF (sectors 7, 19, 25).
+    let mut base = vec![0x42u8; 32 * 4096 + 512];
+    for s in 0..32 {
+        base[s * 4096] = s as u8;
+    }
+    let mut target = base.clone();
+    target[4096..2 * 4096].fill(0xC1);
+    target[14 * 4096..15 * 4096].fill(0xD2);
+    target[7 * 4096..8 * 4096].fill(0xFF);
+    target[19 * 4096..20 * 4096].fill(0xFF);
+    target[25 * 4096..26 * 4096].fill(0xFF);
+    target[32 * 4096..].fill(0xE3);
+
+    let files_dir = root.join("components/ota-images/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::write(files_dir.join("base.bin"), &base).expect("w base");
+    std::fs::write(files_dir.join("target.bin"), &target).expect("w target");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/ota-images/component.toml"),
+        "version = 1\nname = \"ota-images\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/ota-sector-diff-proof.toml"),
+        r#"version = 1
+name = "ota-sector-diff-proof"
+description = "Zero-external-tool 4 KiB OTA sector-diff -> check.ota-sector-diff -> fleet-policy pipeline."
+
+[stages]
+pick_base = "gaia.tree.pick"
+art_base = "gaia.tree.artifact"
+pick_target = "gaia.tree.pick"
+art_target = "gaia.tree.artifact"
+diff = "gaia.firmware.ota-sector-diff"
+verify = "gaia.check.ota-sector-diff"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_base.path" = "base.bin"
+"art_base.kind" = "bin"
+"pick_target.path" = "target.bin"
+"art_target.kind" = "bin"
+"diff.sector_size" = 4096
+"policy.product" = "ota-sector-diff-proof"
+"policy.required_formats" = "gaia.ota-sector-diff-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_base.tree"
+to = "art_base.tree"
+[[connects]]
+from = "pick_target.tree"
+to = "art_target.tree"
+[[connects]]
+from = "art_base.artifact"
+to = "diff.base"
+[[connects]]
+from = "art_target.artifact"
+to = "diff.target"
+[[connects]]
+from = "diff.bundle"
+to = "verify.bundle"
+[[connects]]
+from = "art_base.artifact"
+to = "verify.base"
+[[connects]]
+from = "art_target.artifact"
+to = "verify.target"
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_base.tree", "pick_target.tree"]
+
+[outputs]
+patch_bundle = "diff.bundle"
+patch_bin = "diff.patch"
+patch_json = "diff.manifest"
+patch_md = "diff.summary"
+verify_report = "verify.report"
+policy_report = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "ota-sector-diff-proof"
+
+[components]
+ota_images = "components/ota-images/component.toml"
+
+[[images]]
+name = "ota"
+board = "boards/mcu/board.toml"
+components = ["ota_images"]
+recipe = "ota-sector-diff-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "ota-sector-diff gaia build failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+    for key in [
+        "ota.patch_bin",
+        "ota.patch_json",
+        "ota.patch_md",
+        "ota.verify_report",
+        "ota.policy_report",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let man: OtaSectorDiffManifest =
+        serde_json::from_slice(&std::fs::read(&out_a["ota.patch_json"]).expect("read patch_json"))
+            .expect("parse patch_json");
+    assert_eq!(man.format, OTA_SECTOR_DIFF_FORMAT);
+    assert_eq!(man.sector_size, 4096);
+    assert_eq!(man.total_sectors, 33);
+    assert_eq!(man.unchanged_sectors, 27);
+    assert_eq!(man.modified_sectors, 3);
+    assert_eq!(man.erased_sectors, 3);
+    assert!(
+        man.wire_savings_pct_x10 > 900,
+        "expected >90% wire savings, got {}",
+        man.wire_savings_pct_x10
+    );
+
+    let ver: OtaSectorDiffVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["ota.verify_report"]).expect("read verify_report"),
+    )
+    .expect("parse verify_report");
+    assert_eq!(ver.format, OTA_SECTOR_DIFF_VERIFY_FORMAT);
+    assert!(ver.verified);
+    assert!(ver.applied_exact_match);
+    assert!(ver.summary_md_verified);
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["ota.policy_report"]).expect("read policy_report"),
+    )
+    .expect("parse policy_report");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 1);
+
+    // Fail-closed 1: wrong base image refused by offline verifier.
+    let src_bun = &out_a["ota.patch_bundle"];
+    let mut wrong_base = base.clone();
+    wrong_base[123] ^= 0x01;
+    let err_base = verify_ota_sector_diff_dir(src_bun, &wrong_base, &target)
+        .expect_err("wrong base image must fail closed");
+    assert!(err_base.contains("wrong base image SHA-256"), "{err_base}");
+
+    // Fail-closed 2: corrupted byte inside `ota-patch.bin` fails closed.
+    let tam_bun = root.join("tampered-patch");
+    std::fs::create_dir_all(&tam_bun).expect("mkdir tam");
+    for f in ["ota-patch.bin", "ota-patch.json", "ota-patch.md"] {
+        gaia_store::copy_file(src_bun.join(f), tam_bun.join(f)).expect("cp");
+    }
+    let mut bad_patch = std::fs::read(tam_bun.join("ota-patch.bin")).expect("read patch");
+    let idx_last = bad_patch.len() - 8;
+    bad_patch[idx_last] ^= 0x01;
+    std::fs::write(tam_bun.join("ota-patch.bin"), bad_patch).expect("w bad patch");
+    let err_corrupt = verify_ota_sector_diff_dir(&tam_bun, &base, &target)
+        .expect_err("corrupted ota-patch.bin must fail closed");
+    assert!(err_corrupt.contains("SHA-256 mismatch"), "{err_corrupt}");
 }

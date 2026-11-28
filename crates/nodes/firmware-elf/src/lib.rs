@@ -15,6 +15,7 @@ pub mod image_inspect;
 pub mod ofw1;
 pub mod ota;
 pub mod ota_delta;
+pub mod ota_sector_diff;
 pub mod ota_verify_chain;
 pub mod partition_plan;
 pub mod partition_table;
@@ -67,6 +68,14 @@ pub use ota_delta::{
     apply_and_verify_ota_delta_dir, apply_ota_delta, build_ota_delta, check_ota_delta,
     firmware_ota_delta,
 };
+pub use ota_sector_diff::{
+    DEFAULT_OTA_SECTOR_SIZE, DecodedOtaSectorPatch, OTA_SECTOR_DIFF_FORMAT,
+    OTA_SECTOR_DIFF_VERIFY_FORMAT, OTA_SECTOR_DIFF_VERIFY_VERSION, OTA_SECTOR_DIFF_VERSION,
+    OTA_SECTOR_PATCH_BIN_VERSION, OTA_SECTOR_PATCH_HEADER_LEN, OTA_SECTOR_PATCH_MAGIC,
+    OtaSectorDiffManifest, OtaSectorDiffVerifyReport, OtaSectorOp, OtaSectorRecord,
+    apply_ota_sector_patch, build_ota_sector_diff, check_ota_sector_diff, firmware_ota_sector_diff,
+    render_ota_sector_diff_markdown, verify_ota_sector_diff_dir,
+};
 pub use ota_verify_chain::{
     OTA_VERIFY_CHAIN_FORMAT, OTA_VERIFY_CHAIN_VERSION, OtaVerifyChainOptions, OtaVerifyChainReport,
     VersionComparison, check_ota_verify_chain, compare_firmware_versions,
@@ -108,7 +117,7 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 19] = [
+pub const NODES: [&NodeRecord; 21] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
@@ -122,6 +131,8 @@ pub const NODES: [&NodeRecord; 19] = [
     &ota::CHECK_OTA_BUNDLE_NODE,
     &ota_delta::FIRMWARE_OTA_DELTA_NODE,
     &ota_delta::CHECK_OTA_DELTA_NODE,
+    &ota_sector_diff::FIRMWARE_OTA_SECTOR_DIFF_NODE,
+    &ota_sector_diff::CHECK_OTA_SECTOR_DIFF_NODE,
     &ota_verify_chain::FIRMWARE_OTA_VERIFY_CHAIN_NODE,
     &ota_verify_chain::CHECK_OTA_VERIFY_CHAIN_NODE,
     &partition_plan::FIRMWARE_PARTITION_PLAN_NODE,
