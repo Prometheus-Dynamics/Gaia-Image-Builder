@@ -5511,6 +5511,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6394,6 +6395,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7394,6 +7396,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9091,6 +9094,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12374,6 +12378,40 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("dma contention json"),
     )
     .expect("w dma contention");
+    std::fs::write(
+        files_dir.join("health-rollup.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "overall": "ok",
+            "health_score_permille": 1000,
+            "active_count": 16,
+            "ok_count": 16,
+            "warn_count": 0,
+            "degraded_count": 0,
+            "critical_count": 0,
+            "active_subsystem_mask": 65535,
+            "worst_subsystem": "",
+            "subsystems": [
+                { "id": 0,  "name": "power",    "verdict": "ok", "detail": 308 },
+                { "id": 1,  "name": "peers",    "verdict": "ok", "detail": 3 },
+                { "id": 2,  "name": "stages",   "verdict": "ok", "detail": 18500 },
+                { "id": 3,  "name": "net",      "verdict": "ok", "detail": 9700 },
+                { "id": 4,  "name": "pacer",    "verdict": "ok", "detail": 1000 },
+                { "id": 5,  "name": "memory",   "verdict": "ok", "detail": 540 },
+                { "id": 6,  "name": "exposure", "verdict": "ok", "detail": 9500 },
+                { "id": 7,  "name": "calib",    "verdict": "ok", "detail": 180 },
+                { "id": 8,  "name": "serial",   "verdict": "ok", "detail": 0 },
+                { "id": 9,  "name": "vision",   "verdict": "ok", "detail": 142 },
+                { "id": 10, "name": "latency",  "verdict": "ok", "detail": 24800 },
+                { "id": 11, "name": "cores",    "verdict": "ok", "detail": 960 },
+                { "id": 12, "name": "dma",      "verdict": "ok", "detail": 320 },
+                { "id": 13, "name": "boot",     "verdict": "ok", "detail": 1 },
+                { "id": 14, "name": "optics",   "verdict": "ok", "detail": 5400 },
+                { "id": 15, "name": "mode",     "verdict": "ok", "detail": 0 }
+            ]
+        }))
+        .expect("health rollup json"),
+    )
+    .expect("w health rollup");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12575,12 +12613,15 @@ partition_spec = '''{part_spec}'''
         "mcu.dma_contention_report",
         "mcu.dma_contention_summary",
         "mcu.dma_contention_verify",
+        "mcu.health_rollup_report",
+        "mcu.health_rollup_summary",
+        "mcu.health_rollup_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 109);
+    assert_eq!(repro_keys.len(), 112);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12592,8 +12633,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 35);
-    assert_eq!(pol.total_gates, 35);
+    assert_eq!(pol.passed_gates, 36);
+    assert_eq!(pol.total_gates, 36);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12690,7 +12731,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (35/35)"), "{html}");
+    assert!(html.contains("POLICY PASS (36/36)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12740,6 +12781,11 @@ partition_spec = '''{part_spec}'''
         ),
         "{html}"
     );
+    assert!(
+        html.contains("ROLLUP: PASS (ok, score 100.0%, 16/16 0xffff, 0W/0D/0C)"),
+        "{html}"
+    );
+    assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
     assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
     assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
     assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
@@ -20473,6 +20519,265 @@ recipe = "dma-contention-proof"
     bad_min["stall_us"]["min"] = serde_json::json!(10);
     std::fs::write(
         files_dir.join("dma-contention.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_health_rollup_gate_reproduces_and_fails_closed_under_empty_path() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_rollup = serde_json::json!({
+        "overall": "ok",
+        "health_score_permille": 1000,
+        "active_count": 16,
+        "ok_count": 16,
+        "warn_count": 0,
+        "degraded_count": 0,
+        "critical_count": 0,
+        "active_subsystem_mask": 65535,
+        "worst_subsystem": "",
+        "subsystems": [
+            { "id": 0,  "name": "power",    "verdict": "ok", "detail": 308 },
+            { "id": 1,  "name": "peers",    "verdict": "ok", "detail": 3 },
+            { "id": 2,  "name": "stages",   "verdict": "ok", "detail": 18500 },
+            { "id": 3,  "name": "net",      "verdict": "ok", "detail": 9700 },
+            { "id": 4,  "name": "pacer",    "verdict": "ok", "detail": 1000 },
+            { "id": 5,  "name": "memory",   "verdict": "ok", "detail": 540 },
+            { "id": 6,  "name": "exposure", "verdict": "ok", "detail": 9500 },
+            { "id": 7,  "name": "calib",    "verdict": "ok", "detail": 180 },
+            { "id": 8,  "name": "serial",   "verdict": "ok", "detail": 0 },
+            { "id": 9,  "name": "vision",   "verdict": "ok", "detail": 142 },
+            { "id": 10, "name": "latency",  "verdict": "ok", "detail": 24800 },
+            { "id": 11, "name": "cores",    "verdict": "ok", "detail": 960 },
+            { "id": 12, "name": "dma",      "verdict": "ok", "detail": 320 },
+            { "id": 13, "name": "boot",     "verdict": "ok", "detail": 1 },
+            { "id": 14, "name": "optics",   "verdict": "ok", "detail": 5400 },
+            { "id": 15, "name": "mode",     "verdict": "ok", "detail": 0 }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("health-rollup.json"),
+        serde_json::to_vec_pretty(&good_rollup).expect("ser good rollup"),
+    )
+    .expect("w good rollup");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/health-rollup-proof.toml"),
+        r#"version = 1
+name = "health-rollup-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-health-rollup-gate"
+verify = "gaia.check.mcu-health-rollup-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "health-rollup.json"
+"art.kind" = "report"
+"gate.product" = "rollup-unit"
+"gate.required_health_score_permille" = 900
+"gate.max_degraded_count" = 0
+"gate.require_zero_critical" = true
+"gate.required_active_subsystems" = 16
+"gate.fail_on_violation" = true
+"verify.required_health_score_permille" = 900
+"verify.max_degraded_count" = 0
+"verify.require_zero_critical" = true
+"verify.required_active_subsystems" = 16
+"policy.product" = "rollup-unit"
+"policy.required_formats" = "gaia.mcu-health-rollup-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "health-rollup-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "rollup"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "health-rollup-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Verbatim 16-subsystem 0xFFFF Daedalus /v1/health/rollup JSON reproduces byte-for-byte under PATH="".
+    let s1 = root.join("store-a");
+    let s2 = root.join("store-b");
+    let r1 = run(&s1);
+    assert!(
+        r1.status.success(),
+        "clean health-rollup gate failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let r2 = run(&s2);
+    assert!(
+        r2.status.success(),
+        "second health-rollup gate failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out1 = parse_map(&r1.stdout);
+    let out2 = parse_map(&r2.stdout);
+    for key in [
+        "rollup.report",
+        "rollup.summary",
+        "rollup.verify",
+        "rollup.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out1[key]).expect("ra"),
+            std::fs::read(&out2[key]).expect("rb"),
+            "{key} must reproduce byte-for-byte under PATH=\"\""
+        );
+    }
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out1["rollup.verify"]).expect("rv")).expect("pv");
+    assert_eq!(ver_json["format"], "gaia.mcu-health-rollup-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_overall"], "ok");
+    assert_eq!(ver_json["floor_health_score_permille"], 1000);
+    assert_eq!(ver_json["floor_active_subsystems"], 16);
+    assert_eq!(ver_json["common_active_subsystem_mask"], 65535);
+    assert_eq!(ver_json["common_active_subsystem_mask_hex"], "0xffff");
+    assert_eq!(ver_json["total_ok_count"], 16);
+    assert_eq!(ver_json["total_warn_count"], 0);
+    assert_eq!(ver_json["total_degraded_count"], 0);
+    assert_eq!(ver_json["total_critical_count"], 0);
+    assert_eq!(ver_json["worst_subsystem"], "");
+
+    // 2. Fail-closed on all 4 health-rollup policy thresholds (score, degraded, critical, active_subsystems).
+    let mut bad_pol = good_rollup.clone();
+    bad_pol["overall"] = serde_json::json!("critical");
+    bad_pol["health_score_permille"] = serde_json::json!(400);
+    bad_pol["active_count"] = serde_json::json!(15);
+    bad_pol["ok_count"] = serde_json::json!(13);
+    bad_pol["warn_count"] = serde_json::json!(0);
+    bad_pol["degraded_count"] = serde_json::json!(1);
+    bad_pol["critical_count"] = serde_json::json!(1);
+    bad_pol["active_subsystem_mask"] = serde_json::json!("0x7fff");
+    bad_pol["worst_subsystem"] = serde_json::json!("dma");
+    if let Some(subs) = bad_pol["subsystems"].as_array_mut() {
+        subs.pop(); // drop bit 15 (`mode`) so active_count == 15 < 16
+        subs[10]["verdict"] = serde_json::json!("degraded");
+        subs[12]["verdict"] = serde_json::json!("critical");
+    }
+    std::fs::write(
+        files_dir.join("health-rollup.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violation must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_pol.contains("required_health_score_permille"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("max_degraded_count"), "{err_pol}");
+    assert!(err_pol.contains("require_zero_critical"), "{err_pol}");
+    assert!(err_pol.contains("required_active_subsystems"), "{err_pol}");
+
+    // 3. Fail-closed on subsystem mask contradiction.
+    let mut bad_mask = good_rollup.clone();
+    bad_mask["active_subsystem_mask"] = serde_json::json!(65534);
+    std::fs::write(
+        files_dir.join("health-rollup.json"),
+        serde_json::to_vec_pretty(&bad_mask).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mask"));
+    assert!(!res.status.success(), "mask contradiction must fail");
+    let err_mask = String::from_utf8_lossy(&res.stderr);
+    assert!(err_mask.contains("active_subsystem_mask"), "{err_mask}");
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_rollup;
+    bad_min["min_score"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("health-rollup.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

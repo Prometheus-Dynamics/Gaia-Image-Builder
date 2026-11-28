@@ -82,6 +82,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-frame-budget-gate-verify",
     "gaia.mcu-frame-pacer-gate",
     "gaia.mcu-frame-pacer-gate-verify",
+    "gaia.mcu-health-rollup-gate",
+    "gaia.mcu-health-rollup-gate-verify",
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
@@ -3312,6 +3314,122 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             format!(
                                 "verified {health}, util p99 {}, stall p99 {st_p99} us, max {st_max} us, {ur} ur, {to} to",
                                 crate::mcu_dma_contention_gate::fmt_dma_permille_pct(util_p99),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-health-rollup-gate" => {
+            if let Err(err) =
+                crate::mcu_health_rollup_gate::reject_health_rollup_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_health_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_subsystems")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask_hex = val
+                            .get("common_active_subsystem_mask_hex")
+                            .and_then(Value::as_str)
+                            .unwrap_or("0x0000");
+                        let warn = val
+                            .get("total_warn_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let deg = val
+                            .get("total_degraded_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crit = val
+                            .get("total_critical_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}, {active}/16 ({mask_hex}), {warn}W/{deg}D/{crit}C",
+                                crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-health-rollup-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_health_rollup_gate::reject_health_rollup_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_health_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_subsystems")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask_hex = val
+                            .get("common_active_subsystem_mask_hex")
+                            .and_then(Value::as_str)
+                            .unwrap_or("0x0000");
+                        let warn = val
+                            .get("total_warn_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let deg = val
+                            .get("total_degraded_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crit = val
+                            .get("total_critical_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}, {active}/16 ({mask_hex}), {warn}W/{deg}D/{crit}C",
+                                crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
                             ),
                         )
                     }

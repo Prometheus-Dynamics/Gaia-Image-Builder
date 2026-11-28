@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 39;
+const RECIPE_VERSION: u32 = 40;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -234,6 +234,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_max_latency_sla_gate: Option<&'a Value>,
     pub mcu_core_balance_gate: Option<&'a Value>,
     pub mcu_dma_contention_gate: Option<&'a Value>,
+    pub mcu_health_rollup_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1367,6 +1368,52 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(&crate::mcu_dma_contention_gate::fmt_dma_permille_pct(
                 util_p99
             )),
+        );
+    }
+    if let Some(rol) = inputs.mcu_health_rollup_gate {
+        let ok = rol.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && rol
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let overall = rol
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = rol
+            .get("floor_health_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = rol
+            .get("floor_active_subsystems")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask_hex = rol
+            .get("common_active_subsystem_mask_hex")
+            .and_then(Value::as_str)
+            .unwrap_or("0x0000");
+        let warn = rol
+            .get("total_warn_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = rol
+            .get("total_degraded_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = rol
+            .get("total_critical_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">ROLLUP: {txt} ({}, score {}, {active}/16 {}, {warn}W/{deg}D/{crit}C)</span> ",
+            escape_html(overall),
+            escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(
+                score
+            )),
+            escape_html(mask_hex),
         );
     }
     out.push_str("</div></header>\n");
@@ -6295,6 +6342,139 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ap) MCU 16-Subsystem Health Rollup Gate
+    if let Some(rol) = inputs.mcu_health_rollup_gate {
+        let ok = rol.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && rol
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let overall = rol
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = rol
+            .get("floor_health_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = rol
+            .get("floor_active_subsystems")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask_hex = rol
+            .get("common_active_subsystem_mask_hex")
+            .and_then(Value::as_str)
+            .unwrap_or("0x0000");
+        let ok_cnt = rol
+            .get("total_ok_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let warn = rol
+            .get("total_warn_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = rol
+            .get("total_degraded_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = rol
+            .get("total_critical_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let worst_sub = rol
+            .get("worst_subsystem")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("-");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU 16-Subsystem Health Rollup Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Overall <code>{}</code> &middot; Score Floor <strong>{}</strong> &middot; Active <strong>{active}/16</strong> (<code>{}</code>) &middot; OK/Warn/Deg/Crit <strong>{ok_cnt}/{warn}/{deg}/{crit}</strong> &middot; Worst Subsystem <code>{}</code></p>",
+            escape_html(overall),
+            escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(
+                score
+            )),
+            escape_html(mask_hex),
+            escape_html(worst_sub),
+        );
+        if let Some(targets) = rol.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th class=\"num\">Score</th><th class=\"num\">Active</th><th>Mask</th><th class=\"num\">OK/W/D/C</th><th>Worst</th><th>Status</th></tr></thead><tbody>\n");
+            let mut has_subs = false;
+            for t in targets {
+                let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tsc = t
+                    .get("health_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t.get("active_count").and_then(Value::as_u64).unwrap_or(0);
+                let tmask = t
+                    .get("active_subsystem_mask_hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("0x0000");
+                let tok_c = t.get("ok_count").and_then(Value::as_u64).unwrap_or(0);
+                let twarn = t.get("warn_count").and_then(Value::as_u64).unwrap_or(0);
+                let tdeg = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tcrit = t.get("critical_count").and_then(Value::as_u64).unwrap_or(0);
+                let tws = t
+                    .get("worst_subsystem")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                if t.get("subsystems")
+                    .and_then(Value::as_array)
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    has_subs = true;
+                }
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{}</td><td class=\"num\">{tact}/16</td><td><code>{}</code></td><td class=\"num\">{tok_c}/{twarn}/{tdeg}/{tcrit}</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(tov),
+                    escape_html(&crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(tsc)),
+                    escape_html(tmask),
+                    escape_html(tws),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            if has_subs {
+                out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">ID</th><th>Subsystem</th><th>Bit</th><th>Verdict</th><th class=\"num\">Detail</th></tr></thead><tbody>\n");
+                for t in targets {
+                    let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                    if let Some(subs) = t.get("subsystems").and_then(Value::as_array) {
+                        for sub in subs {
+                            let id = sub.get("id").and_then(Value::as_u64).unwrap_or(0);
+                            let name = sub.get("name").and_then(Value::as_str).unwrap_or("?");
+                            let verd = sub.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                            let detail = sub.get("detail").and_then(Value::as_u64).unwrap_or(0);
+                            let bit = if id < 16 { 1u16 << id } else { 0 };
+                            let vcls = match verd {
+                                "ok" => "pass",
+                                "warn" => "warn",
+                                _ => "fail",
+                            };
+                            let _ = writeln!(
+                                out,
+                                "<tr><td><code>{}</code></td><td class=\"num\">{id}</td><td><code>{}</code></td><td><code>0x{bit:04x}</code></td><td><span class=\"pill {vcls}\">{}</span></td><td class=\"num\">{detail}</td></tr>",
+                                escape_html(label),
+                                escape_html(name),
+                                escape_html(verd),
+                            );
+                        }
+                    }
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -6371,7 +6551,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_exposure_gate,
         mcu_max_latency_sla_gate,
         mcu_core_balance_gate,
-        mcu_dma_contention_gate
+        mcu_dma_contention_gate,
+        mcu_health_rollup_gate
     ),
     outputs(html)
 )]
@@ -6426,6 +6607,7 @@ pub fn report_release_html(
     mcu_max_latency_sla_gate: Option<&Artifact>,
     mcu_core_balance_gate: Option<&Artifact>,
     mcu_dma_contention_gate: Option<&Artifact>,
+    mcu_health_rollup_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -6490,6 +6672,7 @@ pub fn report_release_html(
     let sla_obj = opt_obj("mcu_max_latency_sla_gate", mcu_max_latency_sla_gate)?;
     let smp_obj = opt_obj("mcu_core_balance_gate", mcu_core_balance_gate)?;
     let dma_obj = opt_obj("mcu_dma_contention_gate", mcu_dma_contention_gate)?;
+    let rol_obj = opt_obj("mcu_health_rollup_gate", mcu_health_rollup_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -6632,6 +6815,9 @@ pub fn report_release_html(
     }
     if let Some(o) = dma_obj {
         key = key.input("mcu_dma_contention_gate", o.digest);
+    }
+    if let Some(o) = rol_obj {
+        key = key.input("mcu_health_rollup_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -7323,6 +7509,15 @@ pub fn report_release_html(
                 crate::mcu_dma_contention_gate::reject_dma_forbidden_min_keys(dma, "")
                     .map_err(fail)?;
             }
+            let rol_val = load_checked_json(
+                "mcu_health_rollup_gate",
+                rol_obj,
+                "gaia.mcu-health-rollup-gate",
+            )?;
+            if let Some(ref rol) = rol_val {
+                crate::mcu_health_rollup_gate::reject_health_rollup_forbidden_min_keys(rol, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -7383,6 +7578,7 @@ pub fn report_release_html(
                 mcu_max_latency_sla_gate: sla_val.as_ref(),
                 mcu_core_balance_gate: smp_val.as_ref(),
                 mcu_dma_contention_gate: dma_val.as_ref(),
+                mcu_health_rollup_gate: rol_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -8662,6 +8858,46 @@ mod tests {
                 )
                 .expect("dma json"),
             ),
+            mcu_health_rollup_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-health-rollup-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "verified": true,
+                        "worst_overall": "ok",
+                        "floor_health_score_permille": 1000,
+                        "floor_active_subsystems": 16,
+                        "common_active_subsystem_mask": 65535,
+                        "common_active_subsystem_mask_hex": "0xffff",
+                        "total_ok_count": 16,
+                        "total_warn_count": 0,
+                        "total_degraded_count": 0,
+                        "total_critical_count": 0,
+                        "worst_subsystem": "",
+                        "targets": [{
+                            "label": "target-0",
+                            "overall": "ok",
+                            "health_score_permille": 1000,
+                            "active_count": 16,
+                            "ok_count": 16,
+                            "warn_count": 0,
+                            "degraded_count": 0,
+                            "critical_count": 0,
+                            "active_subsystem_mask": 65535,
+                            "active_subsystem_mask_hex": "0xffff",
+                            "worst_subsystem": "",
+                            "subsystems": [
+                                { "id": 0, "name": "power", "verdict": "ok", "detail": 308 },
+                                { "id": 15, "name": "mode", "verdict": "ok", "detail": 0 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("rollup json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -8714,6 +8950,8 @@ mod tests {
         assert!(html.contains(
             "DMA: PASS (clear, util p99 32.0%, stall p99 260 us, max 300 us, 0 ur, 0 to)"
         ));
+        assert!(html.contains("ROLLUP: PASS (ok, score 100.0%, 16/16 0xffff, 0W/0D/0C)"));
+        assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
         assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
         assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
         assert!(html.contains("MCU Hard Worst-Case MAX Latency SLA Guard Gate"));
@@ -8888,6 +9126,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
