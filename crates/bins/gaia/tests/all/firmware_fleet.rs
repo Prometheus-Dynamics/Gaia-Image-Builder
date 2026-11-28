@@ -5492,6 +5492,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6375,6 +6376,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7356,6 +7358,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9034,6 +9037,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11363,6 +11367,39 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("quad json"),
     )
     .expect("w quad");
+    std::fs::write(
+        files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "device-ncm",
+                    "transport": "usb_ncm",
+                    "rtt_us": { "avg": 5400, "p50": 5100, "p90": 7200, "p99": 8900, "max": 9700 },
+                    "crc_errors": 0,
+                    "loss_permille": 0,
+                    "browser_hdr_rtt_us": 9700,
+                    "api_ok_count": 8,
+                    "api_total": 8,
+                    "concurrent_burst_ok": true,
+                    "preview_jpeg_bytes": 18432
+                },
+                {
+                    "label": "device-uart",
+                    "transport": "usb_uart",
+                    "rtt_us": { "avg": 3200, "p50": 3000, "p90": 4200, "p99": 5100, "max": 6400 },
+                    "crc_errors": 0,
+                    "loss_permille": 0,
+                    "browser_hdr_rtt_us": 0,
+                    "api_ok_count": 6,
+                    "api_total": 6,
+                    "concurrent_burst_ok": true,
+                    "preview_jpeg_bytes": 14336
+                }
+            ]
+        }))
+        .expect("link json"),
+    )
+    .expect("w link");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11507,12 +11544,15 @@ partition_spec = '''{part_spec}'''
         "mcu.quad_stability_report",
         "mcu.quad_stability_summary",
         "mcu.quad_stability_verify",
+        "mcu.link_health_report",
+        "mcu.link_health_summary",
+        "mcu.link_health_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 52);
+    assert_eq!(repro_keys.len(), 55);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11524,8 +11564,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 16);
-    assert_eq!(pol.total_gates, 16);
+    assert_eq!(pol.passed_gates, 17);
+    assert_eq!(pol.total_gates, 17);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11622,7 +11662,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (16/16)"), "{html}");
+    assert!(html.contains("POLICY PASS (17/17)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11635,6 +11675,8 @@ partition_spec = '''{part_spec}'''
     );
     assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
     assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
+    assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
+    assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
     assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
     assert!(html.contains("Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate"));
     assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
@@ -14236,4 +14278,240 @@ stable_frames_required = {stable_frames}
     )
     .expect_err("forbidden min key must fail");
     assert!(err.contains("forbidden `min`"), "{err}");
+}
+
+#[test]
+fn mcu_link_health_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_link = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-ncm",
+                "transport": "usb_ncm",
+                "rtt_us": { "avg": 5400, "p50": 5100, "p90": 7200, "p99": 8900, "max": 9700 },
+                "crc_errors": 0,
+                "loss_permille": 0,
+                "browser_hdr_rtt_us": 9700,
+                "api_ok_count": 8,
+                "api_total": 8,
+                "concurrent_burst_ok": true,
+                "preview_jpeg_bytes": 18432
+            },
+            {
+                "label": "node-uart",
+                "transport": "usb_uart",
+                "rtt_us": { "avg": 3200, "p50": 3000, "p90": 4200, "p99": 5100, "max": 6400 },
+                "crc_errors": 0,
+                "loss_permille": 2,
+                "browser_hdr_rtt_us": 0,
+                "api_ok_count": 6,
+                "api_total": 6,
+                "concurrent_burst_ok": true,
+                "preview_jpeg_bytes": 14336
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&good_link).expect("link json"),
+    )
+    .expect("w link");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/link-gate-proof.toml"),
+        r#"version = 1
+name = "link-gate-proof"
+description = "Standalone multi-transport link health & browser-smoke gate proof."
+
+[stages]
+pick_link = "gaia.tree.pick"
+art_link = "gaia.tree.artifact"
+gate = "gaia.report.mcu-link-health-gate"
+verify = "gaia.check.mcu-link-health-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_link.path" = "link-health.json"
+"art_link.kind" = "report"
+"gate.product" = "link-gate-proof"
+"gate.max_rtt_us" = 50000
+"gate.max_loss_permille" = 10
+"gate.require_zero_crc_errors" = true
+"gate.require_burst_ok" = true
+"gate.fail_on_violation" = true
+"verify.max_rtt_us" = 50000
+"verify.max_loss_permille" = 10
+"verify.require_zero_crc_errors" = true
+"verify.require_burst_ok" = true
+"policy.product" = "link-gate-proof"
+"policy.required_formats" = "gaia.mcu-link-health-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_link.tree"
+to = "art_link.tree"
+
+[[connects]]
+from = "art_link.artifact"
+to = "gate.link_health_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_link.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "link-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "link-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean link gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on CRC error.
+    let mut bad_crc = good_link.clone();
+    bad_crc["targets"][1]["crc_errors"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&bad_crc).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-crc"));
+    assert!(!res.status.success(), "CRC error must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("require_zero_crc_errors"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 3. Fail-closed on RTT ceiling violation.
+    let mut bad_rtt = good_link.clone();
+    bad_rtt["targets"][0]["rtt_us"]["max"] = serde_json::json!(72_000);
+    std::fs::write(
+        files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&bad_rtt).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-rtt"));
+    assert!(!res.status.success(), "excess RTT must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds ceiling 50000us"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on concurrent burst failure.
+    let mut bad_burst = good_link.clone();
+    bad_burst["targets"][0]["concurrent_burst_ok"] = serde_json::json!(false);
+    std::fs::write(
+        files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&bad_burst).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-burst"));
+    assert!(!res.status.success(), "concurrent_burst_ok=false must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("concurrent_burst_ok is false"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_link;
+    bad_min["targets"][0]["rtt_us"]["min"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
 }

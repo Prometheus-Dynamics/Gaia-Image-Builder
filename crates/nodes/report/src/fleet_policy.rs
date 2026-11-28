@@ -67,6 +67,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
+    "gaia.mcu-link-health-gate",
+    "gaia.mcu-link-health-gate-verify",
     "gaia.mcu-quad-stability-gate",
     "gaia.mcu-quad-stability-gate-verify",
     "gaia.memory-budget",
@@ -1575,6 +1577,83 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                         "verified jitter {}px, skew {}%, {flips} flips, {drift} drift",
                         crate::mcu_quad_stability_gate::fmt_mpx_2dp(jitter),
                         crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(skew)
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-link-health-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let tr = val
+                    .get("primary_transport")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let rtt = val
+                    .get("worst_rtt_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let crc = val
+                    .get("total_crc_errors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ok_api = val.get("total_api_ok").and_then(Value::as_u64).unwrap_or(0);
+                let tot_api = val
+                    .get("total_api_total")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{tr}, RTT {}, {crc} CRC, API {ok_api}/{tot_api}",
+                        crate::mcu_link_health_gate::fmt_rtt_compact(rtt)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-link-health-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let tr = val
+                    .get("primary_transport")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let rtt = val
+                    .get("worst_rtt_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let crc = val
+                    .get("total_crc_errors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let loss = val
+                    .get("worst_loss_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{tr} verified, RTT {}, {crc} CRC, {loss} permille loss",
+                        crate::mcu_link_health_gate::fmt_rtt_compact(rtt)
                     ),
                 )
             }

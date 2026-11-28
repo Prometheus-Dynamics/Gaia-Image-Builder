@@ -2,9 +2,9 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# `quad-stability.json`, and `web/` static UI assets) plus declarative partition-table, MCU
-# memory-budget, regression-diff, worst-case latency, calibration, quad stability, and NVS
-# parameters, and produces with ZERO external tools (`PATH=""`):
+# `quad-stability.json`, `link-health.json`, and `web/` static UI assets) plus declarative
+# partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
+# quad stability, link health, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -41,21 +41,24 @@
 # 15. `gaia.report.mcu-quad-stability-gate` + `gaia.check.mcu-quad-stability-gate`
 #     (quad corner-stability jitter, opposite-side trapezoid skew, 3D pose-flip &
 #      corner-drift factory quality gate; strictly rejects `min` keys)
-# 16. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 16. `gaia.report.mcu-link-health-gate` + `gaia.check.mcu-link-health-gate`
+#     (multi-transport network RTT/CRC/loss & browser-smoke readiness gate;
+#      strictly rejects `min` keys)
+# 17. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 17. `gaia.check.fleet-policy` (unified 16-gate compliance scorecard)
-# 18. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 18. `gaia.check.fleet-policy` (unified 17-gate compliance scorecard)
+# 19. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
 #     64 B DMBH v1 factory A/B boot-health card, ESP-IDF NVS v2 provisioning partition
 #     card, multi-arch MCU fleet release matrix, SHA-256 Merkle release bundle seal,
-#     and quad corner-stability & pose-flip card)
+#     quad corner-stability & pose-flip card, and multi-transport link & browser-smoke card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 16 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 17 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -77,6 +80,8 @@ pick_nvs_kv = "gaia.tree.pick"
 art_nvs_kv = "gaia.tree.artifact"
 pick_quad = "gaia.tree.pick"
 art_quad = "gaia.tree.artifact"
+pick_link = "gaia.tree.pick"
+art_link = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -106,6 +111,8 @@ release_merkle_seal = "gaia.firmware.release-merkle-seal"
 release_merkle_verify = "gaia.check.release-merkle-seal"
 mcu_quad_gate = "gaia.report.mcu-quad-stability-gate"
 mcu_quad_verify = "gaia.check.mcu-quad-stability-gate"
+mcu_link_gate = "gaia.report.mcu-link-health-gate"
+mcu_link_verify = "gaia.check.mcu-link-health-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -124,6 +131,7 @@ release_html = "gaia.report.release-html"
 "art_calib.kind" = "report"
 "art_nvs_kv.kind" = "report"
 "art_quad.kind" = "report"
+"art_link.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -171,6 +179,10 @@ to = "art_nvs_kv.tree"
 [[connects]]
 from = "pick_quad.tree"
 to = "art_quad.tree"
+
+[[connects]]
+from = "pick_link.tree"
+to = "art_link.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -561,6 +573,18 @@ from = "boot_health_verify.report"
 to = "policy.gates15"
 
 [[connects]]
+from = "art_link.artifact"
+to = "mcu_link_gate.link_health_json"
+
+[[connects]]
+from = "mcu_link_gate.report"
+to = "mcu_link_verify.receipt"
+
+[[connects]]
+from = "mcu_link_verify.report"
+to = "policy.gates16"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -620,8 +644,12 @@ to = "release_html.mcu_quad_stability_gate"
 from = "boot_health_pack.report"
 to = "release_html.boot_health_pack"
 
+[[connects]]
+from = "mcu_link_gate.report"
+to = "release_html.mcu_link_health_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -674,6 +702,9 @@ release_merkle_verify = "release_merkle_verify.report"
 quad_stability_report = "mcu_quad_gate.report"
 quad_stability_summary = "mcu_quad_gate.summary"
 quad_stability_verify = "mcu_quad_verify.report"
+link_health_report = "mcu_link_gate.report"
+link_health_summary = "mcu_link_gate.summary"
+link_health_verify = "mcu_link_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -683,8 +714,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -1045,9 +1076,45 @@ default = 150
 description = "Consecutive fault-free frames required before confirming a pending OTA slot (>= 1)."
 sets = ["boot_health_pack.stable_frames_required"]
 
+[parameters.link_health_path]
+type = "string"
+default = "link-health.json"
+description = "Relative path to the multi-transport link health & browser-smoke JSON inside the device component."
+sets = ["pick_link.path"]
+
+[parameters.link_max_rtt_us]
+type = "int"
+default = 50000
+description = "Hard worst-case RTT & browser header RTT ceiling in microseconds (0 disables; default 50000 us / 50 ms)."
+sets = ["mcu_link_gate.max_rtt_us", "mcu_link_verify.max_rtt_us"]
+
+[parameters.link_max_loss_permille]
+type = "int"
+default = 10
+description = "Maximum allowed packet/frame loss in permille (0..=1000; default 10 = 1.0%)."
+sets = ["mcu_link_gate.max_loss_permille", "mcu_link_verify.max_loss_permille"]
+
+[parameters.link_require_zero_crc_errors]
+type = "bool"
+default = true
+description = "When true, any transport CRC error fails gaia.report.mcu-link-health-gate and gaia.check.mcu-link-health-gate."
+sets = ["mcu_link_gate.require_zero_crc_errors", "mcu_link_verify.require_zero_crc_errors"]
+
+[parameters.link_require_burst_ok]
+type = "bool"
+default = true
+description = "When true, concurrent_burst_ok must be true for every target."
+sets = ["mcu_link_gate.require_burst_ok", "mcu_link_verify.require_burst_ok"]
+
+[parameters.fail_on_link_violation]
+type = "bool"
+default = true
+description = "When true, any RTT, loss, CRC, API smoke, or concurrent-burst violation fails gaia.report.mcu-link-health-gate."
+sets = ["mcu_link_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

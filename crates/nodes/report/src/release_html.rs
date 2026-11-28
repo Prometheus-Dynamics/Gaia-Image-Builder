@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 20;
+const RECIPE_VERSION: u32 = 21;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -215,6 +215,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub release_merkle_seal: Option<&'a Value>,
     pub mcu_quad_stability_gate: Option<&'a Value>,
     pub boot_health_pack: Option<&'a Value>,
+    pub mcu_link_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -702,6 +703,33 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">BOOT: {txt} (slot {}, {sz} B DMBH)</span> ",
             escape_html(slot)
+        );
+    }
+    if let Some(link) = inputs.mcu_link_health_gate {
+        let ok = link.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && link
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let tr = link
+            .get("primary_transport")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let rtt = link
+            .get("worst_rtt_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc = link
+            .get("total_crc_errors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">LINK: {txt} ({}, RTT {}, {crc} CRC)</span> ",
+            escape_html(tr),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt))
         );
     }
     out.push_str("</div></header>\n");
@@ -3149,6 +3177,127 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6w) Multi-Transport Link & Browser-Smoke Readiness Gate (`gaia.mcu-link-health-gate` v1)
+    if let Some(link) = inputs.mcu_link_health_gate {
+        let ok = link.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && link
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let tr = link
+            .get("primary_transport")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let rtt_max = link
+            .get("worst_rtt_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let hdr_rtt = link
+            .get("worst_browser_hdr_rtt_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let loss = link
+            .get("worst_loss_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc = link
+            .get("total_crc_errors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let api_ok = link
+            .get("total_api_ok")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let api_tot = link
+            .get("total_api_total")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let burst = link
+            .get("all_burst_ok")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let preview = link
+            .get("total_preview_jpeg_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Multi-Transport Link &amp; Browser-Smoke Readiness Gate (<code>gaia.mcu-link-health-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Primary: <code>{}</code> | Worst RTT MAX: {} ({rtt_max} us) | Browser Header RTT: {} ({hdr_rtt} us) | Loss: {loss}&#8240; | CRC Errors: {crc} | API: {api_ok}/{api_tot} | Burst: {} | Preview JPEG: {}</p>",
+            escape_html(tr),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt_max)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(hdr_rtt)),
+            if burst { "OK" } else { "FAIL" },
+            escape_html(&fmt_bytes(preview))
+        );
+        if let Some(rows) = link.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Transport</th><th>RTT AVG / P50 / P90 / P99 / MAX (us)</th><th class=\"num\">Header RTT (us)</th><th class=\"num\">Loss (&#8240;)</th><th class=\"num\">CRC Err</th><th class=\"num\">API</th><th>Burst</th><th class=\"num\">Preview (B)</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let ttr = t.get("transport").and_then(Value::as_str).unwrap_or("-");
+                let r_avg = t
+                    .pointer("/rtt_us/avg_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let r_p50 = t
+                    .pointer("/rtt_us/p50_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let r_p90 = t
+                    .pointer("/rtt_us/p90_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let r_p99 = t
+                    .pointer("/rtt_us/p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let r_max = t
+                    .pointer("/rtt_us/max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let thdr = t
+                    .get("browser_hdr_rtt_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tloss = t.get("loss_permille").and_then(Value::as_u64).unwrap_or(0);
+                let tcrc = t.get("crc_errors").and_then(Value::as_u64).unwrap_or(0);
+                let ta_ok = t.get("api_ok_count").and_then(Value::as_u64).unwrap_or(0);
+                let ta_tot = t.get("api_total").and_then(Value::as_u64).unwrap_or(0);
+                let tburst = t
+                    .get("concurrent_burst_ok")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let tprev = t
+                    .get("preview_jpeg_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{r_avg} / {r_p50} / {r_p90} / {r_p99} / {r_max}</td><td class=\"num\">{thdr}</td><td class=\"num\">{tloss}</td><td class=\"num\">{tcrc}</td><td class=\"num\">{ta_ok}/{ta_tot}</td><td>{}</td><td class=\"num\">{tprev}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(ttr),
+                    if tburst { "OK" } else { "FAIL" }
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3206,7 +3355,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_fleet_manifest,
         release_merkle_seal,
         mcu_quad_stability_gate,
-        boot_health_pack
+        boot_health_pack,
+        mcu_link_health_gate
     ),
     outputs(html)
 )]
@@ -3242,6 +3392,7 @@ pub fn report_release_html(
     release_merkle_seal: Option<&Artifact>,
     mcu_quad_stability_gate: Option<&Artifact>,
     boot_health_pack: Option<&Artifact>,
+    mcu_link_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3287,6 +3438,7 @@ pub fn report_release_html(
     let merkle_seal_obj = opt_obj("release_merkle_seal", release_merkle_seal)?;
     let quad_stab_obj = opt_obj("mcu_quad_stability_gate", mcu_quad_stability_gate)?;
     let boot_health_obj = opt_obj("boot_health_pack", boot_health_pack)?;
+    let link_health_obj = opt_obj("mcu_link_health_gate", mcu_link_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3372,6 +3524,9 @@ pub fn report_release_html(
     }
     if let Some(o) = boot_health_obj {
         key = key.input("boot_health_pack", o.digest);
+    }
+    if let Some(o) = link_health_obj {
+        key = key.input("mcu_link_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3901,6 +4056,15 @@ pub fn report_release_html(
             if let Some(ref bh) = boot_health_val {
                 crate::mcu_latency_gate::reject_forbidden_min_keys(bh, "").map_err(fail)?;
             }
+            let link_health_val = load_checked_json(
+                "mcu_link_health_gate",
+                link_health_obj,
+                "gaia.mcu-link-health-gate",
+            )?;
+            if let Some(ref lh) = link_health_val {
+                crate::mcu_link_health_gate::reject_link_forbidden_min_keys(lh, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3942,6 +4106,7 @@ pub fn report_release_html(
                 release_merkle_seal: merkle_seal_val.as_ref(),
                 mcu_quad_stability_gate: quad_stab_val.as_ref(),
                 boot_health_pack: boot_health_val.as_ref(),
+                mcu_link_health_gate: link_health_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -4416,6 +4581,44 @@ mod tests {
                 "blob_crc32c": "76543210",
                 "blob_sha256": "34".repeat(32)
             })),
+            mcu_link_health_gate: Some(&json!({
+                "format": "gaia.mcu-link-health-gate",
+                "version": 1,
+                "product": "demo",
+                "pass": true,
+                "passed": true,
+                "verified": true,
+                "target_count": 1,
+                "passed_targets": 1,
+                "failed_targets": 0,
+                "primary_transport": "usb_ncm",
+                "transports": ["usb_ncm"],
+                "worst_rtt_avg_us": 5400,
+                "worst_rtt_p50_us": 5100,
+                "worst_rtt_p90_us": 7200,
+                "worst_rtt_p99_us": 8900,
+                "worst_rtt_max_us": 9700,
+                "worst_browser_hdr_rtt_us": 9700,
+                "worst_loss_permille": 0,
+                "total_crc_errors": 0,
+                "total_api_ok": 8,
+                "total_api_total": 8,
+                "all_burst_ok": true,
+                "total_preview_jpeg_bytes": 18432,
+                "targets": [{
+                    "label": "node-ncm",
+                    "transport": "usb_ncm",
+                    "rtt_us": { "avg_us": 5400, "p50_us": 5100, "p90_us": 7200, "p99_us": 8900, "max_us": 9700 },
+                    "crc_errors": 0,
+                    "loss_permille": 0,
+                    "browser_hdr_rtt_us": 9700,
+                    "api_ok_count": 8,
+                    "api_total": 8,
+                    "concurrent_burst_ok": true,
+                    "preview_jpeg_bytes": 18432,
+                    "passed": true
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -4437,6 +4640,8 @@ mod tests {
         assert!(html.contains("SEAL: PASS (root fefefefefefe, 7 leaves)"));
         assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
         assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
+        assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
+        assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
         assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
         assert!(html.contains("89abcdef"));
         assert!(html.contains("76543210"));
@@ -4588,6 +4793,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
