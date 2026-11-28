@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 51;
+const RECIPE_VERSION: u32 = 52;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -246,6 +246,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_node_executive_gate: Option<&'a Value>,
     pub mcu_fleet_executive_gate: Option<&'a Value>,
     pub mcu_ops_health_gate: Option<&'a Value>,
+    pub mcu_reliability_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1895,6 +1896,56 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(overall),
             score / 10,
             score % 10,
+        );
+    }
+    if let Some(rel) = inputs.mcu_reliability_gate {
+        let ok = rel.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = rel
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = rel
+            .get("floor_reliability_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = rel
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let healthy = rel
+            .get("total_healthy_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = rel
+            .get("total_degraded_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = rel
+            .get("total_faulted_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let wear = rel
+            .get("worst_wear_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rb = rel
+            .get("total_rollbacks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rst = rel
+            .get("total_unexpected_resets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">REL: {txt} ({}, score {}.{}%, {active}/3, {healthy}H/{deg}D/{flt}F, wear {}.{}%, rb {rb}, rst {rst})</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            wear / 10,
+            wear % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -8606,6 +8657,144 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bb) MCU 3-Monitor Persistence & Reliability Gate (gaia.mcu-reliability-gate)
+    if let Some(rel) = inputs.mcu_reliability_gate {
+        let ok = rel.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = rel
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let worst_mon = rel
+            .get("worst_monitor")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let score = rel
+            .get("floor_reliability_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_active = rel
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let healthy = rel
+            .get("total_healthy_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = rel
+            .get("total_degraded_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = rel
+            .get("total_faulted_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let wear = rel
+            .get("worst_wear_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rb = rel
+            .get("total_rollbacks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rst = rel
+            .get("total_unexpected_resets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU 3-Monitor Persistence &amp; Reliability Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"meta\">Overall <code>{}</code> (worst monitor <code>{}</code>) &middot; Reliability score floor <strong>{}.{}%</strong> ({score} permille) &middot; Active monitors floor <strong>{floor_active}/3</strong> ({healthy}H / {deg}D / {flt}F) &middot; Worst wear <strong>{}.{}%</strong> ({wear} permille) &middot; Rollbacks <strong>{rb}</strong> &middot; Unexpected resets <strong>{rst}</strong></p>",
+            escape_html(overall),
+            escape_html(worst_mon),
+            score / 10,
+            score % 10,
+            wear / 10,
+            wear % 10,
+        );
+        if let Some(targets) = rel.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Score</th><th>Mask</th><th>H/D/F</th><th>Worst Monitor</th><th>Wear</th><th>Rollbacks</th><th>Resets</th><th>Monitors</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("default");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let twm = t
+                    .get("worst_monitor")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tsc = t
+                    .get("reliability_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmask = t
+                    .get("active_monitor_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t
+                    .get("active_monitor_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let th = t.get("healthy_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("faulted_count").and_then(Value::as_u64).unwrap_or(0);
+                let twear = t
+                    .get("max_wear_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let trb = t
+                    .get("total_rollbacks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let trst = t
+                    .get("total_unexpected_resets")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let mon_summary = t
+                    .get("monitors")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|m| {
+                                let mn = m.get("name").and_then(Value::as_str).unwrap_or("?");
+                                let mp = m.get("present").and_then(Value::as_bool).unwrap_or(false);
+                                if mp {
+                                    let mv =
+                                        m.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                                    let md = m.get("detail").and_then(Value::as_u64).unwrap_or(0);
+                                    format!("{mn}:{mv}({md})")
+                                } else {
+                                    format!("{mn}:absent")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}.{}%</td><td><code>0x{tmask:02x}</code> ({tact}/3)</td><td>{th}/{td}/{tf}</td><td><code>{}</code></td><td>{}.{}%</td><td>{trb}</td><td>{trst}</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twm),
+                    twear / 10,
+                    twear % 10,
+                    escape_html(&mon_summary),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -8694,7 +8883,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_media_receipt_gate,
         mcu_node_executive_gate,
         mcu_fleet_executive_gate,
-        mcu_ops_health_gate
+        mcu_ops_health_gate,
+        mcu_reliability_gate
     ),
     outputs(html)
 )]
@@ -8761,6 +8951,7 @@ pub fn report_release_html(
     mcu_node_executive_gate: Option<&Artifact>,
     mcu_fleet_executive_gate: Option<&Artifact>,
     mcu_ops_health_gate: Option<&Artifact>,
+    mcu_reliability_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -8837,6 +9028,7 @@ pub fn report_release_html(
     let ne_obj = opt_obj("mcu_node_executive_gate", mcu_node_executive_gate)?;
     let fe_obj = opt_obj("mcu_fleet_executive_gate", mcu_fleet_executive_gate)?;
     let ops_obj = opt_obj("mcu_ops_health_gate", mcu_ops_health_gate)?;
+    let rel_gate_obj = opt_obj("mcu_reliability_gate", mcu_reliability_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -9015,6 +9207,9 @@ pub fn report_release_html(
     }
     if let Some(o) = ops_obj {
         key = key.input("mcu_ops_health_gate", o.digest);
+    }
+    if let Some(o) = rel_gate_obj {
+        key = key.input("mcu_reliability_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -9815,6 +10010,15 @@ pub fn report_release_html(
                 crate::mcu_ops_health_gate::reject_ops_health_forbidden_min_keys(ops, "")
                     .map_err(fail)?;
             }
+            let rel_gate_val = load_checked_json(
+                "mcu_reliability_gate",
+                rel_gate_obj,
+                "gaia.mcu-reliability-gate",
+            )?;
+            if let Some(ref rel) = rel_gate_val {
+                crate::mcu_reliability_gate::reject_reliability_forbidden_min_keys(rel, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -9887,6 +10091,7 @@ pub fn report_release_html(
                 mcu_node_executive_gate: ne_val.as_ref(),
                 mcu_fleet_executive_gate: fe_val.as_ref(),
                 mcu_ops_health_gate: ops_val.as_ref(),
+                mcu_reliability_gate: rel_gate_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -11663,6 +11868,47 @@ mod tests {
                 )
                 .expect("ops health json"),
             ),
+            mcu_reliability_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-reliability-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "healthy",
+                        "worst_monitor": "none",
+                        "floor_reliability_score_permille": 1000,
+                        "floor_active_monitors": 3,
+                        "total_active_monitors": 3,
+                        "total_healthy_monitors": 3,
+                        "total_degraded_monitors": 0,
+                        "total_faulted_monitors": 0,
+                        "worst_wear_permille": 120,
+                        "total_rollbacks": 0,
+                        "total_unexpected_resets": 0,
+                        "targets": [{
+                            "label": "rel",
+                            "overall": "healthy",
+                            "worst_monitor": "none",
+                            "active_monitor_mask": 7,
+                            "active_monitor_count": 3,
+                            "healthy_count": 3,
+                            "degraded_count": 0,
+                            "faulted_count": 0,
+                            "reliability_score_permille": 1000,
+                            "max_wear_permille": 120,
+                            "total_rollbacks": 0,
+                            "total_unexpected_resets": 0,
+                            "monitors": [
+                                { "name": "storage", "present": true, "verdict": "healthy", "detail": 120 },
+                                { "name": "ota", "present": true, "verdict": "healthy", "detail": 0 },
+                                { "name": "watchdog", "present": true, "verdict": "healthy", "detail": 45 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("reliability json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -11749,6 +11995,12 @@ mod tests {
         assert!(
             html.contains("OPS: PASS (ready, score 100.0%, 4/4, 4R/0D/0C, thr 0, brn 0, conf 0)")
         );
+        assert!(
+            html.contains(
+                "REL: PASS (healthy, score 100.0%, 3/3, 3H/0D/0F, wear 12.0%, rb 0, rst 0)"
+            )
+        );
+        assert!(html.contains("MCU 3-Monitor Persistence &amp; Reliability Gate"));
         assert!(html.contains("MCU 4-Monitor Operations Health Gate"));
         assert!(html.contains("MCU Multi-Node Fleet Executive Rollup Gate"));
         assert!(html.contains("MCU 4-Domain Node Executive Receipt Gate"));
@@ -11935,6 +12187,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

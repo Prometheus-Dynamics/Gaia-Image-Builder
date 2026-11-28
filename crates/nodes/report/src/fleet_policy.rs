@@ -119,6 +119,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-quad-stability-gate-verify",
     "gaia.mcu-relay-link-gate",
     "gaia.mcu-relay-link-gate-verify",
+    "gaia.mcu-reliability-gate",
+    "gaia.mcu-reliability-gate-verify",
     "gaia.mcu-stage-profiler-gate",
     "gaia.mcu-stage-profiler-gate-verify",
     "gaia.mcu-thermal-power-gate",
@@ -4451,6 +4453,116 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 "verified {overall}, score {}.{}%, {active}/4 monitors, thr {throttle}, brownouts {brownouts}, conflicts {conflicts}",
                                 score / 10,
                                 score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-reliability-gate" => {
+            if let Err(err) =
+                crate::mcu_reliability_gate::reject_reliability_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_reliability_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let wear = val
+                            .get("worst_wear_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let rollbacks = val
+                            .get("total_rollbacks")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let resets = val
+                            .get("total_unexpected_resets")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {active}/3 monitors, wear {}.{}%, rollbacks {rollbacks}, resets {resets}",
+                                score / 10,
+                                score % 10,
+                                wear / 10,
+                                wear % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("passed=false");
+                        (PolicyGateStatus::Fail, detail.to_string())
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-reliability-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_reliability_gate::reject_reliability_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_reliability_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let wear = val
+                            .get("worst_wear_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let rollbacks = val
+                            .get("total_rollbacks")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let resets = val
+                            .get("total_unexpected_resets")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {active}/3 monitors, wear {}.{}%, rollbacks {rollbacks}, resets {resets}",
+                                score / 10,
+                                score % 10,
+                                wear / 10,
+                                wear % 10,
                             ),
                         )
                     }

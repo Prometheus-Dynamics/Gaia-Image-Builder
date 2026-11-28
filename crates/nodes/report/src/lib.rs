@@ -64,6 +64,7 @@ mod mcu_ota_rollout_gate;
 mod mcu_power_rails_gate;
 mod mcu_quad_stability_gate;
 mod mcu_relay_link_gate;
+mod mcu_reliability_gate;
 mod mcu_stage_profiler_gate;
 mod mcu_thermal_power_gate;
 mod mcu_vision_budget_gate;
@@ -429,6 +430,15 @@ pub use mcu_relay_link_gate::{
     reject_relay_link_forbidden_min_keys, render_mcu_relay_link_markdown,
     report_mcu_relay_link_gate, verify_mcu_relay_link_gate_report,
 };
+pub use mcu_reliability_gate::{
+    MCU_RELIABILITY_GATE_FORMAT, MCU_RELIABILITY_GATE_VERIFY_FORMAT,
+    MCU_RELIABILITY_GATE_VERIFY_VERSION, MCU_RELIABILITY_GATE_VERSION, McuReliabilityGateReport,
+    McuReliabilityGateVerifyReceipt, McuReliabilityPolicy, McuReliabilityTargetReport,
+    RELIABILITY_MONITOR_NAMES, ReliabilityMonitorReport, check_mcu_reliability_gate,
+    evaluate_mcu_reliability_payload, reject_reliability_forbidden_min_keys,
+    render_mcu_reliability_markdown, report_mcu_reliability_gate,
+    verify_mcu_reliability_gate_report,
+};
 pub use mcu_stage_profiler_gate::{
     MCU_STAGE_PROFILER_GATE_FORMAT, MCU_STAGE_PROFILER_GATE_VERIFY_FORMAT,
     MCU_STAGE_PROFILER_GATE_VERIFY_VERSION, MCU_STAGE_PROFILER_GATE_VERSION, McuStageProfileEntry,
@@ -581,7 +591,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 106] = [
+pub const NODES: [&NodeRecord; 108] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -671,6 +681,8 @@ pub const NODES: [&NodeRecord; 106] = [
     &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_relay_link_gate::REPORT_MCU_RELAY_LINK_GATE_NODE,
     &mcu_relay_link_gate::CHECK_MCU_RELAY_LINK_GATE_NODE,
+    &mcu_reliability_gate::REPORT_MCU_RELIABILITY_GATE_NODE,
+    &mcu_reliability_gate::CHECK_MCU_RELIABILITY_GATE_NODE,
     &mcu_stage_profiler_gate::REPORT_MCU_STAGE_PROFILER_GATE_NODE,
     &mcu_stage_profiler_gate::CHECK_MCU_STAGE_PROFILER_GATE_NODE,
     &mcu_thermal_power_gate::REPORT_MCU_THERMAL_POWER_GATE_NODE,
