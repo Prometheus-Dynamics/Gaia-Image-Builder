@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 45;
+const RECIPE_VERSION: u32 = 46;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -240,6 +240,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_vision_compliance_gate: Option<&'a Value>,
     pub mcu_vision_budget_gate: Option<&'a Value>,
     pub mcu_camera_integrity_gate: Option<&'a Value>,
+    pub mcu_relay_link_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1615,6 +1616,48 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             drop_pm % 10,
             crc_pm / 10,
             crc_pm % 10,
+        );
+    }
+    if let Some(rl) = inputs.mcu_relay_link_gate {
+        let ok = rl.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let verdict = rl
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let enabled = rl
+            .get("total_enabled_sinks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = rl
+            .get("total_stale_sinks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc_pm = rl
+            .get("worst_crc_err_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let drop_pm = rl
+            .get("worst_drop_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = rl
+            .get("worst_tx_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let kbps = rl
+            .get("total_tx_throughput_kbps")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">RELAY: {txt} ({}, {enabled}s/{stale} stale, crc {}.{}%, drop {}.{}%, txP99 {p99} us, {kbps} kbps)</span> ",
+            escape_html(verdict),
+            crc_pm / 10,
+            crc_pm % 10,
+            drop_pm / 10,
+            drop_pm % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -7467,6 +7510,175 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6av) MCU Multi-Sink Relay Link Health Gate
+    if let Some(rl) = inputs.mcu_relay_link_gate {
+        let ok = rl.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let verdict = rl
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let enabled = rl
+            .get("total_enabled_sinks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = rl
+            .get("total_stale_sinks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc_pm = rl
+            .get("worst_crc_err_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let drop_pm = rl
+            .get("worst_drop_rate_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = rl
+            .get("worst_tx_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max = rl
+            .get("worst_tx_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lmax = rl
+            .get("worst_tx_lifetime_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let kbps = rl
+            .get("total_tx_throughput_kbps")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let status_cls = if ok { "pass" } else { "fail" };
+        let status_txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU Multi-Sink Relay Link Health Gate <span class=\"pill {status_cls}\">{status_txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">Worst verdict: <code>{}</code> &middot; Sinks: <code>{enabled} enabled / {stale} stale</code> &middot; CRC rate: <code>{}.{}%</code> &middot; Drop rate: <code>{}.{}%</code> &middot; TX P99/MAX/LifeMAX: <code>{p99}/{max}/{lmax} us</code> &middot; Throughput: <code>{kbps} kbps</code></p>",
+            escape_html(verdict),
+            crc_pm / 10,
+            crc_pm % 10,
+            drop_pm / 10,
+            drop_pm % 10,
+        );
+        if let Some(targets) = rl.get("targets").and_then(Value::as_array)
+            && !targets.is_empty()
+        {
+            out.push_str(
+                "<table><thead><tr><th>Target</th><th>Verdict</th><th>Sinks (Stale)</th><th>Frames (Acked)</th><th>CRC</th><th>Drop</th><th>Throughput</th><th>TX AVG/P50/P90/P99/MAX/LifeMAX (us)</th><th>Status</th></tr></thead><tbody>\n",
+            );
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("-");
+                let tv = t.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                let t_en = t.get("enabled_sinks").and_then(Value::as_u64).unwrap_or(0);
+                let t_st = t.get("stale_sinks").and_then(Value::as_u64).unwrap_or(0);
+                let frames = t.get("total_frames").and_then(Value::as_u64).unwrap_or(0);
+                let acked = t.get("total_acked").and_then(Value::as_u64).unwrap_or(0);
+                let tc_pm = t
+                    .get("crc_err_rate_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tc_cnt = t
+                    .get("total_crc_errors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let td_pm = t
+                    .get("drop_rate_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let td_cnt = t.get("total_drops").and_then(Value::as_u64).unwrap_or(0);
+                let t_kbps = t
+                    .get("tx_throughput_kbps")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let lat = t.get("latency_us");
+                let l_avg = lat
+                    .and_then(|l| l.get("avg"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let l_p50 = lat
+                    .and_then(|l| l.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let l_p90 = lat
+                    .and_then(|l| l.get("p90"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let l_p99 = lat
+                    .and_then(|l| l.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let l_max = lat
+                    .and_then(|l| l.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let l_lmax = lat
+                    .and_then(|l| l.get("lifetime_max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let row_ok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let r_cls = if row_ok { "pass" } else { "fail" };
+                let r_txt = if row_ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{t_en} ({t_st})</td><td>{frames} ({acked})</td><td>{}.{}% ({tc_cnt})</td><td>{}.{}% ({td_cnt})</td><td>{t_kbps} kbps</td><td>{l_avg}/{l_p50}/{l_p90}/{l_p99}/{l_max}/{l_lmax}</td><td><span class=\"pill {r_cls}\">{r_txt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tv),
+                    tc_pm / 10,
+                    tc_pm % 10,
+                    td_pm / 10,
+                    td_pm % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            out.push_str(
+                "<h3>Per-Sink Relay Breakdown</h3>\n<table><thead><tr><th>Target</th><th>Sink</th><th>Frames (Acked)</th><th>Bytes</th><th>CRC</th><th>Drop</th><th>Last Seen (ms)</th><th>Stale</th></tr></thead><tbody>\n",
+            );
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("-");
+                if let Some(sinks) = t.get("sinks").and_then(Value::as_array) {
+                    for s in sinks {
+                        let s_idx = s.get("index").and_then(Value::as_u64).unwrap_or(0);
+                        let s_tag = s.get("tag").and_then(Value::as_str).unwrap_or("-");
+                        let s_sent = s.get("frames_sent").and_then(Value::as_u64).unwrap_or(0);
+                        let s_ack = s.get("frames_acked").and_then(Value::as_u64).unwrap_or(0);
+                        let s_bytes = s.get("bytes_sent").and_then(Value::as_u64).unwrap_or(0);
+                        let s_crc = s.get("crc_err_count").and_then(Value::as_u64).unwrap_or(0);
+                        let s_crc_pm = s
+                            .get("crc_err_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let s_drp = s.get("drop_count").and_then(Value::as_u64).unwrap_or(0);
+                        let s_drp_pm = s
+                            .get("drop_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let s_seen = s.get("last_seen_ms").and_then(Value::as_u64).unwrap_or(0);
+                        let s_stale = s.get("stale").and_then(Value::as_bool).unwrap_or(false);
+                        let s_cls = if s_stale { "fail" } else { "pass" };
+                        let s_txt = if s_stale { "STALE" } else { "LIVE" };
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td><code>#{s_idx} {}</code></td><td>{s_sent} ({s_ack})</td><td>{s_bytes}</td><td>{}.{}% ({s_crc})</td><td>{}.{}% ({s_drp})</td><td>{s_seen}</td><td><span class=\"pill {s_cls}\">{s_txt}</span></td></tr>",
+                            escape_html(lbl),
+                            escape_html(s_tag),
+                            s_crc_pm / 10,
+                            s_crc_pm % 10,
+                            s_drp_pm / 10,
+                            s_drp_pm % 10,
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -7549,7 +7761,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_fleet_beacons_gate,
         mcu_vision_compliance_gate,
         mcu_vision_budget_gate,
-        mcu_camera_integrity_gate
+        mcu_camera_integrity_gate,
+        mcu_relay_link_gate
     ),
     outputs(html)
 )]
@@ -7610,6 +7823,7 @@ pub fn report_release_html(
     mcu_vision_compliance_gate: Option<&Artifact>,
     mcu_vision_budget_gate: Option<&Artifact>,
     mcu_camera_integrity_gate: Option<&Artifact>,
+    mcu_relay_link_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -7680,6 +7894,7 @@ pub fn report_release_html(
     let vc_obj = opt_obj("mcu_vision_compliance_gate", mcu_vision_compliance_gate)?;
     let vb_obj = opt_obj("mcu_vision_budget_gate", mcu_vision_budget_gate)?;
     let ci_obj = opt_obj("mcu_camera_integrity_gate", mcu_camera_integrity_gate)?;
+    let rl_obj = opt_obj("mcu_relay_link_gate", mcu_relay_link_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -7840,6 +8055,9 @@ pub fn report_release_html(
     }
     if let Some(o) = ci_obj {
         key = key.input("mcu_camera_integrity_gate", o.digest);
+    }
+    if let Some(o) = rl_obj {
+        key = key.input("mcu_relay_link_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -8589,6 +8807,15 @@ pub fn report_release_html(
                 )
                 .map_err(fail)?;
             }
+            let rl_val = load_checked_json(
+                "mcu_relay_link_gate",
+                rl_obj,
+                "gaia.mcu-relay-link-gate",
+            )?;
+            if let Some(ref rl) = rl_val {
+                crate::mcu_relay_link_gate::reject_relay_link_forbidden_min_keys(rl, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -8655,6 +8882,7 @@ pub fn report_release_html(
                 mcu_vision_compliance_gate: vc_val.as_ref(),
                 mcu_vision_budget_gate: vb_val.as_ref(),
                 mcu_camera_integrity_gate: ci_val.as_ref(),
+                mcu_relay_link_gate: rl_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -10179,6 +10407,45 @@ mod tests {
                 )
                 .expect("camera integrity json"),
             ),
+            mcu_relay_link_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-relay-link-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "passed": true,
+                        "worst_verdict": "healthy",
+                        "total_enabled_sinks": 2,
+                        "total_stale_sinks": 0,
+                        "worst_crc_err_rate_permille": 0,
+                        "worst_drop_rate_permille": 0,
+                        "worst_tx_p99_us": 1800,
+                        "worst_tx_max_us": 2100,
+                        "worst_tx_lifetime_max_us": 2300,
+                        "total_tx_throughput_kbps": 1200,
+                        "targets": [{
+                            "target": "relay",
+                            "verdict": "healthy",
+                            "enabled_sinks": 2,
+                            "stale_sinks": 0,
+                            "total_frames": 120,
+                            "total_acked": 120,
+                            "total_crc_errors": 0,
+                            "total_drops": 0,
+                            "crc_err_rate_permille": 0,
+                            "drop_rate_permille": 0,
+                            "tx_throughput_kbps": 1200,
+                            "latency_us": { "samples": 120, "avg": 1150, "p50": 1100, "p90": 1450, "p99": 1800, "max": 2100, "lifetime_max": 2300 },
+                            "sinks": [
+                                { "index": 0, "tag": "link_a", "frames_sent": 60, "frames_acked": 60, "bytes_sent": 75000, "crc_err_count": 0, "crc_err_rate_permille": 0, "drop_count": 0, "drop_rate_permille": 0, "last_seen_ms": 4190, "stale": false },
+                                { "index": 1, "tag": "link_b", "frames_sent": 60, "frames_acked": 60, "bytes_sent": 75000, "crc_err_count": 0, "crc_err_rate_permille": 0, "drop_count": 0, "drop_rate_permille": 0, "last_seen_ms": 4200, "stale": false }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("relay link json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -10245,6 +10512,10 @@ mod tests {
         assert!(
             html.contains("CAM-INT: PASS (clean, drop 0.0%, crc 0.0%, sof 0, dma 0, jP99 250 us)")
         );
+        assert!(html.contains(
+            "RELAY: PASS (healthy, 2s/0 stale, crc 0.0%, drop 0.0%, txP99 1800 us, 1200 kbps)"
+        ));
+        assert!(html.contains("MCU Multi-Sink Relay Link Health Gate"));
         assert!(html.contains("MCU Camera Frame Integrity Gate"));
         assert!(html.contains("MCU Vision Pipeline Budget Gate"));
         assert!(html.contains("MCU Vision Compliance Gate"));
@@ -10425,6 +10696,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

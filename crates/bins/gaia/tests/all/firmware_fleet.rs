@@ -5517,6 +5517,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6400,6 +6401,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7406,6 +7408,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9109,6 +9112,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12704,6 +12708,74 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w camera integrity");
+    std::fs::write(
+        files_dir.join("relay-link.json"),
+        r#"{
+  "verdict": "healthy",
+  "window_samples": 120,
+  "windows_completed": 2,
+  "now_ms": 5000,
+  "stale_timeout_ms": 1000,
+  "enabled_sinks": 2,
+  "stale_sinks": 0,
+  "total_frames": 120,
+  "total_acked": 120,
+  "total_crc_errors": 0,
+  "total_drops": 0,
+  "total_bytes_sent": 240000,
+  "crc_err_rate_permille": 0,
+  "drop_rate_permille": 0,
+  "tx_throughput_kbps": 1200,
+  "lifetime": {
+    "total_frames": 240,
+    "total_acked": 240,
+    "total_crc_errors": 0,
+    "total_drops": 0,
+    "total_bytes_sent": 480000,
+    "crc_err_rate_permille": 0,
+    "drop_rate_permille": 0
+  },
+  "latency_us": {
+    "samples": 120,
+    "avg": 850,
+    "p50": 800,
+    "p90": 1400,
+    "p99": 1800,
+    "max": 2100,
+    "lifetime_max": 2400
+  },
+  "sinks": [
+    {
+      "index": 0,
+      "tag": "link_a",
+      "frames_sent": 60,
+      "frames_acked": 60,
+      "crc_err_count": 0,
+      "drop_count": 0,
+      "bytes_sent": 120000,
+      "crc_err_rate_permille": 0,
+      "drop_rate_permille": 0,
+      "last_seen_ms": 4950,
+      "stale": false
+    },
+    {
+      "index": 1,
+      "tag": "link_b",
+      "frames_sent": 60,
+      "frames_acked": 60,
+      "crc_err_count": 0,
+      "drop_count": 0,
+      "bytes_sent": 120000,
+      "crc_err_rate_permille": 0,
+      "drop_rate_permille": 0,
+      "last_seen_ms": 4960,
+      "stale": false
+    }
+  ]
+}
+"#,
+    )
+    .expect("w relay link");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12923,12 +12995,15 @@ partition_spec = '''{part_spec}'''
         "mcu.camera_integrity_report",
         "mcu.camera_integrity_summary",
         "mcu.camera_integrity_verify",
+        "mcu.relay_link_report",
+        "mcu.relay_link_summary",
+        "mcu.relay_link_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 127);
+    assert_eq!(repro_keys.len(), 130);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12940,8 +13015,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 41);
-    assert_eq!(pol.total_gates, 41);
+    assert_eq!(pol.passed_gates, 42);
+    assert_eq!(pol.total_gates, 42);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13038,7 +13113,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (41/41)"), "{html}");
+    assert!(html.contains("POLICY PASS (42/42)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13114,6 +13189,16 @@ partition_spec = '''{part_spec}'''
     );
     assert!(
         html.contains("CAM-INT: PASS (clean, drop 0.0%, crc 0.0%, sof 0, dma 0, jP99 250 us)"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "RELAY: PASS (healthy, 2s/0 stale, crc 0.0%, drop 0.0%, txP99 1800 us, 1200 kbps)"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU Multi-Sink Relay Link Health Gate"),
         "{html}"
     );
     assert!(html.contains("MCU Camera Frame Integrity Gate"), "{html}");
@@ -22706,6 +22791,331 @@ recipe = "camera-integrity-proof"
     bad_min["jitter_us"]["min"] = serde_json::json!(10);
     std::fs::write(
         files_dir.join("camera-integrity.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_relay_link_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_relay: serde_json::Value = serde_json::from_str(
+        r#"{
+  "verdict": "healthy",
+  "window_samples": 120,
+  "windows_completed": 2,
+  "now_ms": 5000,
+  "stale_timeout_ms": 1000,
+  "enabled_sinks": 2,
+  "stale_sinks": 0,
+  "total_frames": 120,
+  "total_acked": 120,
+  "total_crc_errors": 0,
+  "total_drops": 0,
+  "total_bytes_sent": 240000,
+  "crc_err_rate_permille": 0,
+  "drop_rate_permille": 0,
+  "tx_throughput_kbps": 1200,
+  "lifetime": {
+    "total_frames": 240,
+    "total_acked": 240,
+    "total_crc_errors": 0,
+    "total_drops": 0,
+    "total_bytes_sent": 480000,
+    "crc_err_rate_permille": 0,
+    "drop_rate_permille": 0
+  },
+  "latency_us": {
+    "samples": 120,
+    "avg": 850,
+    "p50": 800,
+    "p90": 1400,
+    "p99": 1800,
+    "max": 2100,
+    "lifetime_max": 2400
+  },
+  "sinks": [
+    {
+      "index": 0,
+      "tag": "link_a",
+      "frames_sent": 60,
+      "frames_acked": 60,
+      "crc_err_count": 0,
+      "drop_count": 0,
+      "bytes_sent": 120000,
+      "crc_err_rate_permille": 0,
+      "drop_rate_permille": 0,
+      "last_seen_ms": 4950,
+      "stale": false
+    },
+    {
+      "index": 1,
+      "tag": "link_b",
+      "frames_sent": 60,
+      "frames_acked": 60,
+      "crc_err_count": 0,
+      "drop_count": 0,
+      "bytes_sent": 120000,
+      "crc_err_rate_permille": 0,
+      "drop_rate_permille": 0,
+      "last_seen_ms": 4960,
+      "stale": false
+    }
+  ]
+}"#,
+    )
+    .expect("parse good relay");
+    std::fs::write(
+        files_dir.join("relay-link.json"),
+        serde_json::to_vec_pretty(&good_relay).expect("ser good"),
+    )
+    .expect("w good relay");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/relay-link-proof.toml"),
+        r#"version = 1
+name = "relay-link-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-relay-link-gate"
+verify = "gaia.check.mcu-relay-link-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "relay-link.json"
+"art.kind" = "report"
+"gate.product" = "relay-link-proof"
+"gate.max_crc_err_rate_permille" = 0
+"gate.max_drop_rate_permille" = 0
+"gate.max_stale_sinks" = 0
+"gate.max_tx_p99_us" = 5000
+"gate.require_healthy_or_lossy" = true
+"gate.fail_on_violation" = true
+"verify.max_crc_err_rate_permille" = 0
+"verify.max_drop_rate_permille" = 0
+"verify.max_stale_sinks" = 0
+"verify.max_tx_p99_us" = 5000
+"verify.require_healthy_or_lossy" = true
+"policy.product" = "relay-link-proof"
+"policy.required_formats" = "gaia.mcu-relay-link-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "relay-link-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "relay-link-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia build")
+    };
+
+    let parse_out = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Clean pass + cross-store byte reproducibility under PATH="".
+    let res_a = run(&root.join("store-a"));
+    assert!(
+        res_a.status.success(),
+        "clean relay-link gate failed:\n{}",
+        String::from_utf8_lossy(&res_a.stderr)
+    );
+    let res_b = run(&root.join("store-b"));
+    assert!(
+        res_b.status.success(),
+        "second relay-link gate failed:\n{}",
+        String::from_utf8_lossy(&res_b.stderr)
+    );
+    let out_a = parse_out(&res_a.stdout);
+    let out_b = parse_out(&res_b.stdout);
+    for key in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must reproduce byte-for-byte"
+        );
+    }
+
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.verify"]).expect("read ver"))
+            .expect("parse ver");
+    assert_eq!(ver_json["format"], "gaia.mcu-relay-link-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_verdict"], "healthy");
+    assert_eq!(ver_json["worst_tx_p99_us"], 1800);
+    assert_eq!(ver_json["worst_tx_lifetime_max_us"], 2400);
+    assert_eq!(ver_json["total_tx_throughput_kbps"], 1200);
+    gaia_report::reject_relay_link_forbidden_min_keys(&ver_json, "")
+        .expect("verify receipt must have zero min keys");
+
+    // 2. Fail-closed on all 5 policy breaches (stalled verdict, CRC errs, drops, stale sinks, TX P99).
+    let mut bad_pol = good_relay.clone();
+    bad_pol["verdict"] = serde_json::json!("stalled");
+    bad_pol["stale_sinks"] = serde_json::json!(2);
+    bad_pol["total_crc_errors"] = serde_json::json!(6);
+    bad_pol["total_drops"] = serde_json::json!(6);
+    bad_pol["crc_err_rate_permille"] = serde_json::json!(50);
+    bad_pol["drop_rate_permille"] = serde_json::json!(50);
+    bad_pol["lifetime"]["total_crc_errors"] = serde_json::json!(6);
+    bad_pol["lifetime"]["total_drops"] = serde_json::json!(6);
+    bad_pol["lifetime"]["crc_err_rate_permille"] = serde_json::json!(25);
+    bad_pol["lifetime"]["drop_rate_permille"] = serde_json::json!(25);
+    bad_pol["latency_us"]["p99"] = serde_json::json!(7500);
+    bad_pol["latency_us"]["max"] = serde_json::json!(8000);
+    bad_pol["latency_us"]["lifetime_max"] = serde_json::json!(8000);
+    bad_pol["sinks"][0]["crc_err_count"] = serde_json::json!(3);
+    bad_pol["sinks"][0]["drop_count"] = serde_json::json!(3);
+    bad_pol["sinks"][0]["crc_err_rate_permille"] = serde_json::json!(50);
+    bad_pol["sinks"][0]["drop_rate_permille"] = serde_json::json!(50);
+    bad_pol["sinks"][0]["last_seen_ms"] = serde_json::json!(1000);
+    bad_pol["sinks"][0]["stale"] = serde_json::json!(true);
+    bad_pol["sinks"][1]["crc_err_count"] = serde_json::json!(3);
+    bad_pol["sinks"][1]["drop_count"] = serde_json::json!(3);
+    bad_pol["sinks"][1]["crc_err_rate_permille"] = serde_json::json!(50);
+    bad_pol["sinks"][1]["drop_rate_permille"] = serde_json::json!(50);
+    bad_pol["sinks"][1]["last_seen_ms"] = serde_json::json!(1000);
+    bad_pol["sinks"][1]["stale"] = serde_json::json!(true);
+    std::fs::write(
+        files_dir.join("relay-link.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy breach must fail");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    for expected in [
+        "require_healthy_or_lossy",
+        "max_crc_err_rate_permille",
+        "max_drop_rate_permille",
+        "max_stale_sinks",
+        "max_tx_p99_us",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in {stderr}"
+        );
+    }
+
+    // 3. Fail-closed on non-monotonic latency percentiles (`p90 > p99`).
+    let mut bad_mono = good_relay.clone();
+    bad_mono["latency_us"]["p90"] = serde_json::json!(2000);
+    bad_mono["latency_us"]["p99"] = serde_json::json!(1800);
+    std::fs::write(
+        files_dir.join("relay-link.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic latency must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("non-monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on per-sink / aggregate frame count mismatch.
+    let mut bad_sum = good_relay.clone();
+    bad_sum["sinks"][0]["frames_sent"] = serde_json::json!(61);
+    std::fs::write(
+        files_dir.join("relay-link.json"),
+        serde_json::to_vec_pretty(&bad_sum).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-sum"));
+    assert!(!res.status.success(), "sink/aggregate mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("total_frames"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_relay;
+    bad_min["latency_us"]["min"] = serde_json::json!(100);
+    std::fs::write(
+        files_dir.join("relay-link.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

@@ -58,6 +58,7 @@ mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
 mod mcu_power_rails_gate;
 mod mcu_quad_stability_gate;
+mod mcu_relay_link_gate;
 mod mcu_stage_profiler_gate;
 mod mcu_thermal_power_gate;
 mod mcu_vision_budget_gate;
@@ -372,6 +373,14 @@ pub use mcu_quad_stability_gate::{
     reject_quad_forbidden_min_keys, render_mcu_quad_stability_gate_markdown,
     report_mcu_quad_stability_gate, verify_mcu_quad_stability_gate_bytes,
 };
+pub use mcu_relay_link_gate::{
+    MCU_RELAY_LINK_GATE_FORMAT, MCU_RELAY_LINK_GATE_VERIFY_FORMAT, MCU_RELAY_LINK_GATE_VERSION,
+    McuRelayLinkGateReport, McuRelayLinkGateVerifyReceipt, McuRelayLinkPolicy,
+    McuRelayLinkTargetReport, RelayLinkLatencyStats, RelayLinkLifetimeCounts, RelayLinkSinkRow,
+    check_mcu_relay_link_gate, evaluate_mcu_relay_link_payload,
+    reject_relay_link_forbidden_min_keys, render_mcu_relay_link_markdown,
+    report_mcu_relay_link_gate, verify_mcu_relay_link_gate_report,
+};
 pub use mcu_stage_profiler_gate::{
     MCU_STAGE_PROFILER_GATE_FORMAT, MCU_STAGE_PROFILER_GATE_VERIFY_FORMAT,
     MCU_STAGE_PROFILER_GATE_VERIFY_VERSION, MCU_STAGE_PROFILER_GATE_VERSION, McuStageProfileEntry,
@@ -524,7 +533,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 94] = [
+pub const NODES: [&NodeRecord; 96] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -602,6 +611,8 @@ pub const NODES: [&NodeRecord; 94] = [
     &mcu_power_rails_gate::CHECK_MCU_POWER_RAILS_GATE_NODE,
     &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
+    &mcu_relay_link_gate::REPORT_MCU_RELAY_LINK_GATE_NODE,
+    &mcu_relay_link_gate::CHECK_MCU_RELAY_LINK_GATE_NODE,
     &mcu_stage_profiler_gate::REPORT_MCU_STAGE_PROFILER_GATE_NODE,
     &mcu_stage_profiler_gate::CHECK_MCU_STAGE_PROFILER_GATE_NODE,
     &mcu_thermal_power_gate::REPORT_MCU_THERMAL_POWER_GATE_NODE,
