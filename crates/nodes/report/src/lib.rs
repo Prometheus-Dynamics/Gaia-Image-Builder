@@ -35,6 +35,7 @@ mod hardware_proof;
 mod masking;
 mod mcu_budget_diff;
 mod mcu_image_pack;
+mod mcu_latency_gate;
 mod model;
 mod ota_manifest;
 mod proof_archive_ingest;
@@ -138,6 +139,13 @@ pub use mcu_image_pack::{
     McuWebBundleSummary, check_mcu_image_pack, evaluate_mcu_image_pack, firmware_mcu_image_pack,
     render_mcu_ota_bundle_markdown, verify_mcu_image_pack_dir,
 };
+pub use mcu_latency_gate::{
+    MCU_LATENCY_GATE_FORMAT, MCU_LATENCY_GATE_VERIFY_FORMAT, MCU_LATENCY_GATE_VERIFY_VERSION,
+    MCU_LATENCY_GATE_VERSION, McuLatencyCeilings, McuLatencyGateReport, McuLatencyGateVerifyReport,
+    McuLatencyRow, check_mcu_latency_gate, compute_spike_ratio_x100, evaluate_mcu_latency_gate,
+    reject_forbidden_min_keys, render_mcu_latency_gate_markdown, report_mcu_latency_gate,
+    verify_mcu_latency_gate_bytes,
+};
 pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
@@ -232,7 +240,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 36] = [
+pub const NODES: [&NodeRecord; 38] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -264,6 +272,8 @@ pub const NODES: [&NodeRecord; 36] = [
     &mcu_budget_diff::CHECK_MCU_BUDGET_DIFF_NODE,
     &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
+    &mcu_latency_gate::REPORT_MCU_LATENCY_GATE_NODE,
+    &mcu_latency_gate::CHECK_MCU_LATENCY_GATE_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
     &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,

@@ -43,25 +43,26 @@ use gaia_report::{
     FleetSizeDiff, HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT,
     HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION, HardwareProofReport,
     HardwareProofVerifyReport, MCU_BUDGET_DIFF_FORMAT, MCU_BUDGET_DIFF_VERIFY_FORMAT,
-    MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_OTA_BUNDLE_FORMAT, McuBudgetDiffReport,
-    McuBudgetDiffVerifyReport, McuImagePackVerifyReport, McuOtaBundleManifest, OTA_CATALOG_FILE,
-    OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
-    OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
-    RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
-    ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
-    SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
-    UsbMatch, WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION,
-    WEB_BUNDLE_VERSION, WebBundleManifest, WebBundleVerifyReport, build_firmware_release,
-    build_firmware_release_full, build_firmware_release_with_extras,
-    build_firmware_release_with_section_map, build_flash_manifest_artifact, build_fleet_html,
-    build_fleet_matrix, build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle,
-    check_clip_bundle, check_flash_manifest, check_hardware_proof, check_ota_manifest,
-    check_release_verify, check_sbom, check_web_bundle, evaluate_fleet_policy,
-    firmware_calibration_bundle, firmware_clip_bundle, firmware_sbom, firmware_soak_summary,
-    firmware_web_bundle, report_cargo_sbom, report_hardware_proof, report_release_diff,
-    report_release_html, report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir,
-    verify_firmware_bundle, verify_flash_manifest_in_tree, verify_ota_manifest_in_tree,
-    verify_release_dir,
+    MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_LATENCY_GATE_FORMAT, MCU_LATENCY_GATE_VERIFY_FORMAT,
+    MCU_OTA_BUNDLE_FORMAT, McuBudgetDiffReport, McuBudgetDiffVerifyReport,
+    McuImagePackVerifyReport, McuLatencyGateReport, McuLatencyGateVerifyReport,
+    McuOtaBundleManifest, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT,
+    OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog, OtaCatalogVerifyReport,
+    PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT, RELEASE_DIFF_VERSION,
+    RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport, ReleaseExtras,
+    ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT, SBOM_VERSION,
+    SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport, UsbMatch,
+    WEB_BUNDLE_FORMAT, WEB_BUNDLE_VERIFY_FORMAT, WEB_BUNDLE_VERIFY_VERSION, WEB_BUNDLE_VERSION,
+    WebBundleManifest, WebBundleVerifyReport, build_firmware_release, build_firmware_release_full,
+    build_firmware_release_with_extras, build_firmware_release_with_section_map,
+    build_flash_manifest_artifact, build_fleet_html, build_fleet_matrix,
+    build_ota_manifest_artifact, bundle_manifests, check_calibration_bundle, check_clip_bundle,
+    check_flash_manifest, check_hardware_proof, check_ota_manifest, check_release_verify,
+    check_sbom, check_web_bundle, evaluate_fleet_policy, firmware_calibration_bundle,
+    firmware_clip_bundle, firmware_sbom, firmware_soak_summary, firmware_web_bundle,
+    report_cargo_sbom, report_hardware_proof, report_release_diff, report_release_html,
+    report_sbom_diff, size_fleet_diff, verify_clip_bundle_dir, verify_firmware_bundle,
+    verify_flash_manifest_in_tree, verify_ota_manifest_in_tree, verify_release_dir,
 };
 use gaia_sign::minisign::{PublicKey, SecretKey, verify as minisign_verify};
 use gaia_sign::{sign, verify, verify_key};
@@ -11859,5 +11860,283 @@ recipe = "mcu-budget-diff-proof"
     assert!(
         err_s.contains("__adddf3"),
         "expected __adddf3 in failure output:\n{err_s}"
+    );
+}
+
+#[test]
+fn mcu_latency_gate_enforces_max_ceilings_forbids_min_and_reproduces_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let files_dir = root.join("components/bench/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::write(
+        files_dir.join("bench.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "boards": [
+                {
+                    "board": "mcu-rv32",
+                    "resolution": "320x240",
+                    "frame_count": 600,
+                    "avg_us": 14100,
+                    "p50_us": 13900,
+                    "p90_us": 15200,
+                    "p99_us": 16400,
+                    "max_us": 18500,
+                    "max_det_us": 5100
+                },
+                {
+                    "board": "mcu-dual",
+                    "resolution": "640x480",
+                    "frame_count": 600,
+                    "avg_us": 22300,
+                    "p50_us": 22000,
+                    "p90_us": 24500,
+                    "p99_us": 26800,
+                    "max_us": 30200,
+                    "max_det_us": 8900
+                }
+            ]
+        }))
+        .expect("json"),
+    )
+    .expect("w bench");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/bench/component.toml"),
+        "version = 1\nname = \"bench\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/mcu-latency-proof.toml"),
+        r#"version = 1
+name = "mcu-latency-proof"
+description = "Worst-case MAX frame-time latency gate -> check -> fleet-policy pipeline."
+
+[stages]
+pick_bench = "gaia.tree.pick"
+art_bench = "gaia.tree.artifact"
+gate = "gaia.report.mcu-latency-gate"
+verify = "gaia.check.mcu-latency-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_bench.path" = "bench.json"
+"art_bench.kind" = "report"
+"gate.product" = "mcu-latency-proof"
+"gate.max_frame_us" = 33333
+"gate.p99_frame_us" = 30000
+"gate.max_det_us" = 10000
+"gate.max_spike_ratio_x100" = 160
+"gate.fail_on_violation" = true
+"verify.max_frame_us" = 33333
+"verify.p99_frame_us" = 30000
+"verify.max_det_us" = 10000
+"verify.max_spike_ratio_x100" = 160
+"policy.product" = "mcu-latency-proof"
+"policy.required_formats" = "gaia.mcu-latency-gate,gaia.mcu-latency-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_bench.tree"
+to = "art_bench.tree"
+[[connects]]
+from = "art_bench.artifact"
+to = "gate.metrics_report"
+[[connects]]
+from = "gate.report"
+to = "verify.latency_report"
+[[connects]]
+from = "gate.report"
+to = "policy.gates0"
+[[connects]]
+from = "verify.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick_bench.tree"]
+
+[outputs]
+gate_report = "gate.report"
+gate_summary = "gate.summary"
+verify_report = "verify.report"
+policy_report = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-latency-proof"
+
+[components]
+bench = "components/bench/component.toml"
+
+[[images]]
+name = "lat"
+board = "boards/mcu/board.toml"
+components = ["bench"]
+recipe = "mcu-latency-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "mcu-latency-gate build failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+    for key in [
+        "lat.gate_report",
+        "lat.gate_summary",
+        "lat.verify_report",
+        "lat.policy_report",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let rep_text = std::fs::read_to_string(&out_a["lat.gate_report"]).expect("read gate_report");
+    let md_text = std::fs::read_to_string(&out_a["lat.gate_summary"]).expect("read gate_summary");
+    assert!(!rep_text.to_ascii_lowercase().contains("min_us"));
+    assert!(!md_text.to_ascii_lowercase().contains("min (us)"));
+
+    let rep: McuLatencyGateReport = serde_json::from_str(&rep_text).expect("parse rep");
+    assert_eq!(rep.format, MCU_LATENCY_GATE_FORMAT);
+    assert!(rep.passed);
+    assert_eq!(rep.worst_max_us, 30200);
+    assert_eq!(rep.worst_det_us, Some(8900));
+
+    let ver: McuLatencyGateVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["lat.verify_report"]).expect("read verify_report"),
+    )
+    .expect("parse verify");
+    assert_eq!(ver.format, MCU_LATENCY_GATE_VERIFY_FORMAT);
+    assert!(ver.verified);
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["lat.policy_report"]).expect("read policy_report"),
+    )
+    .expect("parse policy");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 2);
+
+    // Fail-closed 1: Worst-case MAX spikes above 33333 us (even while AVG & P99 are well under!).
+    std::fs::write(
+        files_dir.join("bench.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "boards": [
+                {
+                    "board": "mcu-rv32",
+                    "avg_us": 14000,
+                    "p50_us": 13900,
+                    "p90_us": 15000,
+                    "p99_us": 16500,
+                    "max_us": 42000,
+                    "max_det_us": 5000
+                }
+            ]
+        }))
+        .expect("json"),
+    )
+    .expect("w spike bench");
+    let bad_spike = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad-spike"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run spike build");
+    assert!(!bad_spike.status.success(), "MAX spike must fail closed");
+    let err_sp = String::from_utf8_lossy(&bad_spike.stderr);
+    assert!(
+        err_sp.contains("MAX frame time 42000 us exceeds max_frame_us ceiling 33333 us"),
+        "expected MAX ceiling failure:\n{err_sp}"
+    );
+
+    // Fail-closed 2: Any `min_us` field in the input JSON fails closed immediately.
+    std::fs::write(
+        files_dir.join("bench.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "boards": [
+                {
+                    "board": "mcu-rv32",
+                    "min_us": 9000,
+                    "avg_us": 14000,
+                    "p50_us": 13900,
+                    "p90_us": 15000,
+                    "p99_us": 16500,
+                    "max_us": 18000,
+                    "max_det_us": 5000
+                }
+            ]
+        }))
+        .expect("json"),
+    )
+    .expect("w min bench");
+    let bad_min = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad-min"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run min build");
+    assert!(
+        !bad_min.status.success(),
+        "forbidden min_us must fail closed"
+    );
+    let err_m = String::from_utf8_lossy(&bad_min.stderr);
+    assert!(
+        err_m.contains("forbidden `min` latency metric key"),
+        "expected forbidden min key error:\n{err_m}"
     );
 }

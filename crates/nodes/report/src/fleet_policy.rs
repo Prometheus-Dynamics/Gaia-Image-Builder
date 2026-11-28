@@ -59,6 +59,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.image-inspect",
     "gaia.mcu-budget-diff-verify",
     "gaia.mcu-image-pack-verify",
+    "gaia.mcu-latency-gate",
+    "gaia.mcu-latency-gate-verify",
     "gaia.memory-budget",
     "gaia.ota-bundle-verify",
     "gaia.ota-delta-verify",
@@ -1016,6 +1018,59 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.mcu-latency-gate" => match val.get("passed").and_then(Value::as_bool) {
+            Some(true) => {
+                let rows = val.get("row_count").and_then(Value::as_u64).unwrap_or(0);
+                let max_us = val.get("worst_max_us").and_then(Value::as_u64).unwrap_or(0);
+                let p99_us = val.get("worst_p99_us").and_then(Value::as_u64).unwrap_or(0);
+                let spike = val
+                    .get("worst_spike_ratio_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{rows} target(s), worst MAX={max_us} us, P99={p99_us} us, spike={}.{:02}x",
+                        spike / 100,
+                        spike % 100
+                    ),
+                )
+            }
+            Some(false) => {
+                let failed = val.get("failed_rows").and_then(Value::as_u64).unwrap_or(0);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("passed=false ({failed} target(s) exceeded MAX/P99/spike ceiling)"),
+                )
+            }
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.mcu-latency-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let max_us = val.get("worst_max_us").and_then(Value::as_u64).unwrap_or(0);
+                let p99_us = val.get("worst_p99_us").and_then(Value::as_u64).unwrap_or(0);
+                let spike = val
+                    .get("worst_spike_ratio_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "worst MAX={max_us} us, P99={p99_us} us, spike={}.{:02}x, verified",
+                        spike / 100,
+                        spike % 100
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.mcu-budget-diff-verify" => match val.get("verified").and_then(Value::as_bool) {
