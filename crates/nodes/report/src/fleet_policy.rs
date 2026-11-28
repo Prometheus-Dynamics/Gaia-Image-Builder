@@ -90,6 +90,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-frame-budget-gate-verify",
     "gaia.mcu-frame-pacer-gate",
     "gaia.mcu-frame-pacer-gate-verify",
+    "gaia.mcu-full-node-health-gate",
+    "gaia.mcu-full-node-health-gate-verify",
     "gaia.mcu-health-rollup-gate",
     "gaia.mcu-health-rollup-gate-verify",
     "gaia.mcu-image-pack-verify",
@@ -4679,6 +4681,106 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 score % 10,
                                 blur / 10,
                                 blur % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-full-node-health-gate" => {
+            if let Err(err) =
+                crate::mcu_full_node_health_gate::reject_full_node_health_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_full_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let dom_score = val
+                            .get("floor_domain_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_domains")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val.get("total_faults").and_then(Value::as_u64).unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, dom floor {}.{}%, {active}/7 domains, {faults} faults",
+                                score / 10,
+                                score % 10,
+                                dom_score / 10,
+                                dom_score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("passed=false");
+                        (PolicyGateStatus::Fail, detail.to_string())
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-full-node-health-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_full_node_health_gate::reject_full_node_health_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_full_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let dom_score = val
+                            .get("floor_domain_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_domains")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val.get("total_faults").and_then(Value::as_u64).unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, dom floor {}.{}%, {active}/7 domains, {faults} faults",
+                                score / 10,
+                                score % 10,
+                                dom_score / 10,
+                                dom_score % 10,
                             ),
                         )
                     }

@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 53;
+const RECIPE_VERSION: u32 = 54;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -248,6 +248,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_ops_health_gate: Option<&'a Value>,
     pub mcu_reliability_gate: Option<&'a Value>,
     pub mcu_peripherals_health_gate: Option<&'a Value>,
+    pub mcu_full_node_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -2000,6 +2001,52 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             score % 10,
             blur / 10,
             blur % 10,
+        );
+    }
+    if let Some(full) = inputs.mcu_full_node_health_gate {
+        let ok = full.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = full
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = full
+            .get("floor_full_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dom_score = full
+            .get("floor_domain_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = full
+            .get("floor_active_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = full
+            .get("total_nominal_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = full
+            .get("total_degraded_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = full
+            .get("total_faulted_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = full
+            .get("total_faults")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">FULL-NODE: {txt} ({}, score {}.{}%, dom {}.{}%, {active}/7, {nom}N/{deg}D/{flt}F, {faults} faults)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            dom_score / 10,
+            dom_score % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -8990,6 +9037,136 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bd) MCU 7-Domain Full-Node Health Gate (gaia.mcu-full-node-health-gate)
+    if let Some(full) = inputs.mcu_full_node_health_gate {
+        let ok = full.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = full
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let worst_dom = full
+            .get("worst_domain")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let score = full
+            .get("floor_full_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dom_score = full
+            .get("floor_domain_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_active = full
+            .get("floor_active_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = full
+            .get("total_nominal_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = full
+            .get("total_degraded_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = full
+            .get("total_faulted_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = full
+            .get("total_faults")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU 7-Domain Full-Node Health Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"meta\">Overall <code>{}</code> (worst domain <code>{}</code>) &middot; Full score floor <strong>{}.{}%</strong> ({score} permille) &middot; Domain score floor <strong>{}.{}%</strong> ({dom_score} permille) &middot; Active domains floor <strong>{floor_active}/7</strong> ({nom}N / {deg}D / {flt}F) &middot; Total faults <strong>{faults}</strong></p>",
+            escape_html(overall),
+            escape_html(worst_dom),
+            score / 10,
+            score % 10,
+            dom_score / 10,
+            dom_score % 10,
+        );
+        if let Some(targets) = full.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Full Score</th><th>Mask</th><th>N/D/F</th><th>Worst Domain</th><th>Domain Floor</th><th>Faults</th><th>Domains</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("default");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let twd = t
+                    .get("worst_domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tsc = t
+                    .get("full_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tdsc = t
+                    .get("floor_domain_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmask = t
+                    .get("active_domain_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t
+                    .get("active_domain_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tn = t.get("nominal_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("faulted_count").and_then(Value::as_u64).unwrap_or(0);
+                let tflt = t.get("total_faults").and_then(Value::as_u64).unwrap_or(0);
+                let dom_summary = t
+                    .get("domains")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|d| {
+                                let dn = d.get("name").and_then(Value::as_str).unwrap_or("?");
+                                let dp = d.get("present").and_then(Value::as_bool).unwrap_or(false);
+                                if dp {
+                                    let dv =
+                                        d.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                                    let ds = d
+                                        .get("score_permille")
+                                        .and_then(Value::as_u64)
+                                        .unwrap_or(0);
+                                    format!("{dn}:{dv}({}.{}%)", ds / 10, ds % 10)
+                                } else {
+                                    format!("{dn}:absent")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}.{}%</td><td><code>0x{tmask:02x}</code> ({tact}/7)</td><td>{tn}/{td}/{tf}</td><td><code>{}</code></td><td>{}.{}%</td><td>{tflt}</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twd),
+                    tdsc / 10,
+                    tdsc % 10,
+                    escape_html(&dom_summary),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -9080,7 +9257,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_fleet_executive_gate,
         mcu_ops_health_gate,
         mcu_reliability_gate,
-        mcu_peripherals_health_gate
+        mcu_peripherals_health_gate,
+        mcu_full_node_health_gate
     ),
     outputs(html)
 )]
@@ -9149,6 +9327,7 @@ pub fn report_release_html(
     mcu_ops_health_gate: Option<&Artifact>,
     mcu_reliability_gate: Option<&Artifact>,
     mcu_peripherals_health_gate: Option<&Artifact>,
+    mcu_full_node_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -9227,6 +9406,7 @@ pub fn report_release_html(
     let ops_obj = opt_obj("mcu_ops_health_gate", mcu_ops_health_gate)?;
     let rel_gate_obj = opt_obj("mcu_reliability_gate", mcu_reliability_gate)?;
     let periph_obj = opt_obj("mcu_peripherals_health_gate", mcu_peripherals_health_gate)?;
+    let full_node_obj = opt_obj("mcu_full_node_health_gate", mcu_full_node_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -9411,6 +9591,9 @@ pub fn report_release_html(
     }
     if let Some(o) = periph_obj {
         key = key.input("mcu_peripherals_health_gate", o.digest);
+    }
+    if let Some(o) = full_node_obj {
+        key = key.input("mcu_full_node_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -10231,6 +10414,17 @@ pub fn report_release_html(
                 )
                 .map_err(fail)?;
             }
+            let full_node_val = load_checked_json(
+                "mcu_full_node_health_gate",
+                full_node_obj,
+                "gaia.mcu-full-node-health-gate",
+            )?;
+            if let Some(ref full) = full_node_val {
+                crate::mcu_full_node_health_gate::reject_full_node_health_forbidden_min_keys(
+                    full, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -10305,6 +10499,7 @@ pub fn report_release_html(
                 mcu_ops_health_gate: ops_val.as_ref(),
                 mcu_reliability_gate: rel_gate_val.as_ref(),
                 mcu_peripherals_health_gate: periph_val.as_ref(),
+                mcu_full_node_health_gate: full_node_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -12163,6 +12358,49 @@ mod tests {
                 )
                 .expect("peripherals health json"),
             ),
+            mcu_full_node_health_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-full-node-health-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "nominal",
+                        "worst_domain": "none",
+                        "floor_full_score_permille": 1000,
+                        "floor_domain_score_permille": 980,
+                        "floor_active_domains": 7,
+                        "total_active_domains": 7,
+                        "total_nominal_domains": 7,
+                        "total_degraded_domains": 0,
+                        "total_faulted_domains": 0,
+                        "total_faults": 0,
+                        "targets": [{
+                            "label": "full",
+                            "overall": "nominal",
+                            "worst_domain": "none",
+                            "active_domain_mask": 127,
+                            "active_domain_count": 7,
+                            "nominal_count": 7,
+                            "degraded_count": 0,
+                            "faulted_count": 0,
+                            "full_score_permille": 1000,
+                            "floor_domain_score_permille": 980,
+                            "total_faults": 0,
+                            "domains": [
+                                { "name": "vision", "present": true, "verdict": "nominal", "score_permille": 1000 },
+                                { "name": "media", "present": true, "verdict": "nominal", "score_permille": 1000 },
+                                { "name": "runtime", "present": true, "verdict": "nominal", "score_permille": 1000 },
+                                { "name": "platform", "present": true, "verdict": "nominal", "score_permille": 980 },
+                                { "name": "ops", "present": true, "verdict": "nominal", "score_permille": 1000 },
+                                { "name": "reliability", "present": true, "verdict": "nominal", "score_permille": 990 },
+                                { "name": "peripherals", "present": true, "verdict": "nominal", "score_permille": 1000 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("full node health json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -12257,6 +12495,10 @@ mod tests {
         assert!(html.contains(
             "PERIPH: PASS (nominal, score 100.0%, 3/3, 3N/0D/0F, blur 3.5%, i2c 0, touch 4200 us)"
         ));
+        assert!(html.contains(
+            "FULL-NODE: PASS (nominal, score 100.0%, dom 98.0%, 7/7, 7N/0D/0F, 0 faults)"
+        ));
+        assert!(html.contains("MCU 7-Domain Full-Node Health Gate"));
         assert!(html.contains("MCU 3-Monitor Peripherals Health Gate"));
         assert!(html.contains("MCU 3-Monitor Persistence &amp; Reliability Gate"));
         assert!(html.contains("MCU 4-Monitor Operations Health Gate"));
@@ -12445,6 +12687,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
