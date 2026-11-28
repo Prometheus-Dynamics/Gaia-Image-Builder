@@ -49,6 +49,7 @@ mod mcu_fleet_manifest;
 mod mcu_fleet_peers_gate;
 mod mcu_frame_budget_gate;
 mod mcu_frame_pacer_gate;
+mod mcu_full_fleet_health_gate;
 mod mcu_full_node_health_gate;
 mod mcu_health_rollup_gate;
 mod mcu_image_pack;
@@ -304,6 +305,15 @@ pub use mcu_frame_pacer_gate::{
     evaluate_mcu_frame_pacer_gate, reject_frame_pacer_forbidden_min_keys,
     render_mcu_frame_pacer_gate_markdown, report_mcu_frame_pacer_gate,
     verify_mcu_frame_pacer_gate_bytes,
+};
+pub use mcu_full_fleet_health_gate::{
+    FULL_FLEET_DOMAINS, MCU_FULL_FLEET_HEALTH_GATE_FORMAT,
+    MCU_FULL_FLEET_HEALTH_GATE_VERIFY_FORMAT, MCU_FULL_FLEET_HEALTH_GATE_VERSION,
+    McuFullFleetHealthGateReport, McuFullFleetHealthGateVerifyReceipt, McuFullFleetHealthPolicy,
+    McuFullFleetHealthTargetSummary, check_mcu_full_fleet_health_gate,
+    evaluate_mcu_full_fleet_health_payload, reject_full_fleet_health_forbidden_min_keys,
+    render_mcu_full_fleet_health_markdown, report_mcu_full_fleet_health_gate,
+    verify_mcu_full_fleet_health_gate_report,
 };
 pub use mcu_full_node_health_gate::{
     FULL_NODE_DOMAIN_NAMES, FullNodeDomainReport, MCU_FULL_NODE_HEALTH_GATE_FORMAT,
@@ -612,7 +622,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 112] = [
+pub const NODES: [&NodeRecord; 114] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -672,6 +682,8 @@ pub const NODES: [&NodeRecord; 112] = [
     &mcu_frame_budget_gate::CHECK_MCU_FRAME_BUDGET_GATE_NODE,
     &mcu_frame_pacer_gate::REPORT_MCU_FRAME_PACER_GATE_NODE,
     &mcu_frame_pacer_gate::CHECK_MCU_FRAME_PACER_GATE_NODE,
+    &mcu_full_fleet_health_gate::REPORT_MCU_FULL_FLEET_HEALTH_GATE_NODE,
+    &mcu_full_fleet_health_gate::CHECK_MCU_FULL_FLEET_HEALTH_GATE_NODE,
     &mcu_full_node_health_gate::REPORT_MCU_FULL_NODE_HEALTH_GATE_NODE,
     &mcu_full_node_health_gate::CHECK_MCU_FULL_NODE_HEALTH_GATE_NODE,
     &mcu_health_rollup_gate::REPORT_MCU_HEALTH_ROLLUP_GATE_NODE,

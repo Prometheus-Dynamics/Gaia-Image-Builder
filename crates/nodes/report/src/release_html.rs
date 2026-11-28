@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 54;
+const RECIPE_VERSION: u32 = 55;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -249,6 +249,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_reliability_gate: Option<&'a Value>,
     pub mcu_peripherals_health_gate: Option<&'a Value>,
     pub mcu_full_node_health_gate: Option<&'a Value>,
+    pub mcu_full_fleet_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -2047,6 +2048,53 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             score % 10,
             dom_score / 10,
             dom_score % 10,
+        );
+    }
+    if let Some(fleet) = inputs.mcu_full_fleet_health_gate {
+        let ok = fleet
+            .get("passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let overall = fleet
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = fleet
+            .get("floor_fleet_full_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = fleet
+            .get("total_nominal_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = fleet
+            .get("total_degraded_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = fleet
+            .get("total_faulted_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = fleet
+            .get("total_stale_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let doms = fleet
+            .get("floor_union_active_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = fleet
+            .get("total_fleet_faults")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">FULL-FLEET: {txt} ({}, score {}.{}%, {nom}N/{deg}D/{flt}F/{stale}S, {doms}/7 dom, {faults} faults)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -9167,6 +9215,128 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6be) MCU 7-Domain Full-Fleet Health Gate (gaia.mcu-full-fleet-health-gate)
+    if let Some(fleet) = inputs.mcu_full_fleet_health_gate {
+        let ok = fleet
+            .get("passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = fleet
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let worst_node = fleet
+            .get("worst_node_id")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let worst_dom = fleet
+            .get("worst_domain")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let score = fleet
+            .get("floor_fleet_full_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_nodes = fleet
+            .get("floor_total_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_doms = fleet
+            .get("floor_union_active_domains")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = fleet
+            .get("total_nominal_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = fleet
+            .get("total_degraded_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flt = fleet
+            .get("total_faulted_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stale = fleet
+            .get("total_stale_nodes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let faults = fleet
+            .get("total_fleet_faults")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU 7-Domain Full-Fleet Health Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<div class=\"meta\">Overall: <code>{}</code> &bull; Worst node: <code>{}</code> &bull; Worst domain: <code>{}</code> &bull; Floor score: <strong>{}.{}%</strong> &bull; Floor nodes: <strong>{floor_nodes}</strong> &bull; Union domains: <strong>{floor_doms}/7</strong> &bull; Nodes: <strong>{nom}N / {deg}D / {flt}F / {stale}S</strong> &bull; Fleet faults: <strong>{faults}</strong></div>",
+            escape_html(overall),
+            escape_html(worst_node),
+            escape_html(worst_dom),
+            score / 10,
+            score % 10,
+        );
+        if let Some(targets) = fleet.get("targets").and_then(Value::as_array) {
+            out.push_str(
+                "<table><thead><tr><th>Target</th><th>Overall</th><th>Score</th><th>Nodes (N/D/F/S)</th><th>Union Dom</th><th>Worst Node</th><th>Worst Domain</th><th>Faults</th><th>Now (ms)</th><th>Status</th></tr></thead><tbody>\n",
+            );
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("default");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tsc = t
+                    .get("fleet_full_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ttot = t.get("total_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tn = t.get("nominal_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("faulted_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let ts = t.get("stale_nodes").and_then(Value::as_u64).unwrap_or(0);
+                let tmask = t
+                    .get("union_active_domain_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tdoms = t
+                    .get("union_active_domains")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let twn = t
+                    .get("worst_node_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let twd = t
+                    .get("worst_domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tflt = t
+                    .get("total_fleet_faults")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tnow = t.get("now_ms").and_then(Value::as_u64).unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}.{}%</td><td>{ttot} ({tn}N/{td}D/{tf}F/{ts}S)</td><td><code>0x{tmask:02x}</code> ({tdoms}/7)</td><td><code>{}</code></td><td><code>{}</code></td><td>{tflt}</td><td>{tnow}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twn),
+                    escape_html(twd),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -9258,7 +9428,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_ops_health_gate,
         mcu_reliability_gate,
         mcu_peripherals_health_gate,
-        mcu_full_node_health_gate
+        mcu_full_node_health_gate,
+        mcu_full_fleet_health_gate
     ),
     outputs(html)
 )]
@@ -9328,6 +9499,7 @@ pub fn report_release_html(
     mcu_reliability_gate: Option<&Artifact>,
     mcu_peripherals_health_gate: Option<&Artifact>,
     mcu_full_node_health_gate: Option<&Artifact>,
+    mcu_full_fleet_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -9407,6 +9579,7 @@ pub fn report_release_html(
     let rel_gate_obj = opt_obj("mcu_reliability_gate", mcu_reliability_gate)?;
     let periph_obj = opt_obj("mcu_peripherals_health_gate", mcu_peripherals_health_gate)?;
     let full_node_obj = opt_obj("mcu_full_node_health_gate", mcu_full_node_health_gate)?;
+    let full_fleet_obj = opt_obj("mcu_full_fleet_health_gate", mcu_full_fleet_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -9594,6 +9767,9 @@ pub fn report_release_html(
     }
     if let Some(o) = full_node_obj {
         key = key.input("mcu_full_node_health_gate", o.digest);
+    }
+    if let Some(o) = full_fleet_obj {
+        key = key.input("mcu_full_fleet_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -10425,6 +10601,17 @@ pub fn report_release_html(
                 )
                 .map_err(fail)?;
             }
+            let full_fleet_val = load_checked_json(
+                "mcu_full_fleet_health_gate",
+                full_fleet_obj,
+                "gaia.mcu-full-fleet-health-gate",
+            )?;
+            if let Some(ref fleet) = full_fleet_val {
+                crate::mcu_full_fleet_health_gate::reject_full_fleet_health_forbidden_min_keys(
+                    fleet, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -10500,6 +10687,7 @@ pub fn report_release_html(
                 mcu_reliability_gate: rel_gate_val.as_ref(),
                 mcu_peripherals_health_gate: periph_val.as_ref(),
                 mcu_full_node_health_gate: full_node_val.as_ref(),
+                mcu_full_fleet_health_gate: full_fleet_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -12401,6 +12589,46 @@ mod tests {
                 )
                 .expect("full node health json"),
             ),
+            mcu_full_fleet_health_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-full-fleet-health-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "nominal",
+                        "worst_node_id": "none",
+                        "worst_domain": "none",
+                        "floor_fleet_full_score_permille": 1000,
+                        "floor_total_nodes": 3,
+                        "floor_union_active_domains": 7,
+                        "total_nominal_nodes": 3,
+                        "total_degraded_nodes": 0,
+                        "total_faulted_nodes": 0,
+                        "total_stale_nodes": 0,
+                        "total_fleet_faults": 0,
+                        "targets": [{
+                            "target": "fleet",
+                            "overall": "nominal",
+                            "worst_node_id": "none",
+                            "worst_domain": "none",
+                            "now_ms": 12000,
+                            "total_nodes": 3,
+                            "active_nodes": 3,
+                            "nominal_nodes": 3,
+                            "degraded_nodes": 0,
+                            "faulted_nodes": 0,
+                            "stale_nodes": 0,
+                            "fleet_full_score_permille": 1000,
+                            "total_fleet_faults": 0,
+                            "union_active_domain_mask": 127,
+                            "union_active_domains": 7,
+                            "domain_capacity": 7,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("full fleet health json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -12498,6 +12726,12 @@ mod tests {
         assert!(html.contains(
             "FULL-NODE: PASS (nominal, score 100.0%, dom 98.0%, 7/7, 7N/0D/0F, 0 faults)"
         ));
+        assert!(
+            html.contains(
+                "FULL-FLEET: PASS (nominal, score 100.0%, 3N/0D/0F/0S, 7/7 dom, 0 faults)"
+            )
+        );
+        assert!(html.contains("MCU 7-Domain Full-Fleet Health Gate"));
         assert!(html.contains("MCU 7-Domain Full-Node Health Gate"));
         assert!(html.contains("MCU 3-Monitor Peripherals Health Gate"));
         assert!(html.contains("MCU 3-Monitor Persistence &amp; Reliability Gate"));
@@ -12687,6 +12921,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

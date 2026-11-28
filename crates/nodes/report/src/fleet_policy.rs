@@ -90,6 +90,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-frame-budget-gate-verify",
     "gaia.mcu-frame-pacer-gate",
     "gaia.mcu-frame-pacer-gate-verify",
+    "gaia.mcu-full-fleet-health-gate",
+    "gaia.mcu-full-fleet-health-gate-verify",
     "gaia.mcu-full-node-health-gate",
     "gaia.mcu-full-node-health-gate-verify",
     "gaia.mcu-health-rollup-gate",
@@ -4681,6 +4683,137 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 score % 10,
                                 blur / 10,
                                 blur % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-full-fleet-health-gate" => {
+            if let Err(err) =
+                crate::mcu_full_fleet_health_gate::reject_full_fleet_health_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_fleet_full_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let nom = val
+                            .get("total_nominal_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let deg = val
+                            .get("total_degraded_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let flt = val
+                            .get("total_faulted_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let stale = val
+                            .get("total_stale_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let doms = val
+                            .get("floor_union_active_domains")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val
+                            .get("total_fleet_faults")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {nom}N/{deg}D/{flt}F/{stale}S, {doms}/7 dom, {faults} faults",
+                                score / 10,
+                                score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "passed=false".into());
+                        (PolicyGateStatus::Fail, detail)
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-full-fleet-health-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_full_fleet_health_gate::reject_full_fleet_health_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_fleet_full_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let nom = val
+                            .get("total_nominal_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let deg = val
+                            .get("total_degraded_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let flt = val
+                            .get("total_faulted_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let stale = val
+                            .get("total_stale_nodes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let doms = val
+                            .get("floor_union_active_domains")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let faults = val
+                            .get("total_fleet_faults")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {nom}N/{deg}D/{flt}F/{stale}S, {doms}/7 dom, {faults} faults",
+                                score / 10,
+                                score % 10,
                             ),
                         )
                     }

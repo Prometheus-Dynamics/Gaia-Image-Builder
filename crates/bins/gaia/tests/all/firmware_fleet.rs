@@ -5526,6 +5526,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6409,6 +6410,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7424,6 +7426,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9136,6 +9139,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -13068,6 +13072,26 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w full node health");
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        r#"{
+  "overall": "nominal",
+  "worst_node_id": "none",
+  "worst_domain": "none",
+  "now_ms": 12000,
+  "total_nodes": 3,
+  "nominal_nodes": 3,
+  "degraded_nodes": 0,
+  "faulted_nodes": 0,
+  "stale_nodes": 0,
+  "fleet_full_score_permille": 1000,
+  "total_fleet_faults": 0,
+  "union_active_domain_mask": 127,
+  "domain_capacity": 7
+}
+"#,
+    )
+    .expect("w full fleet health");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13314,12 +13338,15 @@ partition_spec = '''{part_spec}'''
         "mcu.full_node_health_report",
         "mcu.full_node_health_summary",
         "mcu.full_node_health_verify",
+        "mcu.full_fleet_health_report",
+        "mcu.full_fleet_health_summary",
+        "mcu.full_fleet_health_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 154);
+    assert_eq!(repro_keys.len(), 157);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13331,8 +13358,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 50);
-    assert_eq!(pol.total_gates, 50);
+    assert_eq!(pol.passed_gates, 51);
+    assert_eq!(pol.total_gates, 51);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13429,7 +13456,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (50/50)"), "{html}");
+    assert!(html.contains("POLICY PASS (51/51)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13553,6 +13580,14 @@ partition_spec = '''{part_spec}'''
         html.contains(
             "FULL-NODE: PASS (nominal, score 100.0%, dom 98.0%, 7/7, 7N/0D/0F, 0 faults)"
         ),
+        "{html}"
+    );
+    assert!(
+        html.contains("FULL-FLEET: PASS (nominal, score 100.0%, 3N/0D/0F/0S, 7/7 dom, 0 faults)"),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU 7-Domain Full-Fleet Health Gate"),
         "{html}"
     );
     assert!(
@@ -26257,6 +26292,411 @@ recipe = "full-node-health-proof"
     bad_min["domains"][0]["min_score"] = serde_json::json!(800);
     std::fs::write(
         files_dir.join("full-node-health.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_full_fleet_health_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_fleet = serde_json::json!({
+        "overall": "nominal",
+        "worst_node_id": "none",
+        "worst_domain": "none",
+        "now_ms": 12000,
+        "total_nodes": 3,
+        "nominal_nodes": 3,
+        "degraded_nodes": 0,
+        "faulted_nodes": 0,
+        "stale_nodes": 0,
+        "fleet_full_score_permille": 1000,
+        "total_fleet_faults": 0,
+        "union_active_domain_mask": 127,
+        "domain_capacity": 7
+    });
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        serde_json::to_vec_pretty(&good_fleet).expect("ser"),
+    )
+    .expect("w full fleet health");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/full-fleet-health-proof.toml"),
+        r#"version = 1
+name = "full-fleet-health-proof"
+description = "Standalone MCU 7-domain full-fleet health rollup gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-full-fleet-health-gate"
+verify = "gaia.check.mcu-full-fleet-health-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "full-fleet-health.json"
+"art.kind" = "report"
+"gate.product" = "mcu-full-fleet-demo"
+"gate.required_fleet_full_score_permille" = 850
+"gate.required_total_nodes" = 1
+"gate.required_union_active_domains" = 7
+"gate.max_degraded_nodes" = 0
+"gate.require_zero_faulted_nodes" = true
+"gate.max_stale_nodes" = 0
+"gate.max_total_fleet_faults" = 0
+"gate.fail_on_violation" = true
+"verify.required_fleet_full_score_permille" = 850
+"verify.required_total_nodes" = 1
+"verify.required_union_active_domains" = 7
+"verify.max_degraded_nodes" = 0
+"verify.require_zero_faulted_nodes" = true
+"verify.max_stale_nodes" = 0
+"verify.max_total_fleet_faults" = 0
+"policy.product" = "mcu-full-fleet-demo"
+"policy.required_formats" = "gaia.mcu-full-fleet-health-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.full_fleet_health"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+full_fleet_health_report = "gate.report"
+full_fleet_health_summary = "gate.summary"
+full_fleet_health_verify = "verify.report"
+full_fleet_health_policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-full-fleet-demo"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "full-fleet-health-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("PATH", "")
+            .env("GAIA_STORE", store)
+            .args(["build", "product.toml"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_out = |stdout: &[u8]| {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Cross-store byte-for-byte reproducibility under PATH=""
+    let a = run(&root.join("store-a"));
+    assert!(
+        a.status.success(),
+        "run a failed: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    let b = run(&root.join("store-b"));
+    assert!(
+        b.status.success(),
+        "run b failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let out_a = parse_out(&a.stdout);
+    let out_b = parse_out(&b.stdout);
+    for key in [
+        "mcu.full_fleet_health_report",
+        "mcu.full_fleet_health_summary",
+        "mcu.full_fleet_health_verify",
+        "mcu.full_fleet_health_policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must be byte-identical across clean stores under PATH=\"\""
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.full_fleet_health_report"]).expect("r"))
+            .expect("parse report");
+    assert_eq!(report_json["format"], "gaia.mcu-full-fleet-health-gate");
+    assert_eq!(report_json["passed"], true);
+    assert_eq!(report_json["worst_overall"], "nominal");
+    assert_eq!(report_json["worst_node_id"], "none");
+    assert_eq!(report_json["worst_domain"], "none");
+    assert_eq!(report_json["floor_fleet_full_score_permille"], 1000);
+    assert_eq!(report_json["floor_total_nodes"], 3);
+    assert_eq!(report_json["floor_union_active_domains"], 7);
+    assert_eq!(report_json["total_fleet_faults"], 0);
+
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.full_fleet_health_verify"]).expect("v"))
+            .expect("parse verify");
+    assert_eq!(
+        verify_json["format"],
+        "gaia.mcu-full-fleet-health-gate-verify"
+    );
+    assert_eq!(verify_json["verified"], true);
+
+    let policy_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.full_fleet_health_policy"]).expect("p"))
+            .expect("parse policy");
+    assert_eq!(policy_json["format"], "gaia.fleet-policy");
+    assert_eq!(policy_json["passed"], true);
+    assert_eq!(policy_json["total_gates"], 1);
+
+    // 2. Fail-closed on all 7 policy thresholds
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "low-score",
+            {
+                let mut f = good_fleet.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_node_id"] = serde_json::json!("node-01");
+                f["worst_domain"] = serde_json::json!("ops");
+                f["nominal_nodes"] = serde_json::json!(2);
+                f["degraded_nodes"] = serde_json::json!(1);
+                f["fleet_full_score_permille"] = serde_json::json!(820);
+                f
+            },
+            "required_fleet_full_score_permille",
+        ),
+        (
+            "empty-fleet",
+            {
+                let mut f = good_fleet.clone();
+                f["total_nodes"] = serde_json::json!(0);
+                f["nominal_nodes"] = serde_json::json!(0);
+                f["union_active_domain_mask"] = serde_json::json!(0);
+                f
+            },
+            "required_total_nodes",
+        ),
+        (
+            "union-domains",
+            {
+                let mut f = good_fleet.clone();
+                f["union_active_domain_mask"] = serde_json::json!(63);
+                f
+            },
+            "required_union_active_domains",
+        ),
+        (
+            "degraded",
+            {
+                let mut f = good_fleet.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_node_id"] = serde_json::json!("node-02");
+                f["worst_domain"] = serde_json::json!("peripherals");
+                f["nominal_nodes"] = serde_json::json!(2);
+                f["degraded_nodes"] = serde_json::json!(1);
+                f["fleet_full_score_permille"] = serde_json::json!(930);
+                f
+            },
+            "max_degraded_nodes",
+        ),
+        (
+            "faulted",
+            {
+                let mut f = good_fleet.clone();
+                f["overall"] = serde_json::json!("faulted");
+                f["worst_node_id"] = serde_json::json!("node-03");
+                f["worst_domain"] = serde_json::json!("reliability");
+                f["nominal_nodes"] = serde_json::json!(2);
+                f["faulted_nodes"] = serde_json::json!(1);
+                f["fleet_full_score_permille"] = serde_json::json!(800);
+                f
+            },
+            "require_zero_faulted_nodes",
+        ),
+        (
+            "stale",
+            {
+                let mut f = good_fleet.clone();
+                f["overall"] = serde_json::json!("degraded");
+                f["worst_node_id"] = serde_json::json!("node-03");
+                f["worst_domain"] = serde_json::json!("none");
+                f["nominal_nodes"] = serde_json::json!(2);
+                f["stale_nodes"] = serde_json::json!(1);
+                f["fleet_full_score_permille"] = serde_json::json!(666);
+                f
+            },
+            "max_stale_nodes",
+        ),
+        (
+            "total-faults",
+            {
+                let mut f = good_fleet.clone();
+                f["total_fleet_faults"] = serde_json::json!(2);
+                f
+            },
+            "max_total_fleet_faults",
+        ),
+    ];
+
+    for (tag, payload, needle) in cases {
+        std::fs::write(
+            files_dir.join("full-fleet-health.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-{tag}")));
+        assert!(!res.status.success(), "{tag} violation must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Fail-closed on union_active_domain_mask > 0x7F
+    let mut bad_mask = good_fleet.clone();
+    bad_mask["union_active_domain_mask"] = serde_json::json!(128);
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        serde_json::to_vec_pretty(&bad_mask).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mask"));
+    assert!(!res.status.success(), "mask > 0x7F must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds 7-domain range 0x7F"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on node count parity mismatch
+    let mut bad_counts = good_fleet.clone();
+    bad_counts["nominal_nodes"] = serde_json::json!(2);
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        serde_json::to_vec_pretty(&bad_counts).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-counts"));
+    assert!(!res.status.success(), "count mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("does not equal total_nodes"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on overall / worst_node_id / worst_domain parity mismatch
+    let mut bad_overall = good_fleet.clone();
+    bad_overall["overall"] = serde_json::json!("degraded");
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        serde_json::to_vec_pretty(&bad_overall).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-overall"));
+    assert!(!res.status.success(), "overall mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("require `nominal`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let mut bad_worst_node = good_fleet.clone();
+    bad_worst_node["worst_node_id"] = serde_json::json!("node-01");
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        serde_json::to_vec_pretty(&bad_worst_node).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-worst-node"));
+    assert!(!res.status.success(), "worst_node_id mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("expected `none`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 6. Fail-closed on forged score above upper bound for stale fleet
+    let mut bad_score = good_fleet.clone();
+    bad_score["overall"] = serde_json::json!("degraded");
+    bad_score["worst_node_id"] = serde_json::json!("node-03");
+    bad_score["nominal_nodes"] = serde_json::json!(2);
+    bad_score["stale_nodes"] = serde_json::json!(1);
+    bad_score["fleet_full_score_permille"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
+        serde_json::to_vec_pretty(&bad_score).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-score-bound"));
+    assert!(
+        !res.status.success(),
+        "score upper bound mismatch must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds upper bound"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 7. Fail-closed on forbidden `min` key
+    let mut bad_min = good_fleet;
+    bad_min["min_fleet_score"] = serde_json::json!(850);
+    std::fs::write(
+        files_dir.join("full-fleet-health.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");
