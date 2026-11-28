@@ -5491,6 +5491,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6374,6 +6375,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7354,6 +7356,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9031,6 +9034,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11479,6 +11483,10 @@ partition_spec = '''{part_spec}'''
         "mcu.calib_gate_summary",
         "mcu.calib_dmca_bin",
         "mcu.calib_gate_verify",
+        "mcu.boot_dmbh_bin",
+        "mcu.boot_health_manifest",
+        "mcu.boot_health_summary",
+        "mcu.boot_health_verify",
         "mcu.nvs_bin",
         "mcu.nvs_manifest",
         "mcu.nvs_summary",
@@ -11504,7 +11512,7 @@ partition_spec = '''{part_spec}'''
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 48);
+    assert_eq!(repro_keys.len(), 52);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11516,8 +11524,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 15);
-    assert_eq!(pol.total_gates, 15);
+    assert_eq!(pol.passed_gates, 16);
+    assert_eq!(pol.total_gates, 16);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11560,8 +11568,25 @@ partition_spec = '''{part_spec}'''
     assert_eq!(&dmca[0..4], b"DMCA");
     assert_eq!(u16::from_le_bytes([dmca[4], dmca[5]]), 1);
 
+    let dmbh = std::fs::read(&out_a["mcu.boot_dmbh_bin"]).expect("read boot_dmbh_bin");
+    assert_eq!(dmbh.len(), 64);
+    assert_eq!(&dmbh[0..4], b"DMBH");
+    assert_eq!(u16::from_le_bytes([dmbh[4], dmbh[5]]), 1);
+    let decoded_dmbh = gaia_firmware_elf::decode_dmbh_v1(&dmbh).expect("decode boot.dmbh.bin");
+    assert_eq!(decoded_dmbh.active_slot, gaia_firmware_elf::BootSlot::A);
+    assert_eq!(
+        decoded_dmbh.state,
+        gaia_firmware_elf::BootSlotState::Confirmed
+    );
+    assert_eq!(decoded_dmbh.max_boot_attempts, 3);
+    assert_eq!(decoded_dmbh.stable_frames_required, 150);
+    assert_eq!(
+        decoded_dmbh.confirmed_image_crc32c,
+        gaia_firmware_elf::crc32c(&target_app)
+    );
+
     // Prove the 24 KiB ESP-IDF NVS v2 partition is stitched byte-for-byte at 0x9000
-    // inside flash-image.bin and its embedded 128 B DMCA blob extracts cleanly!
+    // inside flash-image.bin and both its embedded 128 B DMCA and 64 B DMBH blobs extract cleanly!
     let nvs_bin = std::fs::read(&out_a["mcu.nvs_bin"]).expect("read nvs_bin");
     assert_eq!(nvs_bin.len(), 24576);
     let flash_img = std::fs::read(&out_a["mcu.flash_image"]).expect("read flash_image");
@@ -11574,6 +11599,12 @@ partition_spec = '''{part_spec}'''
             .entries
             .get(&("factory".into(), "calib_dmca".into())),
         Some(&gaia_firmware_elf::NvsValue::Blob(dmca))
+    );
+    assert_eq!(
+        decoded_nvs
+            .entries
+            .get(&("factory".into(), "boot_dmbh".into())),
+        Some(&gaia_firmware_elf::NvsValue::Blob(dmbh))
     );
 
     let oav: serde_json::Value = serde_json::from_slice(
@@ -11591,18 +11622,20 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (15/15)"), "{html}");
+    assert!(html.contains("POLICY PASS (16/16)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
     assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
-    assert!(html.contains("NVS: PASS (6 pages, 5 entries, 24576 (24.0 KiB))"));
+    assert!(html.contains("NVS: PASS (6 pages, 6 entries, 24576 (24.0 KiB))"));
     assert!(html.contains("FLEET: PASS (1 targets, 1 arch, MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(
         html.contains(&format!("SEAL: PASS (root {}, 7 leaves)", &seal_root[..12])),
         "{html}"
     );
     assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
+    assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
+    assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
     assert!(html.contains("Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate"));
     assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
     assert!(html.contains(seal_root));
@@ -13848,4 +13881,359 @@ recipe = "quad-gate-proof"
         "{}",
         String::from_utf8_lossy(&res.stderr)
     );
+}
+
+#[test]
+fn boot_health_pack_embeds_in_nvs_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let app_bytes: Vec<u8> = (0..16384u32)
+        .map(|i| ((i.wrapping_mul(37) ^ (i >> 5)) & 0xFF) as u8)
+        .collect();
+    std::fs::write(files_dir.join("app.bin"), &app_bytes).expect("w app");
+    std::fs::write(
+        files_dir.join("calib.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "camera_id": 0,
+            "seq": 2,
+            "source": "factory",
+            "width": 640,
+            "height": 480,
+            "fx": 620.0,
+            "fy": 620.0,
+            "cx": 320.0,
+            "cy": 240.0,
+            "k1": -0.02,
+            "k2": 0.005,
+            "p1": 0.0001,
+            "p2": -0.0001,
+            "k3": 0.0,
+            "reproj_err_px": 0.14
+        }))
+        .expect("calib json"),
+    )
+    .expect("w calib");
+    std::fs::write(
+        files_dir.join("nvs.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "namespace": "factory",
+            "entries": [
+                { "key": "device_role", "type": "str", "value": "vision-node" },
+                { "key": "hw_rev", "type": "u8", "value": 2 }
+            ]
+        }))
+        .expect("nvs json"),
+    )
+    .expect("w nvs");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/boot-nvs-proof.toml"),
+        r#"version = 1
+name = "boot-nvs-proof"
+description = "Standalone boot-health-pack + nvs-pack + fleet-policy proof."
+
+[stages]
+pick_app = "gaia.tree.pick"
+art_app = "gaia.tree.artifact"
+pick_calib = "gaia.tree.pick"
+art_calib = "gaia.tree.artifact"
+pick_nvs = "gaia.tree.pick"
+art_nvs = "gaia.tree.artifact"
+calib = "gaia.report.mcu-calib-gate"
+boot_pack = "gaia.firmware.boot-health-pack"
+boot_verify = "gaia.check.boot-health-pack"
+nvs_pack = "gaia.firmware.nvs-pack"
+nvs_verify = "gaia.check.nvs-pack"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_app.path" = "app.bin"
+"art_app.kind" = "bin"
+"pick_calib.path" = "calib.json"
+"art_calib.kind" = "report"
+"pick_nvs.path" = "nvs.json"
+"art_nvs.kind" = "report"
+"calib.max_reproj_err_milli_px" = 500
+"calib.max_fov_deg" = 160
+"calib.max_focal_ratio_x100" = 110
+"nvs_pack.partition_size_bytes" = 24576
+"policy.product" = "boot-nvs-proof"
+"policy.required_formats" = "gaia.boot-health-pack-verify,gaia.nvs-pack-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_app.tree"
+to = "art_app.tree"
+
+[[connects]]
+from = "pick_calib.tree"
+to = "art_calib.tree"
+
+[[connects]]
+from = "pick_nvs.tree"
+to = "art_nvs.tree"
+
+[[connects]]
+from = "art_calib.artifact"
+to = "calib.calibration_json"
+
+[[connects]]
+from = "art_app.artifact"
+to = "boot_pack.app_image"
+
+[[connects]]
+from = "boot_pack.blob"
+to = "boot_verify.blob"
+
+[[connects]]
+from = "boot_pack.report"
+to = "boot_verify.manifest"
+
+[[connects]]
+from = "art_app.artifact"
+to = "boot_verify.app_image"
+
+[[connects]]
+from = "calib.blob"
+to = "nvs_pack.calib_dmca_bin"
+
+[[connects]]
+from = "boot_pack.blob"
+to = "nvs_pack.boot_dmbh_bin"
+
+[[connects]]
+from = "art_nvs.artifact"
+to = "nvs_pack.kv_manifest"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "nvs_verify.nvs_bin"
+
+[[connects]]
+from = "nvs_pack.report"
+to = "nvs_verify.manifest"
+
+[[connects]]
+from = "calib.blob"
+to = "nvs_verify.calib_dmca_bin"
+
+[[connects]]
+from = "boot_pack.blob"
+to = "nvs_verify.boot_dmbh_bin"
+
+[[connects]]
+from = "boot_verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "nvs_verify.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick_app.tree", "pick_calib.tree", "pick_nvs.tree"]
+
+[outputs]
+calib_blob = "calib.blob"
+boot_blob = "boot_pack.blob"
+boot_report = "boot_pack.report"
+boot_summary = "boot_pack.summary"
+boot_verify = "boot_verify.report"
+nvs_bin = "nvs_pack.bin"
+nvs_report = "nvs_pack.report"
+nvs_verify = "nvs_verify.report"
+policy = "policy.report"
+
+[parameters.initial_slot]
+type = "string"
+default = "B"
+sets = ["boot_pack.initial_slot"]
+
+[parameters.max_boot_attempts]
+type = "int"
+default = 4
+sets = ["boot_pack.max_boot_attempts"]
+
+[parameters.stable_frames_required]
+type = "int"
+default = 240
+sets = ["boot_pack.stable_frames_required"]
+"#,
+    )
+    .expect("w recipe");
+
+    let write_product = |slot: &str, max_att: i64, stable_frames: i64| {
+        std::fs::write(
+            root.join("product.toml"),
+            format!(
+                r#"version = 1
+name = "boot-nvs-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "boot-nvs-proof"
+
+[images.settings]
+initial_slot = "{slot}"
+max_boot_attempts = {max_att}
+stable_frames_required = {stable_frames}
+"#
+            ),
+        )
+        .expect("w product");
+    };
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Cross-store reproducibility with non-default slot B, 4 attempts, 240 frames under PATH="".
+    write_product("B", 4, 240);
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "boot-nvs-proof failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in [
+        "mcu.boot_blob",
+        "mcu.boot_report",
+        "mcu.boot_summary",
+        "mcu.boot_verify",
+        "mcu.nvs_bin",
+        "mcu.nvs_report",
+        "mcu.nvs_verify",
+        "mcu.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    let dmca = std::fs::read(&ma["mcu.calib_blob"]).expect("read calib_blob");
+    let dmbh = std::fs::read(&ma["mcu.boot_blob"]).expect("read boot_blob");
+    let nvs = std::fs::read(&ma["mcu.nvs_bin"]).expect("read nvs_bin");
+    assert_eq!(dmbh.len(), 64);
+    let rec = gaia_firmware_elf::decode_dmbh_v1(&dmbh).expect("decode dmbh");
+    assert_eq!(rec.active_slot, gaia_firmware_elf::BootSlot::B);
+    assert_eq!(rec.state, gaia_firmware_elf::BootSlotState::Confirmed);
+    assert_eq!(rec.max_boot_attempts, 4);
+    assert_eq!(rec.stable_frames_required, 240);
+    assert_eq!(
+        rec.confirmed_image_crc32c,
+        gaia_firmware_elf::crc32c(&app_bytes)
+    );
+
+    let parsed_nvs = gaia_firmware_elf::parse_and_verify_nvs_v2(&nvs).expect("parse nvs");
+    assert_eq!(
+        parsed_nvs
+            .entries
+            .get(&("factory".into(), "calib_dmca".into())),
+        Some(&gaia_firmware_elf::NvsValue::Blob(dmca))
+    );
+    assert_eq!(
+        parsed_nvs
+            .entries
+            .get(&("factory".into(), "boot_dmbh".into())),
+        Some(&gaia_firmware_elf::NvsValue::Blob(dmbh.clone()))
+    );
+
+    let boot_manifest_bytes = std::fs::read(&ma["mcu.boot_report"]).expect("read boot_report");
+    let boot_manifest_json: serde_json::Value =
+        serde_json::from_slice(&boot_manifest_bytes).expect("parse boot_report");
+    gaia_report::reject_forbidden_min_keys(&boot_manifest_json, "")
+        .expect("boot-health-pack manifest must have zero min keys");
+
+    // 2. Fail-closed on invalid slot (`C`).
+    write_product("C", 3, 150);
+    let res = run(&root.join("store-bad-slot"));
+    assert!(!res.status.success(), "invalid slot C must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("invalid `initial_slot`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 3. Fail-closed on zero max_boot_attempts.
+    write_product("A", 0, 150);
+    let res = run(&root.join("store-zero-att"));
+    assert!(!res.status.success(), "max_boot_attempts=0 must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("`max_boot_attempts` must be >= 1"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed offline verifier proofs: 1-bit flip, wrong app image, forbidden `min` key.
+    let mut flipped = dmbh.clone();
+    flipped[15] ^= 0x01;
+    let err = gaia_firmware_elf::verify_boot_health_pack_bytes(
+        &flipped,
+        &boot_manifest_bytes,
+        &app_bytes,
+    )
+    .expect_err("1-bit flip must fail CRC-32C");
+    assert!(err.contains("CRC-32C mismatch"), "{err}");
+
+    let mut wrong_app = app_bytes.clone();
+    wrong_app[42] ^= 0x80;
+    let err =
+        gaia_firmware_elf::verify_boot_health_pack_bytes(&dmbh, &boot_manifest_bytes, &wrong_app)
+            .expect_err("mismatched app image must fail");
+    assert!(err.contains("confirmed_image_crc32c"), "{err}");
+
+    let mut bad_min = boot_manifest_json;
+    bad_min["min_boot_attempts"] = serde_json::json!(1);
+    let err = gaia_firmware_elf::verify_boot_health_pack_bytes(
+        &dmbh,
+        &serde_json::to_vec(&bad_min).expect("s"),
+        &app_bytes,
+    )
+    .expect_err("forbidden min key must fail");
+    assert!(err.contains("forbidden `min`"), "{err}");
 }

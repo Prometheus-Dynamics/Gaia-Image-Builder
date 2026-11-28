@@ -25,33 +25,37 @@
 #     (offline `GSPD` v1 delta applier & round-trip byte-exact SHA-256 verification gate)
 # 10. `gaia.report.mcu-calib-gate` + `gaia.check.mcu-calib-gate`
 #     (factory camera calibration validator & 128 B `DMCA` v1 NVS blob generator)
-# 11. `gaia.firmware.nvs-pack` + `gaia.check.nvs-pack`
-#     (ESP-IDF NVS v2 24 KiB partition binary embedding `calib.dmca.bin` + KV metadata,
-#      stitched directly into `flash-image-compose`'s `nvs` partition at `0x9000`)
-# 12. `gaia.report.mcu-fleet-manifest` + `gaia.check.mcu-fleet-manifest`
+# 11. `gaia.firmware.boot-health-pack` + `gaia.check.boot-health-pack`
+#     (64 B LE `DMBH` v1 factory A/B OTA boot-health blob bound to candidate `app.bin`
+#      via Castagnoli CRC-32C + fail-closed offline verifier)
+# 12. `gaia.firmware.nvs-pack` + `gaia.check.nvs-pack`
+#     (ESP-IDF NVS v2 24 KiB partition binary embedding `calib.dmca.bin` + `boot.dmbh.bin`
+#      + KV metadata, stitched directly into `flash-image-compose`'s `nvs` partition at `0x9000`)
+# 13. `gaia.report.mcu-fleet-manifest` + `gaia.check.mcu-fleet-manifest`
 #     (cross-architecture factory release index with Flash/SRAM/PSRAM headroom,
 #      app/factory/NVS/OTA SHA-256s, MAX us / floor FPS, DMCA CRC-32C, zero `min`)
-# 13. `gaia.firmware.release-merkle-seal` + `gaia.check.release-merkle-seal`
+# 14. `gaia.firmware.release-merkle-seal` + `gaia.check.release-merkle-seal`
 #     (domain-separated SHA-256 binary Merkle tree sealing fleet-manifest.json,
 #      flash-image.bin, ota-delta.gspd, nvs.bin, calib.dmca.bin, partitions.bin,
 #      and assets.bin into one 64-hex `merkle_root_sha256` with per-leaf proofs)
-# 14. `gaia.report.mcu-quad-stability-gate` + `gaia.check.mcu-quad-stability-gate`
+# 15. `gaia.report.mcu-quad-stability-gate` + `gaia.check.mcu-quad-stability-gate`
 #     (quad corner-stability jitter, opposite-side trapezoid skew, 3D pose-flip &
 #      corner-drift factory quality gate; strictly rejects `min` keys)
-# 15. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 16. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 16. `gaia.check.fleet-policy` (unified 15-gate compliance scorecard)
-# 17. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 17. `gaia.check.fleet-policy` (unified 16-gate compliance scorecard)
+# 18. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
-#     ESP-IDF NVS v2 provisioning partition card, multi-arch MCU fleet release matrix,
-#     SHA-256 Merkle release bundle seal, and quad corner-stability & pose-flip card)
+#     64 B DMBH v1 factory A/B boot-health card, ESP-IDF NVS v2 provisioning partition
+#     card, multi-arch MCU fleet release matrix, SHA-256 Merkle release bundle seal,
+#     and quad corner-stability & pose-flip card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, mcu-quad-stability-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 15 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 16 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -86,6 +90,8 @@ mcu_latency_gate = "gaia.report.mcu-latency-gate"
 mcu_latency_verify = "gaia.check.mcu-latency-gate"
 mcu_calib_gate = "gaia.report.mcu-calib-gate"
 mcu_calib_verify = "gaia.check.mcu-calib-gate"
+boot_health_pack = "gaia.firmware.boot-health-pack"
+boot_health_verify = "gaia.check.boot-health-pack"
 nvs_pack = "gaia.firmware.nvs-pack"
 nvs_verify = "gaia.check.nvs-pack"
 flash_compose = "gaia.firmware.flash-image-compose"
@@ -227,8 +233,28 @@ from = "mcu_calib_gate.blob"
 to = "mcu_calib_verify.blob"
 
 [[connects]]
+from = "art_app.artifact"
+to = "boot_health_pack.app_image"
+
+[[connects]]
+from = "boot_health_pack.blob"
+to = "boot_health_verify.blob"
+
+[[connects]]
+from = "boot_health_pack.report"
+to = "boot_health_verify.manifest"
+
+[[connects]]
+from = "art_app.artifact"
+to = "boot_health_verify.app_image"
+
+[[connects]]
 from = "mcu_calib_gate.blob"
 to = "nvs_pack.calib_dmca_bin"
+
+[[connects]]
+from = "boot_health_pack.blob"
+to = "nvs_pack.boot_dmbh_bin"
 
 [[connects]]
 from = "art_nvs_kv.artifact"
@@ -245,6 +271,10 @@ to = "nvs_verify.manifest"
 [[connects]]
 from = "mcu_calib_gate.blob"
 to = "nvs_verify.calib_dmca_bin"
+
+[[connects]]
+from = "boot_health_pack.blob"
+to = "nvs_verify.boot_dmbh_bin"
 
 [[connects]]
 from = "art_boot.artifact"
@@ -527,6 +557,10 @@ from = "mcu_quad_verify.report"
 to = "policy.gates14"
 
 [[connects]]
+from = "boot_health_verify.report"
+to = "policy.gates15"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -582,6 +616,10 @@ to = "release_html.release_merkle_seal"
 from = "mcu_quad_gate.report"
 to = "release_html.mcu_quad_stability_gate"
 
+[[connects]]
+from = "boot_health_pack.report"
+to = "release_html.boot_health_pack"
+
 [inputs]
 source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "web_bundle.assets"]
 
@@ -612,6 +650,10 @@ calib_gate_report = "mcu_calib_gate.report"
 calib_gate_summary = "mcu_calib_gate.summary"
 calib_dmca_bin = "mcu_calib_gate.blob"
 calib_gate_verify = "mcu_calib_verify.report"
+boot_dmbh_bin = "boot_health_pack.blob"
+boot_health_manifest = "boot_health_pack.report"
+boot_health_summary = "boot_health_pack.summary"
+boot_health_verify = "boot_health_verify.report"
 nvs_bin = "nvs_pack.bin"
 nvs_manifest = "nvs_pack.report"
 nvs_summary = "nvs_pack.summary"
@@ -985,9 +1027,27 @@ default = true
 description = "When true, any quad corner jitter, skew, pose-flip, or drift violation fails gaia.report.mcu-quad-stability-gate."
 sets = ["mcu_quad_gate.fail_on_violation"]
 
+[parameters.boot_initial_slot]
+type = "string"
+default = "A"
+description = "Initial confirmed A/B partition slot encoded into boot.dmbh.bin (`A` or `B`)."
+sets = ["boot_health_pack.initial_slot"]
+
+[parameters.boot_max_attempts]
+type = "int"
+default = 3
+description = "Maximum failed boot attempts before automatic A/B rollback (1..=255)."
+sets = ["boot_health_pack.max_boot_attempts"]
+
+[parameters.boot_stable_frames_required]
+type = "int"
+default = 150
+description = "Consecutive fault-free frames required before confirming a pending OTA slot (>= 1)."
+sets = ["boot_health_pack.stable_frames_required"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

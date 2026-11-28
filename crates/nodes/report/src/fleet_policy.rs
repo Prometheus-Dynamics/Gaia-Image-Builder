@@ -40,6 +40,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.bench-compare",
     "gaia.bench-trend",
     "gaia.bloat-diff",
+    "gaia.boot-health-pack",
+    "gaia.boot-health-pack-verify",
     "gaia.calibration-bundle-verify",
     "gaia.cargo-sbom-diff",
     "gaia.clip-bundle-verify",
@@ -1580,6 +1582,61 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.boot-health-pack" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let slot = val
+                    .get("active_slot")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let state = val.get("state").and_then(Value::as_str).unwrap_or("?");
+                let crc = val
+                    .get("confirmed_image_crc32c")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                (
+                    PolicyGateStatus::Pass,
+                    format!("slot {slot} ({state}), 64 B DMBH, app crc={crc}"),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                (PolicyGateStatus::Fail, "pass/verified=false".into())
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.boot-health-pack-verify" => match (
+            val.get("verified").and_then(Value::as_bool),
+            val.get("app_crc32c_exact").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let slot = val
+                    .get("active_slot")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let state = val.get("state").and_then(Value::as_str).unwrap_or("?");
+                let crc = val
+                    .get("confirmed_image_crc32c")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                (
+                    PolicyGateStatus::Pass,
+                    format!("slot {slot} ({state}) verified, app crc={crc} exact"),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => (
+                PolicyGateStatus::Fail,
+                "verified/app_crc32c_exact=false".into(),
+            ),
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` / `app_crc32c_exact` field".into(),
             ),
         },
         "gaia.ota-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {

@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 19;
+const RECIPE_VERSION: u32 = 20;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -214,6 +214,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_fleet_manifest: Option<&'a Value>,
     pub release_merkle_seal: Option<&'a Value>,
     pub mcu_quad_stability_gate: Option<&'a Value>,
+    pub boot_health_pack: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -679,6 +680,28 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">QUAD: {txt} (jitter {}px, skew {}%, {flips} flips)</span> ",
             escape_html(&crate::mcu_quad_stability_gate::fmt_mpx_2dp(jitter)),
             escape_html(&crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(skew))
+        );
+    }
+    if let Some(boot) = inputs.boot_health_pack {
+        let ok = boot.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && boot
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let slot = boot
+            .get("active_slot")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let sz = boot
+            .get("blob_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">BOOT: {txt} (slot {}, {sz} B DMBH)</span> ",
+            escape_html(slot)
         );
     }
     out.push_str("</div></header>\n");
@@ -3030,6 +3053,102 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6v) Factory A/B OTA Boot-Health Blob (`gaia.boot-health-pack` v1)
+    if let Some(boot) = inputs.boot_health_pack {
+        let ok = boot.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && boot
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let magic = boot.get("magic").and_then(Value::as_str).unwrap_or("DMBH");
+        let wver = boot
+            .get("wire_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let bsz = boot
+            .get("blob_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let slot = boot
+            .get("active_slot")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let state = boot.get("state").and_then(Value::as_str).unwrap_or("-");
+        let seq = boot.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let att = boot
+            .get("boot_attempts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max_att = boot
+            .get("max_boot_attempts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sframes = boot
+            .get("stable_frames_required")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let reset = boot
+            .get("last_reset_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let rb = boot
+            .get("rollback_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let app_sz = boot
+            .get("app_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let app_crc = boot
+            .get("confirmed_image_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let app_sha = boot
+            .get("app_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let blob_crc = boot
+            .get("blob_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let blob_sha = boot
+            .get("blob_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Factory A/B OTA Boot-Health Blob (<code>gaia.boot-health-pack</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Wire: <code>{}</code> v{wver} ({bsz} B LE) | Slot: <code>{}</code> (<code>{}</code>) | Seq: {seq} | Attempts: {att}/{max_att} | Stable frames required: {sframes} | Reset: <code>{}</code> | Rollbacks: {rb}</p>",
+            escape_html(magic),
+            escape_html(slot),
+            escape_html(state),
+            escape_html(reset)
+        );
+        out.push_str("<table><thead><tr><th>Field</th><th>Value</th></tr></thead><tbody>\n");
+        let _ = writeln!(
+            out,
+            "<tr><td>Confirmed App Image</td><td>{} &middot; CRC-32C <code>{}</code> &middot; SHA-256 <code>{}</code></td></tr>",
+            escape_html(&fmt_bytes(app_sz)),
+            escape_html(app_crc),
+            escape_html(short_sha(app_sha))
+        );
+        let _ = writeln!(
+            out,
+            "<tr><td>DMBH v1 Blob (<code>boot.dmbh.bin</code>)</td><td>{bsz} B &middot; CRC-32C <code>{}</code> &middot; SHA-256 <code>{}</code></td></tr>",
+            escape_html(blob_crc),
+            escape_html(short_sha(blob_sha))
+        );
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3086,7 +3205,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         nvs_pack,
         mcu_fleet_manifest,
         release_merkle_seal,
-        mcu_quad_stability_gate
+        mcu_quad_stability_gate,
+        boot_health_pack
     ),
     outputs(html)
 )]
@@ -3121,6 +3241,7 @@ pub fn report_release_html(
     mcu_fleet_manifest: Option<&Artifact>,
     release_merkle_seal: Option<&Artifact>,
     mcu_quad_stability_gate: Option<&Artifact>,
+    boot_health_pack: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3165,6 +3286,7 @@ pub fn report_release_html(
     let mcu_fleet_obj = opt_obj("mcu_fleet_manifest", mcu_fleet_manifest)?;
     let merkle_seal_obj = opt_obj("release_merkle_seal", release_merkle_seal)?;
     let quad_stab_obj = opt_obj("mcu_quad_stability_gate", mcu_quad_stability_gate)?;
+    let boot_health_obj = opt_obj("boot_health_pack", boot_health_pack)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3247,6 +3369,9 @@ pub fn report_release_html(
     }
     if let Some(o) = quad_stab_obj {
         key = key.input("mcu_quad_stability_gate", o.digest);
+    }
+    if let Some(o) = boot_health_obj {
+        key = key.input("boot_health_pack", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3771,6 +3896,11 @@ pub fn report_release_html(
                 crate::mcu_quad_stability_gate::reject_quad_forbidden_min_keys(quad, "")
                     .map_err(fail)?;
             }
+            let boot_health_val =
+                load_checked_json("boot_health_pack", boot_health_obj, "gaia.boot-health-pack")?;
+            if let Some(ref bh) = boot_health_val {
+                crate::mcu_latency_gate::reject_forbidden_min_keys(bh, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3811,6 +3941,7 @@ pub fn report_release_html(
                 mcu_fleet_manifest: mcu_fleet_val.as_ref(),
                 release_merkle_seal: merkle_seal_val.as_ref(),
                 mcu_quad_stability_gate: quad_stab_val.as_ref(),
+                boot_health_pack: boot_health_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -4261,6 +4392,30 @@ mod tests {
                     "passed": true
                 }]
             })),
+            boot_health_pack: Some(&json!({
+                "format": "gaia.boot-health-pack",
+                "version": 1,
+                "pass": true,
+                "verified": true,
+                "magic": "DMBH",
+                "wire_version": 1,
+                "blob_file": "boot.dmbh.bin",
+                "blob_size_bytes": 64,
+                "seq": 0,
+                "active_slot": "A",
+                "state": "confirmed",
+                "boot_attempts": 0,
+                "max_boot_attempts": 3,
+                "last_reset_reason": "power_on",
+                "rollback_count": 0,
+                "stable_frames_required": 150,
+                "app_size_bytes": 16384,
+                "app_sha256": "12".repeat(32),
+                "confirmed_image_crc32c": "89abcdef",
+                "pending_image_crc32c": "00000000",
+                "blob_crc32c": "76543210",
+                "blob_sha256": "34".repeat(32)
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -4281,6 +4436,10 @@ mod tests {
         assert!(html.contains("FLEET: PASS (2 targets, 2 arch, MAX 20000 us, FLOOR 50.0 FPS)"));
         assert!(html.contains("SEAL: PASS (root fefefefefefe, 7 leaves)"));
         assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
+        assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
+        assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
+        assert!(html.contains("89abcdef"));
+        assert!(html.contains("76543210"));
         assert!(html.contains("Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate"));
         assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
         assert!(html.contains("Multi-Architecture MCU Fleet Release Matrix"));
@@ -4429,6 +4588,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

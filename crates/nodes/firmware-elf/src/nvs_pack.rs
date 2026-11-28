@@ -187,6 +187,14 @@ pub struct NvsPackManifest {
     pub calib_dmca_size_bytes: usize,
     pub calib_dmca_crc32c: String,
     pub calib_dmca_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_dmbh_size_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_dmbh_crc32c: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_dmbh_sha256: Option<String>,
     pub nvs_sha256: String,
     pub nvs_crc32c: String,
     pub entries: Vec<NvsPackedEntrySummary>,
@@ -200,8 +208,12 @@ pub struct NvsPackVerifyReport {
     pub pass: bool,
     pub verified: bool,
     pub calib_roundtrip_exact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_roundtrip_exact: Option<bool>,
     pub namespace: String,
     pub calib_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_key: Option<String>,
     pub partition_size_bytes: usize,
     pub page_count: usize,
     pub active_pages: usize,
@@ -209,6 +221,8 @@ pub struct NvsPackVerifyReport {
     pub empty_spare_pages: usize,
     pub entry_count: usize,
     pub calib_dmca_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_dmbh_sha256: Option<String>,
     pub nvs_sha256: String,
     pub nvs_crc32c: String,
     pub manifest_sha256: String,
@@ -848,7 +862,43 @@ pub fn pack_nvs_v2_partition(
     calib_dmca_bin: &[u8],
     partition_size_bytes: usize,
 ) -> Result<(Vec<u8>, NvsPackManifest, String), String> {
+    pack_nvs_v2_partition_with_boot(spec, calib_dmca_bin, None, partition_size_bytes)
+}
+
+/// Packs an [`NvsProvisionSpec`] plus optional `64 B` `DMBH` v1 boot-health blob
+/// (embedded under NVS key `boot_dmbh` alongside `calib_dmca`) into a
+/// spec-compliant ESP-IDF NVS v2 partition binary.
+pub fn pack_nvs_v2_partition_with_boot(
+    spec: &NvsProvisionSpec,
+    calib_dmca_bin: &[u8],
+    boot_dmbh_bin: Option<&[u8]>,
+    partition_size_bytes: usize,
+) -> Result<(Vec<u8>, NvsPackManifest, String), String> {
     let calib_crc = validate_dmca_blob(calib_dmca_bin)?;
+    let mut kv = spec.kv.clone();
+    let (boot_key, boot_dmbh_size_bytes, boot_dmbh_crc32c, boot_dmbh_sha256) =
+        if let Some(boot_bytes) = boot_dmbh_bin {
+            crate::boot_health_pack::decode_dmbh_v1(boot_bytes)?;
+            let bkey = "boot_dmbh".to_string();
+            if bkey == spec.calib_key {
+                return Err("`boot_dmbh` key collides with `calib_key`".into());
+            }
+            if kv
+                .insert(bkey.clone(), NvsValue::Blob(boot_bytes.to_vec()))
+                .is_some()
+            {
+                return Err("duplicate NVS key `boot_dmbh` in kv_manifest".into());
+            }
+            let bcrc = crc32c(&boot_bytes[..crate::boot_health_pack::DMBH_BLOB_PAYLOAD_LEN]);
+            (
+                Some(bkey),
+                Some(boot_bytes.len()),
+                Some(fmt_crc32(bcrc)),
+                Some(Digest::of_bytes(boot_bytes).hex()),
+            )
+        } else {
+            (None, None, None, None)
+        };
     let part_size = if partition_size_bytes == 0 {
         NVS_DEFAULT_PARTITION_SIZE
     } else {
@@ -868,8 +918,8 @@ pub fn pack_nvs_v2_partition(
     ns_data[0] = ns_id;
     writer.write_primitive(0, NVS_TYPE_U8, &spec.namespace, ns_data)?;
 
-    let mut entry_summaries = Vec::with_capacity(spec.kv.len());
-    for (key, val) in &spec.kv {
+    let mut entry_summaries = Vec::with_capacity(kv.len());
+    for (key, val) in &kv {
         validate_nvs_name("key", key)?;
         match val {
             NvsValue::U8(v) => {
@@ -948,6 +998,10 @@ pub fn pack_nvs_v2_partition(
         calib_dmca_size_bytes: calib_dmca_bin.len(),
         calib_dmca_crc32c: fmt_crc32(calib_crc),
         calib_dmca_sha256,
+        boot_key,
+        boot_dmbh_size_bytes,
+        boot_dmbh_crc32c,
+        boot_dmbh_sha256,
         nvs_sha256,
         nvs_crc32c,
         entries: entry_summaries,
@@ -1302,6 +1356,17 @@ pub fn verify_nvs_pack_bytes(
     manifest_bytes: &[u8],
     expected_calib_dmca: &[u8],
 ) -> Result<NvsPackVerifyReport, String> {
+    verify_nvs_pack_bytes_with_boot(nvs_bytes, manifest_bytes, expected_calib_dmca, None)
+}
+
+/// Fail-closed verifier for `nvs.bin` + `nvs-pack.json` + `calib.dmca.bin` +
+/// optional `boot.dmbh.bin`.
+pub fn verify_nvs_pack_bytes_with_boot(
+    nvs_bytes: &[u8],
+    manifest_bytes: &[u8],
+    expected_calib_dmca: &[u8],
+    expected_boot_dmbh: Option<&[u8]>,
+) -> Result<NvsPackVerifyReport, String> {
     validate_dmca_blob(expected_calib_dmca)?;
     let raw_val: Value = serde_json::from_slice(manifest_bytes)
         .map_err(|e| format!("parsing {MANIFEST_FILE}: {e}"))?;
@@ -1362,14 +1427,58 @@ pub fn verify_nvs_pack_bytes(
         return Err("nvs-pack.json calib_dmca_sha256 does not match calib_dmca_bin".into());
     }
 
+    let (boot_roundtrip_exact, boot_key_out, boot_sha_out) = if let Some(expected_boot) =
+        expected_boot_dmbh
+    {
+        crate::boot_health_pack::decode_dmbh_v1(expected_boot)?;
+        let bkey = manifest
+            .boot_key
+            .clone()
+            .ok_or_else(|| "nvs-pack.json missing `boot_key` for boot_dmbh_bin".to_string())?;
+        let extracted_b = decoded
+            .entries
+            .get(&(manifest.namespace.clone(), bkey.clone()))
+            .ok_or_else(|| {
+                format!(
+                    "nvs.bin missing boot-health blob `{}/{}`",
+                    manifest.namespace, bkey
+                )
+            })?;
+        let NvsValue::Blob(b_blob) = extracted_b else {
+            return Err(format!(
+                "nvs.bin key `{}/{}` is not a blob",
+                manifest.namespace, bkey
+            ));
+        };
+        if b_blob.as_slice() != expected_boot {
+            return Err(format!(
+                "extracted NVS blob `{}/{}` does not match expected boot_dmbh_bin byte-for-byte",
+                manifest.namespace, bkey
+            ));
+        }
+        let boot_sha = Digest::of_bytes(expected_boot).hex();
+        if manifest.boot_dmbh_sha256.as_deref() != Some(boot_sha.as_str()) {
+            return Err("nvs-pack.json boot_dmbh_sha256 does not match boot_dmbh_bin".into());
+        }
+        (Some(true), Some(bkey), Some(boot_sha))
+    } else {
+        (
+            None,
+            manifest.boot_key.clone(),
+            manifest.boot_dmbh_sha256.clone(),
+        )
+    };
+
     Ok(NvsPackVerifyReport {
         format: NVS_PACK_VERIFY_FORMAT.into(),
         version: NVS_PACK_VERIFY_VERSION,
         pass: true,
         verified: true,
         calib_roundtrip_exact: true,
+        boot_roundtrip_exact,
         namespace: manifest.namespace,
         calib_key: manifest.calib_key,
+        boot_key: boot_key_out,
         partition_size_bytes: nvs_bytes.len(),
         page_count: decoded.page_count,
         active_pages: decoded.active_pages,
@@ -1377,6 +1486,7 @@ pub fn verify_nvs_pack_bytes(
         empty_spare_pages: decoded.empty_spare_pages,
         entry_count: decoded.entries.len(),
         calib_dmca_sha256: calib_sha,
+        boot_dmbh_sha256: boot_sha_out,
         nvs_sha256: got_sha,
         nvs_crc32c: got_crc,
         manifest_sha256: Digest::of_bytes(manifest_bytes).hex(),
@@ -1386,7 +1496,13 @@ pub fn verify_nvs_pack_bytes(
 /// Pure-Rust zero-external-tool ESP-IDF NVS v2 partition image packer.
 #[node(
     id = "gaia.firmware.nvs-pack",
-    inputs(store, calib_dmca_bin, kv_manifest, partition_size_bytes),
+    inputs(
+        store,
+        calib_dmca_bin,
+        kv_manifest,
+        partition_size_bytes,
+        boot_dmbh_bin
+    ),
     outputs(bin, report, summary)
 )]
 pub fn firmware_nvs_pack(
@@ -1394,6 +1510,7 @@ pub fn firmware_nvs_pack(
     calib_dmca_bin: Artifact,
     kv_manifest: Artifact,
     partition_size_bytes: u64,
+    boot_dmbh_bin: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<(Artifact, Artifact, Artifact), StepError> {
     let store = Store::open(store).map_err(StepError::store(PACK_NAME))?;
@@ -1407,19 +1524,29 @@ pub fn firmware_nvs_pack(
         .object
         .object_ref()
         .ok_or_else(|| fail("`kv_manifest` artifact is not in the store".into()))?;
+    let boot_obj = match boot_dmbh_bin {
+        Some(a) => Some(
+            a.object
+                .object_ref()
+                .ok_or_else(|| fail("`boot_dmbh_bin` artifact is not in the store".into()))?,
+        ),
+        None => None,
+    };
     let part_sz = usize::try_from(partition_size_bytes).map_err(|_| {
         fail(format!(
             "`partition_size_bytes` ({partition_size_bytes}) exceeds usize"
         ))
     })?;
 
-    let key = KeyBuilder::new(PACK_NAME, RECIPE_VERSION)
+    let mut key = KeyBuilder::new(PACK_NAME, RECIPE_VERSION)
         .config("partition_size_bytes", part_sz.to_string())
         .input("calib_dmca_bin", calib_obj.digest)
-        .input("kv_manifest", kv_obj.digest)
-        .finish();
+        .input("kv_manifest", kv_obj.digest);
+    if let Some(o) = boot_obj {
+        key = key.input("boot_dmbh_bin", o.digest);
+    }
 
-    let made = Step::new(&store, cx, PACK_NAME, key).look_up_or_make(
+    let made = Step::new(&store, cx, PACK_NAME, key.finish()).look_up_or_make(
         &[
             ("bin", Path::new(BIN_FILE)),
             ("report", Path::new(MANIFEST_FILE)),
@@ -1432,10 +1559,22 @@ pub fn firmware_nvs_pack(
             let kv_bytes =
                 std::fs::read(resolve_artifact_file(&store.path(&kv_obj)).map_err(fail)?)
                     .map_err(|e| fail(format!("reading kv_manifest: {e}")))?;
+            let boot_bytes = match boot_obj {
+                Some(o) => Some(
+                    std::fs::read(resolve_artifact_file(&store.path(&o)).map_err(fail)?)
+                        .map_err(|e| fail(format!("reading boot_dmbh_bin: {e}")))?,
+                ),
+                None => None,
+            };
 
             let spec = parse_nvs_kv_manifest(&kv_bytes, &calib_bytes).map_err(fail)?;
-            let (nvs_bin, manifest, md) =
-                pack_nvs_v2_partition(&spec, &calib_bytes, part_sz).map_err(fail)?;
+            let (nvs_bin, manifest, md) = pack_nvs_v2_partition_with_boot(
+                &spec,
+                &calib_bytes,
+                boot_bytes.as_deref(),
+                part_sz,
+            )
+            .map_err(fail)?;
             let json = serde_json::to_vec_pretty(&manifest)
                 .map_err(|e| fail(format!("serializing {MANIFEST_FILE}: {e}")))?;
 
@@ -1463,10 +1602,10 @@ pub fn firmware_nvs_pack(
 
 /// Fail-closed verifier node independently parsing `nvs.bin` page headers,
 /// entry bitmaps, entry/blob CRC-32s, and confirming byte-exact round-trip
-/// extraction of `calib_dmca_bin`.
+/// extraction of `calib_dmca_bin` (and optional `boot_dmbh_bin`).
 #[node(
     id = "gaia.check.nvs-pack",
-    inputs(store, nvs_bin, manifest, calib_dmca_bin),
+    inputs(store, nvs_bin, manifest, calib_dmca_bin, boot_dmbh_bin),
     outputs(report)
 )]
 pub fn check_nvs_pack(
@@ -1474,6 +1613,7 @@ pub fn check_nvs_pack(
     nvs_bin: Artifact,
     manifest: Artifact,
     calib_dmca_bin: Artifact,
+    boot_dmbh_bin: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(CHECK_NAME))?;
@@ -1491,14 +1631,24 @@ pub fn check_nvs_pack(
         .object
         .object_ref()
         .ok_or_else(|| fail("`calib_dmca_bin` artifact is not in the store".into()))?;
+    let boot_obj = match boot_dmbh_bin {
+        Some(a) => Some(
+            a.object
+                .object_ref()
+                .ok_or_else(|| fail("`boot_dmbh_bin` artifact is not in the store".into()))?,
+        ),
+        None => None,
+    };
 
-    let key = KeyBuilder::new(CHECK_NAME, RECIPE_VERSION)
+    let mut key = KeyBuilder::new(CHECK_NAME, RECIPE_VERSION)
         .input("nvs_bin", bin_obj.digest)
         .input("manifest", man_obj.digest)
-        .input("calib_dmca_bin", calib_obj.digest)
-        .finish();
+        .input("calib_dmca_bin", calib_obj.digest);
+    if let Some(o) = boot_obj {
+        key = key.input("boot_dmbh_bin", o.digest);
+    }
 
-    let made = Step::new(&store, cx, CHECK_NAME, key).look_up_or_make(
+    let made = Step::new(&store, cx, CHECK_NAME, key.finish()).look_up_or_make(
         &[("report", Path::new(VERIFY_FILE))],
         |work| {
             let nvs_bytes =
@@ -1510,8 +1660,21 @@ pub fn check_nvs_pack(
             let calib_bytes =
                 std::fs::read(resolve_artifact_file(&store.path(&calib_obj)).map_err(fail)?)
                     .map_err(|e| fail(format!("reading calib_dmca_bin: {e}")))?;
+            let boot_bytes = match boot_obj {
+                Some(o) => Some(
+                    std::fs::read(resolve_artifact_file(&store.path(&o)).map_err(fail)?)
+                        .map_err(|e| fail(format!("reading boot_dmbh_bin: {e}")))?,
+                ),
+                None => None,
+            };
 
-            let ver = verify_nvs_pack_bytes(&nvs_bytes, &man_bytes, &calib_bytes).map_err(fail)?;
+            let ver = verify_nvs_pack_bytes_with_boot(
+                &nvs_bytes,
+                &man_bytes,
+                &calib_bytes,
+                boot_bytes.as_deref(),
+            )
+            .map_err(fail)?;
             let json = serde_json::to_vec_pretty(&ver)
                 .map_err(|e| fail(format!("serializing {VERIFY_FILE}: {e}")))?;
             write_file_0644(&work.dir().join(VERIFY_FILE), &json).map_err(fail)
@@ -1593,11 +1756,12 @@ mod tests {
                 c_art.clone(),
                 k_art,
                 NVS_DEFAULT_PARTITION_SIZE as u64,
+                None,
                 &Ctx::new(),
             )
             .expect("pack");
-            let ver =
-                check_nvs_pack(sp, bin.clone(), rep.clone(), c_art, &Ctx::new()).expect("verify");
+            let ver = check_nvs_pack(sp, bin.clone(), rep.clone(), c_art, None, &Ctx::new())
+                .expect("verify");
             (bin, rep, md, ver)
         };
 

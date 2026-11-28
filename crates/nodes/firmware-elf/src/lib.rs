@@ -6,6 +6,7 @@
 //! Works across bare-metal MCU architectures without requiring `objcopy` or
 //! vendor flashing tools.
 
+pub mod boot_health_pack;
 pub mod convert;
 pub mod elf_repro;
 pub mod esp_merged;
@@ -24,6 +25,14 @@ pub mod partition_table;
 pub mod release_merkle_seal;
 pub mod verify;
 
+pub use boot_health_pack::{
+    BOOT_HEALTH_PACK_FORMAT, BOOT_HEALTH_PACK_VERIFY_FORMAT, BOOT_HEALTH_PACK_VERIFY_VERSION,
+    BOOT_HEALTH_PACK_VERSION, BootHealthPackManifest, BootHealthPackVerifyReport, BootResetReason,
+    BootSlot, BootSlotState, DMBH_BLOB_LEN, DMBH_BLOB_MAGIC, DMBH_BLOB_PAYLOAD_LEN,
+    DMBH_BLOB_VERSION, DMBH_DEFAULT_MAX_BOOT_ATTEMPTS, DMBH_DEFAULT_STABLE_FRAMES_REQUIRED,
+    DmbhRecord, check_boot_health_pack, decode_dmbh_v1, encode_dmbh_v1, firmware_boot_health_pack,
+    pack_boot_health_blob, render_boot_health_pack_markdown, verify_boot_health_pack_bytes,
+};
 pub use convert::{
     ElfLoadImage, LoadSegment, UF2_BLOCK_BYTES, UF2_FLAG_FAMILY_ID_PRESENT, UF2_MAGIC_END,
     UF2_MAGIC_START0, UF2_MAGIC_START1, UF2_PAYLOAD_BYTES, parse_load_segments, to_flat_bin,
@@ -63,8 +72,9 @@ pub use nvs_pack::{
     NVS_TYPE_BLOB_IDX, NVS_TYPE_I8, NVS_TYPE_I16, NVS_TYPE_I32, NVS_TYPE_I64, NVS_TYPE_STR,
     NVS_TYPE_U8, NVS_TYPE_U16, NVS_TYPE_U32, NVS_TYPE_U64, NVS_VERSION_V2, NvsPackManifest,
     NvsPackVerifyReport, NvsPackedEntrySummary, NvsProvisionSpec, NvsValue, check_nvs_pack,
-    firmware_nvs_pack, nvs_crc32, pack_nvs_v2_partition, parse_and_verify_nvs_v2,
-    parse_nvs_kv_manifest, render_nvs_pack_markdown, verify_nvs_pack_bytes,
+    firmware_nvs_pack, nvs_crc32, pack_nvs_v2_partition, pack_nvs_v2_partition_with_boot,
+    parse_and_verify_nvs_v2, parse_nvs_kv_manifest, render_nvs_pack_markdown,
+    verify_nvs_pack_bytes, verify_nvs_pack_bytes_with_boot,
 };
 pub use ofw1::{
     OFW1_HEADER_LEN, OFW1_HEADER_VERSION, OFW1_MAGIC, OFW1_META_FORMAT, OFW1_META_VERSION,
@@ -146,9 +156,11 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 27] = [
+pub const NODES: [&NodeRecord; 29] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
+    &boot_health_pack::FIRMWARE_BOOT_HEALTH_PACK_NODE,
+    &boot_health_pack::CHECK_BOOT_HEALTH_PACK_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
     &esp_merged::CHECK_ESP_MERGED_NODE,
     &flash_image_compose::FIRMWARE_FLASH_IMAGE_COMPOSE_NODE,
