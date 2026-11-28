@@ -58,6 +58,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.image-compose",
     "gaia.image-inspect",
     "gaia.mcu-budget-diff-verify",
+    "gaia.mcu-calib-gate",
+    "gaia.mcu-calib-gate-verify",
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
@@ -1106,6 +1108,37 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 "missing boolean `verified` field".into(),
             ),
         },
+        "gaia.mcu-calib-gate" | "gaia.mcu-calib-gate-verify" => {
+            let ok = val.get("verified").and_then(Value::as_bool);
+            let pass = val.get("pass").and_then(Value::as_bool).unwrap_or(false);
+            match ok {
+                Some(true) if pass => {
+                    let cam = val.get("camera_id").and_then(Value::as_u64).unwrap_or(0);
+                    let w = val.get("width").and_then(Value::as_u64).unwrap_or(0);
+                    let h = val.get("height").and_then(Value::as_u64).unwrap_or(0);
+                    let err = val
+                        .get("reproj_err_milli_px")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let crc = val
+                        .get("blob_crc32c")
+                        .and_then(Value::as_str)
+                        .unwrap_or("-");
+                    (
+                        PolicyGateStatus::Pass,
+                        format!("cam#{cam} {w}x{h}, reproj={err} mpx, 128 B DMCA v1 crc32c={crc}"),
+                    )
+                }
+                Some(_) => (
+                    PolicyGateStatus::Fail,
+                    format!("verified={ok:?}, pass={pass}"),
+                ),
+                None => (
+                    PolicyGateStatus::Fail,
+                    "missing boolean `verified` field".into(),
+                ),
+            }
+        }
         "gaia.ota-apply-verify" | "gaia.ota-apply-verify-check" => {
             let ok = val.get("verified").and_then(Value::as_bool);
             let pass = val.get("pass").and_then(Value::as_bool).unwrap_or(false);

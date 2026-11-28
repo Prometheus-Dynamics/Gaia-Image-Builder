@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 14;
+const RECIPE_VERSION: u32 = 15;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -209,6 +209,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_budget_diff: Option<&'a Value>,
     pub mcu_latency_gate: Option<&'a Value>,
     pub ota_apply_verify: Option<&'a Value>,
+    pub mcu_calib_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -558,6 +559,26 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">OTA-APPLY: {txt}, {copied}C/{erased}E/{written}W)</span> "
+        );
+    }
+    if let Some(cal) = inputs.mcu_calib_gate {
+        let ok = cal.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && cal
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let cam = cal.get("camera_id").and_then(Value::as_u64).unwrap_or(0);
+        let w = cal.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let h = cal.get("height").and_then(Value::as_u64).unwrap_or(0);
+        let err = cal
+            .get("reproj_err_milli_px")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">CALIB: {txt} (cam#{cam} {w}x{h}, {err} mpx, 128 B DMCA)</span> "
         );
     }
     out.push_str("</div></header>\n");
@@ -2517,6 +2538,72 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</tbody></table>\n</section>\n");
     }
 
+    // 6q) Factory Camera Calibration Gate & 128 B DMCA v1 Blob (`gaia.mcu-calib-gate` v1)
+    if let Some(cal) = inputs.mcu_calib_gate {
+        let ok = cal.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && cal
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let cam = cal.get("camera_id").and_then(Value::as_u64).unwrap_or(0);
+        let seq = cal.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let src = cal
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("factory");
+        let w = cal.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let h = cal.get("height").and_then(Value::as_u64).unwrap_or(0);
+        let hfov_x100 = cal
+            .get("hfov_deg_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let vfov_x100 = cal
+            .get("vfov_deg_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ratio_x1000 = cal
+            .get("focal_ratio_x1000")
+            .and_then(Value::as_u64)
+            .unwrap_or(1000);
+        let reproj = cal
+            .get("reproj_err_milli_px")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bcrc = cal
+            .get("blob_crc32c")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let bsha = cal
+            .get("blob_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let bsz = cal
+            .get("blob_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(128);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Factory Camera Calibration &amp; 128 B DMCA v1 Blob (<code>gaia.mcu-calib-gate</code> v1) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill info\">cam#{cam} ({w}x{h})</span> <span class=\"pill info\">{bsz} B DMCA</span></h2>"
+        );
+        out.push_str("<table><thead><tr><th>Camera / Seq</th><th>Source</th><th>Resolution</th><th class=\"num\">FoV (H x V deg)</th><th class=\"num\">fx/fy</th><th class=\"num\">Reproj Err</th><th>DMCA CRC-32C</th><th>DMCA SHA-256</th></tr></thead><tbody>\n");
+        let _ = writeln!(
+            out,
+            "<tr><td><code>cam#{cam}</code> / <code>#{seq}</code></td><td><code>{}</code></td><td>{w}x{h}</td><td class=\"num\">{}.{:02} x {}.{:02}</td><td class=\"num\">{}.{:03}</td><td class=\"num\">{reproj} mpx</td><td><code>{}</code></td><td><code>{}</code></td></tr>",
+            escape_html(src),
+            hfov_x100 / 100,
+            hfov_x100 % 100,
+            vfov_x100 / 100,
+            vfov_x100 % 100,
+            ratio_x1000 / 1000,
+            ratio_x1000 % 1000,
+            escape_html(bcrc),
+            escape_html(short_sha(bsha))
+        );
+        out.push_str("</tbody></table>\n</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2568,7 +2655,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         ota_sector_diff,
         mcu_budget_diff,
         mcu_latency_gate,
-        ota_apply_verify
+        ota_apply_verify,
+        mcu_calib_gate
     ),
     outputs(html)
 )]
@@ -2598,6 +2686,7 @@ pub fn report_release_html(
     mcu_budget_diff: Option<&Artifact>,
     mcu_latency_gate: Option<&Artifact>,
     ota_apply_verify: Option<&Artifact>,
+    mcu_calib_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -2637,6 +2726,7 @@ pub fn report_release_html(
     let mcu_bdiff_obj = opt_obj("mcu_budget_diff", mcu_budget_diff)?;
     let mcu_lat_obj = opt_obj("mcu_latency_gate", mcu_latency_gate)?;
     let ota_apply_obj = opt_obj("ota_apply_verify", ota_apply_verify)?;
+    let mcu_calib_obj = opt_obj("mcu_calib_gate", mcu_calib_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -2704,6 +2794,9 @@ pub fn report_release_html(
     }
     if let Some(o) = ota_apply_obj {
         key = key.input("ota_apply_verify", o.digest);
+    }
+    if let Some(o) = mcu_calib_obj {
+        key = key.input("mcu_calib_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3194,6 +3287,11 @@ pub fn report_release_html(
             }
             let ota_apply_val =
                 load_checked_json("ota_apply_verify", ota_apply_obj, "gaia.ota-apply-verify")?;
+            let mcu_calib_val =
+                load_checked_json("mcu_calib_gate", mcu_calib_obj, "gaia.mcu-calib-gate")?;
+            if let Some(ref cal) = mcu_calib_val {
+                crate::mcu_latency_gate::reject_forbidden_min_keys(cal, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3229,6 +3327,7 @@ pub fn report_release_html(
                 mcu_budget_diff: mcu_bdiff_val.as_ref(),
                 mcu_latency_gate: mcu_lat_val.as_ref(),
                 ota_apply_verify: ota_apply_val.as_ref(),
+                mcu_calib_gate: mcu_calib_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -3528,6 +3627,25 @@ mod tests {
             "expected_sha256": "44".repeat(32)
         });
 
+        let mcu_calib = json!({
+            "format": "gaia.mcu-calib-gate",
+            "version": 1,
+            "pass": true,
+            "verified": true,
+            "camera_id": 0,
+            "seq": 1,
+            "source": "factory",
+            "width": 640,
+            "height": 480,
+            "hfov_deg_x100": 5460,
+            "vfov_deg_x100": 4231,
+            "focal_ratio_x1000": 1000,
+            "reproj_err_milli_px": 180,
+            "blob_size_bytes": 128,
+            "blob_crc32c": "a1b2c3d4",
+            "blob_sha256": "55".repeat(32)
+        });
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -3562,6 +3680,7 @@ mod tests {
             mcu_budget_diff: Some(&mcu_bdiff),
             mcu_latency_gate: Some(&mcu_lat),
             ota_apply_verify: Some(&ota_apply),
+            mcu_calib_gate: Some(&mcu_calib),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -3577,6 +3696,9 @@ mod tests {
         assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
         assert!(html.contains("LATENCY: PASS (MAX 25000 us, FLOOR 40.0 FPS)"));
         assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
+        assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
+        assert!(html.contains("Factory Camera Calibration &amp; 128 B DMCA v1 Blob"));
+        assert!(html.contains("a1b2c3d4"));
         assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
         assert!(html.contains("BYTE-EXACT: true"));
         assert!(html.contains("MANIFEST CROSS-CHECKED"));
@@ -3716,6 +3838,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             &Ctx::new(),
         )

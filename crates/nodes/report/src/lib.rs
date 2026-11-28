@@ -34,6 +34,7 @@ mod fleet_policy;
 mod hardware_proof;
 mod masking;
 mod mcu_budget_diff;
+mod mcu_calib_gate;
 mod mcu_image_pack;
 mod mcu_latency_gate;
 mod model;
@@ -131,6 +132,17 @@ pub use mcu_budget_diff::{
     MCU_BUDGET_DIFF_VERSION, McuBudgetDiffCaps, McuBudgetDiffReport, McuBudgetDiffVerifyReport,
     SignedBytesDelta, check_mcu_budget_diff, diff_mcu_image_packs, evaluate_mcu_budget_diff_caps,
     render_mcu_budget_diff_markdown, report_mcu_budget_diff,
+};
+pub use mcu_calib_gate::{
+    DMCA_BLOB_LEN, DMCA_BLOB_MAGIC, DMCA_BLOB_PAYLOAD_LEN, DMCA_BLOB_VERSION,
+    DMCA_FLAG_HAS_DISTORTION, DMCA_FLAG_HAS_EXTRINSICS, DmcaCalibrationRecord,
+    DmcaCalibrationSource, DmcaCameraExtrinsics, MCU_CALIB_GATE_FORMAT,
+    MCU_CALIB_GATE_VERIFY_FORMAT, MCU_CALIB_GATE_VERIFY_VERSION, MCU_CALIB_GATE_VERSION,
+    McuCalibGateReport, McuCalibGateVerifyReport, McuCalibThresholds, QUAT_Q15_NORM_SQ_HIGH,
+    QUAT_Q15_NORM_SQ_LOW, check_mcu_calib_gate, decode_dmca_v1_blob, dmca_crc32c,
+    encode_dmca_v1_blob, evaluate_dmca_calibration_record, evaluate_mcu_calib_gate_json,
+    parse_dmca_calibration_json, render_mcu_calib_gate_markdown, report_mcu_calib_gate,
+    validate_dmca_record, verify_mcu_calib_gate_bytes,
 };
 pub use mcu_image_pack::{
     BudgetHeadroom, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_IMAGE_PACK_VERIFY_VERSION,
@@ -240,7 +252,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 38] = [
+pub const NODES: [&NodeRecord; 40] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -270,6 +282,8 @@ pub const NODES: [&NodeRecord; 38] = [
     &hardware_proof::CHECK_HARDWARE_PROOF_NODE,
     &mcu_budget_diff::REPORT_MCU_BUDGET_DIFF_NODE,
     &mcu_budget_diff::CHECK_MCU_BUDGET_DIFF_NODE,
+    &mcu_calib_gate::REPORT_MCU_CALIB_GATE_NODE,
+    &mcu_calib_gate::CHECK_MCU_CALIB_GATE_NODE,
     &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &mcu_latency_gate::REPORT_MCU_LATENCY_GATE_NODE,

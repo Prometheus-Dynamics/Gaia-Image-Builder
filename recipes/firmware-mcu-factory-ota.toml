@@ -1,10 +1,10 @@
 # End-to-end zero-external-tool MCU Factory-to-OTA Firmware Recipe.
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
-# `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, and `web/` static UI
-# assets) plus declarative partition-table, MCU memory-budget, regression-diff,
-# and worst-case latency parameters, and produces with ZERO external tools
-# (`PATH=""`):
+# `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, and `web/`
+# static UI assets) plus declarative partition-table, MCU memory-budget,
+# regression-diff, worst-case latency, and calibration parameters, and produces
+# with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -23,18 +23,20 @@
 #     (4 KiB `GSPD` v1 `ota-patch.bin`, `ota-patch.json`, `ota-patch.md`, in-memory apply proof)
 #  9. `gaia.firmware.ota-apply-verify` + `gaia.check.ota-apply-verify`
 #     (offline `GSPD` v1 delta applier & round-trip byte-exact SHA-256 verification gate)
-# 10. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 10. `gaia.report.mcu-calib-gate` + `gaia.check.mcu-calib-gate`
+#     (factory camera calibration validator & 128 B `DMCA` v1 NVS blob generator)
+# 11. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 11. `gaia.check.fleet-policy` (unified 10-gate compliance scorecard)
-# 12. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 12. `gaia.check.fleet-policy` (unified 11-gate compliance scorecard)
+# 13. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
-#     wire-savings summary, and GSPD v1 round-trip apply proof)
+#     wire-savings summary, GSPD v1 round-trip apply proof, and 128 B DMCA v1 calib card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, flash-image-compose, ota-sector-diff, ota-apply-verify, all 10 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, flash-image-compose, ota-sector-diff, ota-apply-verify, all 11 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -50,6 +52,8 @@ pick_base_app = "gaia.tree.pick"
 art_base_app = "gaia.tree.artifact"
 pick_bench = "gaia.tree.pick"
 art_bench = "gaia.tree.artifact"
+pick_calib = "gaia.tree.pick"
+art_calib = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -61,6 +65,8 @@ mcu_budget_diff = "gaia.report.mcu-budget-diff"
 mcu_budget_diff_verify = "gaia.check.mcu-budget-diff"
 mcu_latency_gate = "gaia.report.mcu-latency-gate"
 mcu_latency_verify = "gaia.check.mcu-latency-gate"
+mcu_calib_gate = "gaia.report.mcu-calib-gate"
+mcu_calib_verify = "gaia.check.mcu-calib-gate"
 flash_compose = "gaia.firmware.flash-image-compose"
 flash_verify = "gaia.check.flash-image-compose"
 ota_diff = "gaia.firmware.ota-sector-diff"
@@ -82,6 +88,7 @@ release_html = "gaia.report.release-html"
 "art_app.kind" = "bin"
 "art_base_app.kind" = "bin"
 "art_bench.kind" = "report"
+"art_calib.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -115,6 +122,10 @@ to = "art_base_app.tree"
 [[connects]]
 from = "pick_bench.tree"
 to = "art_bench.tree"
+
+[[connects]]
+from = "pick_calib.tree"
+to = "art_calib.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -163,6 +174,18 @@ to = "mcu_latency_gate.metrics_report"
 [[connects]]
 from = "mcu_latency_gate.report"
 to = "mcu_latency_verify.latency_report"
+
+[[connects]]
+from = "art_calib.artifact"
+to = "mcu_calib_gate.calibration_json"
+
+[[connects]]
+from = "mcu_calib_gate.report"
+to = "mcu_calib_verify.receipt"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "mcu_calib_verify.blob"
 
 [[connects]]
 from = "art_boot.artifact"
@@ -325,6 +348,10 @@ from = "ota_apply_verify.report"
 to = "policy.gates9"
 
 [[connects]]
+from = "mcu_calib_verify.report"
+to = "policy.gates10"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -360,8 +387,12 @@ to = "release_html.mcu_latency_gate"
 from = "ota_apply.report"
 to = "release_html.ota_apply_verify"
 
+[[connects]]
+from = "mcu_calib_gate.report"
+to = "release_html.mcu_calib_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -386,6 +417,10 @@ mcu_budget_diff_verify = "mcu_budget_diff_verify.report"
 mcu_latency_gate = "mcu_latency_gate.report"
 mcu_latency_gate_summary = "mcu_latency_gate.summary"
 mcu_latency_verify = "mcu_latency_verify.report"
+calib_gate_report = "mcu_calib_gate.report"
+calib_gate_summary = "mcu_calib_gate.summary"
+calib_dmca_bin = "mcu_calib_gate.blob"
+calib_gate_verify = "mcu_calib_verify.report"
 ota_patch_bin = "ota_diff.patch"
 ota_patch_json = "ota_diff.manifest"
 ota_patch_md = "ota_diff.summary"
@@ -650,6 +685,30 @@ default = true
 description = "When true, any MAX/P99/det/spike violation fails gaia.report.mcu-latency-gate."
 sets = ["mcu_latency_gate.fail_on_violation"]
 
+[parameters.calib_path]
+type = "string"
+default = "calib.json"
+description = "Relative path to the factory camera calibration JSON inside the device component."
+sets = ["pick_calib.path"]
+
+[parameters.max_reproj_err_milli_px]
+type = "int"
+default = 500
+description = "Maximum allowed calibration reprojection error in milli-pixels (0 disables)."
+sets = ["mcu_calib_gate.max_reproj_err_milli_px", "mcu_calib_verify.max_reproj_err_milli_px"]
+
+[parameters.max_fov_deg]
+type = "int"
+default = 160
+description = "Maximum allowed horizontal/vertical camera FoV in degrees (0 disables)."
+sets = ["mcu_calib_gate.max_fov_deg", "mcu_calib_verify.max_fov_deg"]
+
+[parameters.max_focal_ratio_x100]
+type = "int"
+default = 110
+description = "Maximum allowed focal aspect ratio max(fx/fy, fy/fx) * 100 (110 = 1.10x; 0 disables)."
+sets = ["mcu_calib_gate.max_focal_ratio_x100", "mcu_calib_verify.max_focal_ratio_x100"]
+
 [parameters.ota_sector_size]
 type = "int"
 default = 4096
@@ -658,7 +717,7 @@ sets = ["ota_diff.sector_size"]
 
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

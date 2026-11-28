@@ -5486,6 +5486,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6369,6 +6370,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7344,6 +7346,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9016,6 +9019,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11278,6 +11282,35 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("bench json"),
     )
     .expect("w bench");
+    std::fs::write(
+        files_dir.join("calib.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "camera_id": 0,
+            "seq": 1,
+            "source": "factory",
+            "width": 640,
+            "height": 480,
+            "fx": 620.0,
+            "fy": 620.0,
+            "cx": 320.0,
+            "cy": 240.0,
+            "k1": -0.05,
+            "k2": 0.01,
+            "p1": 0.0,
+            "p2": 0.0,
+            "k3": 0.0,
+            "reproj_err_milli_px": 180,
+            "tx_mm": 100,
+            "ty_mm": 0,
+            "tz_mm": 250,
+            "qx": 0,
+            "qy": 0,
+            "qz": 0,
+            "qw": 32767
+        }))
+        .expect("calib json"),
+    )
+    .expect("w calib");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11394,6 +11427,10 @@ partition_spec = '''{part_spec}'''
         "mcu.mcu_latency_gate",
         "mcu.mcu_latency_gate_summary",
         "mcu.mcu_latency_verify",
+        "mcu.calib_gate_report",
+        "mcu.calib_gate_summary",
+        "mcu.calib_dmca_bin",
+        "mcu.calib_gate_verify",
         "mcu.ota_patch_bin",
         "mcu.ota_patch_json",
         "mcu.ota_patch_md",
@@ -11406,7 +11443,7 @@ partition_spec = '''{part_spec}'''
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 31);
+    assert_eq!(repro_keys.len(), 35);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11418,8 +11455,13 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 10);
-    assert_eq!(pol.total_gates, 10);
+    assert_eq!(pol.passed_gates, 11);
+    assert_eq!(pol.total_gates, 11);
+
+    let dmca = std::fs::read(&out_a["mcu.calib_dmca_bin"]).expect("read calib_dmca_bin");
+    assert_eq!(dmca.len(), 128);
+    assert_eq!(&dmca[0..4], b"DMCA");
+    assert_eq!(u16::from_le_bytes([dmca[4], dmca[5]]), 1);
 
     let oav: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&out_a["mcu.ota_apply_receipt"]).expect("read ota_apply_receipt"),
@@ -11436,11 +11478,13 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (10/10)"), "{html}");
+    assert!(html.contains("POLICY PASS (11/11)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
+    assert!(html.contains("CALIB: PASS (cam#0 640x480, 180 mpx, 128 B DMCA)"));
     assert!(html.contains("GSPD v1 Offline OTA Round-Trip Apply Verification"));
+    assert!(html.contains("Factory Camera Calibration &amp; 128 B DMCA v1 Blob"));
     assert!(html.contains("BYTE-EXACT: true"));
     assert!(html.contains("MANIFEST CROSS-CHECKED"));
     assert!(html.contains("Flash Partition Layout"));
@@ -12457,4 +12501,226 @@ recipe = "ota-apply-proof"
         err_s.contains("does not match expected_image SHA-256"),
         "expected SHA-256 mismatch error:\n{err_s}"
     );
+}
+
+#[test]
+fn mcu_calib_gate_emits_128b_dmca_blob_and_fails_closed_under_empty_path() {
+    use gaia_report::{DMCA_BLOB_LEN, decode_dmca_v1_blob};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let files_dir = root.join("components/cam/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    let good_calib = serde_json::json!({
+        "camera_id": 3,
+        "seq": 9,
+        "source": "factory",
+        "width": 640,
+        "height": 480,
+        "fx": 615.5,
+        "fy": 614.0,
+        "cx": 318.0,
+        "cy": 241.5,
+        "k1": -0.08,
+        "k2": 0.02,
+        "p1": 0.0005,
+        "p2": -0.0005,
+        "k3": 0.0,
+        "reproj_err_milli_px": 210,
+        "tx_mm": 150,
+        "ty_mm": -20,
+        "tz_mm": 320,
+        "qx": 0,
+        "qy": 0,
+        "qz": 0,
+        "qw": 32767
+    });
+    std::fs::write(
+        files_dir.join("calib.json"),
+        serde_json::to_vec_pretty(&good_calib).expect("ser"),
+    )
+    .expect("w calib");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/cam/component.toml"),
+        "version = 1\nname = \"cam\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/mcu-calib-proof.toml"),
+        r#"version = 1
+name = "mcu-calib-proof"
+description = "Zero-external-tool mcu-calib-gate -> check.mcu-calib-gate -> fleet-policy proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+calib = "gaia.report.mcu-calib-gate"
+verify = "gaia.check.mcu-calib-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "calib.json"
+"art.kind" = "report"
+"calib.max_reproj_err_milli_px" = 500
+"calib.max_fov_deg" = 160
+"calib.max_focal_ratio_x100" = 110
+"verify.max_reproj_err_milli_px" = 500
+"verify.max_fov_deg" = 160
+"verify.max_focal_ratio_x100" = 110
+"policy.product" = "mcu-calib-proof"
+"policy.required_formats" = "gaia.mcu-calib-gate,gaia.mcu-calib-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "calib.calibration_json"
+
+[[connects]]
+from = "calib.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "calib.blob"
+to = "verify.blob"
+
+[[connects]]
+from = "calib.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "calib.report"
+summary = "calib.summary"
+blob = "calib.blob"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-calib-proof"
+
+[components]
+cam = "components/cam/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["cam"]
+recipe = "mcu-calib-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build")
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean mcu-calib-gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in [
+        "mcu.report",
+        "mcu.summary",
+        "mcu.blob",
+        "mcu.verify",
+        "mcu.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    let blob_bytes = std::fs::read(&ma["mcu.blob"]).expect("read dmca blob");
+    assert_eq!(blob_bytes.len(), DMCA_BLOB_LEN);
+    let decoded = decode_dmca_v1_blob(&blob_bytes).expect("decode dmca");
+    assert_eq!(decoded.camera_id, 3);
+    assert_eq!(decoded.seq, 9);
+    assert_eq!(decoded.reproj_err_milli_px, 210);
+
+    // 2. Fail-closed on non-unit Q15 quaternion.
+    let mut bad_q = good_calib.clone();
+    bad_q["qw"] = serde_json::json!(1000);
+    std::fs::write(
+        files_dir.join("calib.json"),
+        serde_json::to_vec_pretty(&bad_q).expect("ser"),
+    )
+    .expect("w bad q");
+    let res_q = run(&root.join("store-bad-q"));
+    assert!(!res_q.status.success(), "non-unit quat must fail closed");
+    let err_q = String::from_utf8_lossy(&res_q.stderr);
+    assert!(err_q.contains("norm-squared"), "{err_q}");
+
+    // 3. Fail-closed on forbidden min key.
+    let mut bad_min = good_calib;
+    bad_min["min_err"] = serde_json::json!(10);
+    std::fs::write(
+        files_dir.join("calib.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("ser"),
+    )
+    .expect("w bad min");
+    let res_m = run(&root.join("store-bad-min"));
+    assert!(
+        !res_m.status.success(),
+        "forbidden min key must fail closed"
+    );
+    let err_m = String::from_utf8_lossy(&res_m.stderr);
+    assert!(err_m.contains("forbidden `min`"), "{err_m}");
 }
