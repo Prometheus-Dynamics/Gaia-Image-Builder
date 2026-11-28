@@ -57,6 +57,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.hardware-proof-verify",
     "gaia.image-compose",
     "gaia.image-inspect",
+    "gaia.mcu-budget-diff-verify",
     "gaia.mcu-image-pack-verify",
     "gaia.memory-budget",
     "gaia.ota-bundle-verify",
@@ -1015,6 +1016,37 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.mcu-budget-diff-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let fd = val
+                    .get("flash_total_delta_bytes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let sd = val
+                    .get("sram_delta_bytes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let pd = val
+                    .get("psram_delta_bytes")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let added = val
+                    .get("added_forbidden_symbol_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "flash={fd:+} B, sram={sd:+} B, psram={pd:+} B, added_bad_syms={added}"
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.ota-sector-diff-verify" => match val.get("verified").and_then(Value::as_bool) {

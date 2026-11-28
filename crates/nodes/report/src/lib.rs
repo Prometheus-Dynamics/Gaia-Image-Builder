@@ -33,6 +33,7 @@ mod fleet_matrix;
 mod fleet_policy;
 mod hardware_proof;
 mod masking;
+mod mcu_budget_diff;
 mod mcu_image_pack;
 mod model;
 mod ota_manifest;
@@ -124,6 +125,12 @@ pub use hardware_proof::{
     report_hardware_proof, verify_hardware_proof,
 };
 pub use masking::{MASK, is_secret_name, mask_url, mask_value};
+pub use mcu_budget_diff::{
+    MCU_BUDGET_DIFF_FORMAT, MCU_BUDGET_DIFF_VERIFY_FORMAT, MCU_BUDGET_DIFF_VERIFY_VERSION,
+    MCU_BUDGET_DIFF_VERSION, McuBudgetDiffCaps, McuBudgetDiffReport, McuBudgetDiffVerifyReport,
+    SignedBytesDelta, check_mcu_budget_diff, diff_mcu_image_packs, evaluate_mcu_budget_diff_caps,
+    render_mcu_budget_diff_markdown, report_mcu_budget_diff,
+};
 pub use mcu_image_pack::{
     BudgetHeadroom, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_IMAGE_PACK_VERIFY_VERSION,
     MCU_OTA_BUNDLE_FORMAT, MCU_OTA_BUNDLE_VERSION, McuElfArtifactSummary, McuImagePackOptions,
@@ -225,7 +232,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 34] = [
+pub const NODES: [&NodeRecord; 36] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -253,6 +260,8 @@ pub const NODES: [&NodeRecord; 34] = [
     &fleet_policy::CHECK_FLEET_POLICY_NODE,
     &hardware_proof::REPORT_HARDWARE_PROOF_NODE,
     &hardware_proof::CHECK_HARDWARE_PROOF_NODE,
+    &mcu_budget_diff::REPORT_MCU_BUDGET_DIFF_NODE,
+    &mcu_budget_diff::CHECK_MCU_BUDGET_DIFF_NODE,
     &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,

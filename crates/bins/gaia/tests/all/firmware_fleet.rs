@@ -42,10 +42,11 @@ use gaia_report::{
     FlashManifestVerifyReport, FleetHtmlArtifacts, FleetMatrixReport, FleetPolicyReport,
     FleetSizeDiff, HARDWARE_PROOF_FORMAT, HARDWARE_PROOF_VERIFY_FORMAT,
     HARDWARE_PROOF_VERIFY_VERSION, HARDWARE_PROOF_VERSION, HardwareProofReport,
-    HardwareProofVerifyReport, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_OTA_BUNDLE_FORMAT,
-    McuImagePackVerifyReport, McuOtaBundleManifest, OTA_CATALOG_FILE, OTA_CATALOG_FORMAT,
-    OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION, OtaCatalog,
-    OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
+    HardwareProofVerifyReport, MCU_BUDGET_DIFF_FORMAT, MCU_BUDGET_DIFF_VERIFY_FORMAT,
+    MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_OTA_BUNDLE_FORMAT, McuBudgetDiffReport,
+    McuBudgetDiffVerifyReport, McuImagePackVerifyReport, McuOtaBundleManifest, OTA_CATALOG_FILE,
+    OTA_CATALOG_FORMAT, OTA_CATALOG_VERIFY_FORMAT, OTA_CATALOG_VERIFY_VERSION, OTA_CATALOG_VERSION,
+    OtaCatalog, OtaCatalogVerifyReport, PackageSourceKind, PolicyGateStatus, RELEASE_DIFF_FORMAT,
     RELEASE_DIFF_VERSION, RELEASE_VERIFY_FORMAT, RELEASE_VERIFY_VERSION, ReleaseDiffReport,
     ReleaseExtras, ReleaseVerifyReport, SBOM_DIFF_FORMAT, SBOM_DIFF_VERSION, SBOM_FORMAT,
     SBOM_VERSION, SOAK_SUMMARY_FORMAT, SOAK_SUMMARY_VERSION, SbomPresenceChange, SoakSummaryReport,
@@ -11393,4 +11394,470 @@ partition_spec = '''{part_spec}'''
     assert!(!html.contains("https://"));
     assert!(!html.contains(&root.display().to_string()));
     assert!(!html.contains(&repo_recipes.display().to_string()));
+}
+
+#[test]
+fn mcu_budget_diff_reproduces_and_rejects_growth_or_new_bad_symbols_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let gz = |tag: &[u8]| -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03];
+        out.extend_from_slice(tag);
+        out
+    };
+
+    let make_elf = |text_sz: u32,
+                    rodata_sz: u32,
+                    data_sz: u32,
+                    bss_sz: u32,
+                    psram_sz: u32,
+                    syms: &[(&str, u32)]|
+     -> Vec<u8> {
+        let mut secs: Vec<(&str, u32, u32, u32, u32)> = vec![
+            (".text", 1, 0x6, 0x4200_0000, text_sz),
+            (".rodata", 1, 0x2, 0x3c00_0000, rodata_sz),
+            (".data", 1, 0x3, 0x3fc8_0000, data_sz),
+            (".bss", 8, 0x3, 0x3fc8_4000, bss_sz),
+        ];
+        if psram_sz > 0 {
+            secs.push((".psram.bss", 8, 0x3, 0x4800_0000, psram_sz));
+        }
+        let shstrtab_idx = (secs.len() + 1) as u16;
+        let strtab_idx = (secs.len() + 2) as u16;
+        let total_shnum = (secs.len() + 4) as u16;
+
+        let mut shstrtab = vec![0u8];
+        let mut sec_name_offs = Vec::with_capacity(secs.len());
+        for s in &secs {
+            sec_name_offs.push(shstrtab.len() as u32);
+            shstrtab.extend_from_slice(s.0.as_bytes());
+            shstrtab.push(0);
+        }
+        let shstrtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".shstrtab\0");
+        let strtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".strtab\0");
+        let symtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".symtab\0");
+
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 16];
+        for (name, sz) in syms {
+            let name_off = strtab.len() as u32;
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+            let mut ent = [0u8; 16];
+            ent[0..4].copy_from_slice(&name_off.to_le_bytes());
+            ent[4..8].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+            ent[8..12].copy_from_slice(&sz.to_le_bytes());
+            ent[12] = (1 << 4) | 2;
+            ent[14..16].copy_from_slice(&1u16.to_le_bytes());
+            symtab.extend_from_slice(&ent);
+        }
+
+        let mut out = vec![0u8; 52];
+        let mut sec_file_offs = Vec::with_capacity(secs.len());
+        for s in &secs {
+            if s.1 == 8 {
+                sec_file_offs.push(52u32);
+            } else {
+                let off = out.len() as u32;
+                sec_file_offs.push(off);
+                out.resize(out.len() + s.4 as usize, 0x13);
+            }
+        }
+        let shstrtab_off = out.len() as u32;
+        out.extend_from_slice(&shstrtab);
+        let strtab_off = out.len() as u32;
+        out.extend_from_slice(&strtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let symtab_off = out.len() as u32;
+        out.extend_from_slice(&symtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let shoff = out.len() as u32;
+
+        let push_shdr = |buf: &mut Vec<u8>,
+                         name: u32,
+                         kind: u32,
+                         flags: u32,
+                         addr: u32,
+                         offset: u32,
+                         size: u32,
+                         link: u32,
+                         entsize: u32| {
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&kind.to_le_bytes());
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&addr.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&size.to_le_bytes());
+            buf.extend_from_slice(&link.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (i, s) in secs.iter().enumerate() {
+            push_shdr(
+                &mut out,
+                sec_name_offs[i],
+                s.1,
+                s.2,
+                s.3,
+                sec_file_offs[i],
+                s.4,
+                0,
+                0,
+            );
+        }
+        push_shdr(
+            &mut out,
+            shstrtab_name_off,
+            3,
+            0,
+            0,
+            shstrtab_off,
+            shstrtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            strtab_name_off,
+            3,
+            0,
+            0,
+            strtab_off,
+            strtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            symtab_name_off,
+            2,
+            0,
+            0,
+            symtab_off,
+            symtab.len() as u32,
+            u32::from(strtab_idx),
+            16,
+        );
+        out[0..4].copy_from_slice(b"\x7fELF");
+        out[4] = 1;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&243u16.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&shoff.to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes());
+        out[46..48].copy_from_slice(&40u16.to_le_bytes());
+        out[48..50].copy_from_slice(&total_shnum.to_le_bytes());
+        out[50..52].copy_from_slice(&shstrtab_idx.to_le_bytes());
+        out
+    };
+
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(files_dir.join("web_base/_app/immutable/entry")).expect("mkdir base");
+    std::fs::create_dir_all(files_dir.join("web_cand/_app/immutable/entry")).expect("mkdir cand");
+
+    // Baseline: app_flash = 40960, sram = 8192, psram = 0, web = 4124 B
+    std::fs::write(
+        files_dir.join("base.elf"),
+        make_elf(32768, 7168, 1024, 7168, 0, &[("main_loop", 256)]),
+    )
+    .expect("w base elf");
+    // Candidate: app_flash = +1024 B, sram = +512 B, psram = 0, web = -512 B => total_flash = +512 B (within cap 4096 B!)
+    std::fs::write(
+        files_dir.join("cand.elf"),
+        make_elf(33792, 7168, 1024, 7680, 0, &[("main_loop", 256)]),
+    )
+    .expect("w cand elf");
+
+    for (sub, js_len) in [("web_base", 4096usize), ("web_cand", 3584usize)] {
+        let d = files_dir.join(sub);
+        std::fs::write(d.join("index.html"), "<!doctype html><html></html>").expect("w html");
+        std::fs::write(d.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
+        std::fs::write(
+            d.join("_app/immutable/entry/app.js"),
+            "export const ok = 1;\n",
+        )
+        .expect("w js");
+        std::fs::write(
+            d.join("_app/immutable/entry/app.js.gz"),
+            gz(&vec![b'W'; js_len]),
+        )
+        .expect("w js.gz");
+    }
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/mcu-budget-diff-proof.toml"),
+        r#"version = 1
+name = "mcu-budget-diff-proof"
+description = "Baseline vs candidate mcu-image-pack -> mcu-budget-diff -> check.mcu-budget-diff -> fleet-policy."
+
+[stages]
+pick_base = "gaia.tree.pick"
+art_base = "gaia.tree.artifact"
+pick_cand = "gaia.tree.pick"
+art_cand = "gaia.tree.artifact"
+web_base = "gaia.firmware.web-bundle"
+web_cand = "gaia.firmware.web-bundle"
+pack_base = "gaia.firmware.mcu-image-pack"
+pack_cand = "gaia.firmware.mcu-image-pack"
+diff = "gaia.report.mcu-budget-diff"
+verify = "gaia.check.mcu-budget-diff"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_base.path" = "base.elf"
+"art_base.kind" = "elf"
+"pick_cand.path" = "cand.elf"
+"art_cand.kind" = "elf"
+"web_base.subdir" = "web_base"
+"web_base.max_total_bytes" = 65536
+"web_base.prefer_gzip" = true
+"web_base.spa_fallback" = ""
+"web_cand.subdir" = "web_cand"
+"web_cand.max_total_bytes" = 65536
+"web_cand.prefer_gzip" = true
+"web_cand.spa_fallback" = ""
+"pack_base.profile" = "flash-4m-core"
+"pack_base.web_mode" = "paired"
+"pack_base.total_flash_budget_bytes" = 262144
+"pack_base.app_flash_budget_bytes" = 196608
+"pack_base.web_flash_budget_bytes" = 65536
+"pack_base.sram_budget_bytes" = 65536
+"pack_base.psram_budget_bytes" = 0
+"pack_base.symbol_profiles" = "no-soft-f64,no-u64-div"
+"pack_base.fail_on_violation" = false
+"pack_cand.profile" = "flash-4m-core"
+"pack_cand.web_mode" = "paired"
+"pack_cand.total_flash_budget_bytes" = 262144
+"pack_cand.app_flash_budget_bytes" = 196608
+"pack_cand.web_flash_budget_bytes" = 65536
+"pack_cand.sram_budget_bytes" = 65536
+"pack_cand.psram_budget_bytes" = 0
+"pack_cand.symbol_profiles" = "no-soft-f64,no-u64-div"
+"pack_cand.fail_on_violation" = false
+"verify.max_flash_growth_bytes" = 4096
+"verify.max_sram_growth_bytes" = 2048
+"verify.max_psram_growth_bytes" = 0
+"verify.forbid_new_bad_symbols" = true
+"policy.product" = "mcu-budget-diff-proof"
+"policy.required_formats" = "gaia.mcu-budget-diff-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_base.tree"
+to = "art_base.tree"
+[[connects]]
+from = "pick_cand.tree"
+to = "art_cand.tree"
+[[connects]]
+from = "art_base.artifact"
+to = "pack_base.elf"
+[[connects]]
+from = "web_base.bundle"
+to = "pack_base.web_bundle"
+[[connects]]
+from = "art_cand.artifact"
+to = "pack_cand.elf"
+[[connects]]
+from = "web_cand.bundle"
+to = "pack_cand.web_bundle"
+[[connects]]
+from = "pack_base.manifest"
+to = "diff.baseline"
+[[connects]]
+from = "pack_cand.manifest"
+to = "diff.candidate"
+[[connects]]
+from = "diff.report"
+to = "verify.diff_report"
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_base.tree", "pick_cand.tree", "web_base.assets", "web_cand.assets"]
+
+[outputs]
+diff_report = "diff.report"
+diff_summary = "diff.summary"
+verify_report = "verify.report"
+policy_report = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-budget-diff-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "diff"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "mcu-budget-diff-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "mcu-budget-diff build failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+    for key in [
+        "diff.diff_report",
+        "diff.diff_summary",
+        "diff.verify_report",
+        "diff.policy_report",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let rep: McuBudgetDiffReport = serde_json::from_slice(
+        &std::fs::read(&out_a["diff.diff_report"]).expect("read diff_report"),
+    )
+    .expect("parse diff_report");
+    assert_eq!(rep.format, MCU_BUDGET_DIFF_FORMAT);
+    assert_eq!(rep.flash_app.delta_bytes, 1024);
+    assert_eq!(rep.flash_web.delta_bytes, -512);
+    assert_eq!(rep.flash_total.delta_bytes, 512);
+    assert_eq!(rep.sram.delta_bytes, 512);
+    assert_eq!(rep.psram.delta_bytes, 0);
+    assert!(rep.added_forbidden_symbols.is_empty());
+
+    let ver: McuBudgetDiffVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["diff.verify_report"]).expect("read verify_report"),
+    )
+    .expect("parse verify_report");
+    assert_eq!(ver.format, MCU_BUDGET_DIFF_VERIFY_FORMAT);
+    assert!(ver.verified);
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["diff.policy_report"]).expect("read policy_report"),
+    )
+    .expect("parse policy_report");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 1);
+
+    // Fail-closed 1: candidate Flash grows by +16 KiB (> 4096 B cap) -> gaia build MUST fail!
+    std::fs::write(
+        files_dir.join("cand.elf"),
+        make_elf(49152, 7168, 1024, 7168, 0, &[("main_loop", 256)]),
+    )
+    .expect("w bloated cand elf");
+    let bad_flash = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad-flash"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run bad flash build");
+    assert!(
+        !bad_flash.status.success(),
+        "Flash regression must fail closed"
+    );
+    let err_f = String::from_utf8_lossy(&bad_flash.stderr);
+    assert!(
+        err_f.contains("max_flash_growth_bytes"),
+        "expected max_flash_growth_bytes error:\n{err_f}"
+    );
+
+    // Fail-closed 2: candidate introduces forbidden `__adddf3` symbol -> gaia build MUST fail!
+    std::fs::write(
+        files_dir.join("cand.elf"),
+        make_elf(
+            32768,
+            7168,
+            1024,
+            7168,
+            0,
+            &[("main_loop", 256), ("__adddf3", 128)],
+        ),
+    )
+    .expect("w bad sym cand elf");
+    let bad_sym = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad-sym"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run bad sym build");
+    assert!(
+        !bad_sym.status.success(),
+        "new __adddf3 symbol must fail closed"
+    );
+    let err_s = String::from_utf8_lossy(&bad_sym.stderr);
+    assert!(
+        err_s.contains("__adddf3"),
+        "expected __adddf3 in failure output:\n{err_s}"
+    );
 }
