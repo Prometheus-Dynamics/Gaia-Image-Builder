@@ -37,6 +37,7 @@ mod mcu_budget_diff;
 mod mcu_calib_gate;
 mod mcu_clock_sync_gate;
 mod mcu_fleet_manifest;
+mod mcu_frame_budget_gate;
 mod mcu_image_pack;
 mod mcu_latency_gate;
 mod mcu_link_health_gate;
@@ -165,6 +166,16 @@ pub use mcu_fleet_manifest::{
     McuFleetTargetEntry, McuFleetTargetInputs, assemble_mcu_fleet_manifest,
     check_mcu_fleet_manifest, is_valid_crc32_hex, is_valid_sha256_hex,
     render_mcu_fleet_manifest_markdown, report_mcu_fleet_manifest, verify_mcu_fleet_manifest_bytes,
+};
+pub use mcu_frame_budget_gate::{
+    CAM_FAULT_MASK_ALL, CameraFaultState, FrameBudgetWindowUs, MCU_FRAME_BUDGET_GATE_FORMAT,
+    MCU_FRAME_BUDGET_GATE_VERIFY_FORMAT, MCU_FRAME_BUDGET_GATE_VERIFY_VERSION,
+    MCU_FRAME_BUDGET_GATE_VERSION, McuFrameBudgetCeilings, McuFrameBudgetGateReport,
+    McuFrameBudgetGateVerifyReport, McuFrameBudgetRow, check_mcu_frame_budget_gate,
+    compute_overrun_permille, decode_camera_fault_mask, evaluate_mcu_frame_budget_gate,
+    fmt_fault_mask_hex, fmt_overrun_permille_1dp, reject_frame_budget_forbidden_min_keys,
+    render_mcu_frame_budget_gate_markdown, report_mcu_frame_budget_gate,
+    verify_mcu_frame_budget_gate_bytes,
 };
 pub use mcu_image_pack::{
     BudgetHeadroom, MCU_IMAGE_PACK_VERIFY_FORMAT, MCU_IMAGE_PACK_VERIFY_VERSION,
@@ -300,7 +311,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 50] = [
+pub const NODES: [&NodeRecord; 52] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -336,6 +347,8 @@ pub const NODES: [&NodeRecord; 50] = [
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,
     &mcu_fleet_manifest::CHECK_MCU_FLEET_MANIFEST_NODE,
+    &mcu_frame_budget_gate::REPORT_MCU_FRAME_BUDGET_GATE_NODE,
+    &mcu_frame_budget_gate::CHECK_MCU_FRAME_BUDGET_GATE_NODE,
     &mcu_image_pack::FIRMWARE_MCU_IMAGE_PACK_NODE,
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &mcu_latency_gate::REPORT_MCU_LATENCY_GATE_NODE,

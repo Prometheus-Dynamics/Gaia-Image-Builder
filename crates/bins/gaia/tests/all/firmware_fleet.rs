@@ -5495,6 +5495,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6378,6 +6379,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7362,6 +7364,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9043,6 +9046,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11463,6 +11467,43 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("clock sync json"),
     )
     .expect("w clock sync");
+    std::fs::write(
+        files_dir.join("frame-budget.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "cam-front",
+                    "target_period_us": 33333,
+                    "total_us": { "avg": 16800, "p50": 16200, "p90": 20400, "p99": 22900, "max": 24800 },
+                    "detect_us": { "avg": 5100, "p50": 4900, "p90": 5800, "p99": 6200, "max": 6400 },
+                    "deadline_overruns": 0,
+                    "frames_total": 3000,
+                    "shed_discovery_count": 0,
+                    "shed_encode_count": 0,
+                    "camera_fault_state": "healthy",
+                    "active_fault_mask": 0,
+                    "sticky_fault_mask": 0,
+                    "recovery_attempts": 0
+                },
+                {
+                    "label": "cam-rear",
+                    "target_period_us": 33333,
+                    "total_us": { "avg": 15200, "p50": 14800, "p90": 18200, "p99": 20100, "max": 22400 },
+                    "detect_us": { "avg": 4800, "p50": 4600, "p90": 5400, "p99": 5900, "max": 6100 },
+                    "deadline_overruns": 0,
+                    "frames_total": 3000,
+                    "shed_discovery_count": 0,
+                    "shed_encode_count": 1,
+                    "camera_fault_state": "healthy",
+                    "active_fault_mask": "0x0000",
+                    "sticky_fault_mask": "0x0000",
+                    "recovery_attempts": 0
+                }
+            ]
+        }))
+        .expect("frame budget json"),
+    )
+    .expect("w frame budget");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11616,12 +11657,15 @@ partition_spec = '''{part_spec}'''
         "mcu.clock_sync_report",
         "mcu.clock_sync_summary",
         "mcu.clock_sync_verify",
+        "mcu.frame_budget_report",
+        "mcu.frame_budget_summary",
+        "mcu.frame_budget_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 61);
+    assert_eq!(repro_keys.len(), 64);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11633,8 +11677,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 19);
-    assert_eq!(pol.total_gates, 19);
+    assert_eq!(pol.passed_gates, 20);
+    assert_eq!(pol.total_gates, 20);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11731,7 +11775,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (19/19)"), "{html}");
+    assert!(html.contains("POLICY PASS (20/20)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11747,6 +11791,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
     assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
     assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
+    assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
+    assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
     assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
     assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
     assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
@@ -15097,6 +15143,266 @@ recipe = "clock-sync-gate-proof"
     bad_min["targets"][0]["residual_us"]["min"] = serde_json::json!(10);
     std::fs::write(
         files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_frame_budget_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_budget = serde_json::json!({
+        "targets": [
+            {
+                "label": "cam-front",
+                "target_period_us": 33333,
+                "total_us": { "avg": 16800, "p50": 16200, "p90": 20400, "p99": 22900, "max": 24800 },
+                "detect_us": { "avg": 5100, "p50": 4900, "p90": 5800, "p99": 6200, "max": 6400 },
+                "deadline_overruns": 0,
+                "frames_total": 3000,
+                "shed_discovery_count": 0,
+                "shed_encode_count": 0,
+                "camera_fault_state": "healthy",
+                "active_fault_mask": 0,
+                "sticky_fault_mask": 0,
+                "recovery_attempts": 0
+            },
+            {
+                "label": "cam-rear",
+                "target_period_us": 33333,
+                "total_us": { "avg": 15200, "p50": 14800, "p90": 18200, "p99": 20100, "max": 22400 },
+                "detect_us": { "avg": 4800, "p50": 4600, "p90": 5400, "p99": 5900, "max": 6100 },
+                "deadline_overruns": 0,
+                "frames_total": 3000,
+                "shed_discovery_count": 0,
+                "shed_encode_count": 1,
+                "camera_fault_state": "healthy",
+                "active_fault_mask": "0x0000",
+                "sticky_fault_mask": "0x0000",
+                "recovery_attempts": 0
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("frame-budget.json"),
+        serde_json::to_vec_pretty(&good_budget).expect("budget json"),
+    )
+    .expect("w budget");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/frame-budget-gate-proof.toml"),
+        r#"version = 1
+name = "frame-budget-gate-proof"
+description = "Standalone VSYNC frame-budget & fault-free camera gate proof."
+
+[stages]
+pick_budget = "gaia.tree.pick"
+art_budget = "gaia.tree.artifact"
+gate = "gaia.report.mcu-frame-budget-gate"
+verify = "gaia.check.mcu-frame-budget-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_budget.path" = "frame-budget.json"
+"art_budget.kind" = "report"
+"gate.product" = "frame-budget-gate-proof"
+"gate.max_detect_us" = 12000
+"gate.max_total_us" = 33333
+"gate.max_overrun_permille" = 5
+"gate.require_healthy_camera" = true
+"gate.require_zero_active_faults" = true
+"gate.max_recovery_attempts" = 0
+"gate.fail_on_violation" = true
+"verify.max_detect_us" = 12000
+"verify.max_total_us" = 33333
+"verify.max_overrun_permille" = 5
+"verify.require_healthy_camera" = true
+"verify.require_zero_active_faults" = true
+"verify.max_recovery_attempts" = 0
+"policy.product" = "frame-budget-gate-proof"
+"policy.required_formats" = "gaia.mcu-frame-budget-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_budget.tree"
+to = "art_budget.tree"
+
+[[connects]]
+from = "art_budget.artifact"
+to = "gate.frame_budget_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_budget.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "frame-budget-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "frame-budget-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean frame-budget gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on detect_us.max / total_us.max overrun.
+    let mut bad_lat = good_budget.clone();
+    bad_lat["targets"][0]["total_us"]["max"] = serde_json::json!(36000);
+    bad_lat["targets"][0]["detect_us"]["max"] = serde_json::json!(14500);
+    std::fs::write(
+        files_dir.join("frame-budget.json"),
+        serde_json::to_vec_pretty(&bad_lat).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-lat"));
+    assert!(!res.status.success(), "excess total/detect must fail");
+    let err_lat = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_lat.contains("detect_us.max 14500us exceeds ceiling 12000us"),
+        "{err_lat}"
+    );
+    assert!(
+        err_lat.contains("total_us.max 36000us exceeds ceiling 33333us"),
+        "{err_lat}"
+    );
+
+    // 3. Fail-closed on deadline overrun permille.
+    let mut bad_ovr = good_budget.clone();
+    bad_ovr["targets"][1]["deadline_overruns"] = serde_json::json!(30);
+    std::fs::write(
+        files_dir.join("frame-budget.json"),
+        serde_json::to_vec_pretty(&bad_ovr).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-ovr"));
+    assert!(!res.status.success(), "excess overrun permille must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr)
+            .contains("overrun_permille 10 (1.0%) exceeds ceiling 5 (0.5%)"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on camera fault state, active fault bitmask, and recovery attempts.
+    let mut bad_cam = good_budget.clone();
+    bad_cam["targets"][0]["camera_fault_state"] = serde_json::json!("latched_fault");
+    bad_cam["targets"][0]["active_fault_mask"] = serde_json::json!(0x0005);
+    bad_cam["targets"][0]["recovery_attempts"] = serde_json::json!(3);
+    std::fs::write(
+        files_dir.join("frame-budget.json"),
+        serde_json::to_vec_pretty(&bad_cam).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-cam"));
+    assert!(!res.status.success(), "faulted camera must fail");
+    let err_cam = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_cam.contains("camera_fault_state `latched_fault` is not `healthy`"),
+        "{err_cam}"
+    );
+    assert!(
+        err_cam.contains("active_fault_mask 0x0005 (csi_timeout,green_stall) is non-zero"),
+        "{err_cam}"
+    );
+    assert!(
+        err_cam.contains("recovery_attempts 3 exceeds ceiling 0"),
+        "{err_cam}"
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_budget;
+    bad_min["targets"][0]["detect_us"]["min"] = serde_json::json!(1200);
+    std::fs::write(
+        files_dir.join("frame-budget.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

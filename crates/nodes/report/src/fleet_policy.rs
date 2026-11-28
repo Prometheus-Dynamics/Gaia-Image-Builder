@@ -66,6 +66,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-clock-sync-gate-verify",
     "gaia.mcu-fleet-manifest",
     "gaia.mcu-fleet-manifest-verify",
+    "gaia.mcu-frame-budget-gate",
+    "gaia.mcu-frame-budget-gate-verify",
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
@@ -1801,6 +1803,94 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Pass,
                     format!("verified {lock_str}, res p99 {p99}us, skew {skew}us, {missed} miss"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-frame-budget-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let total_us = val
+                    .get("worst_total_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let det_us = val
+                    .get("worst_detect_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ovr = val
+                    .get("total_deadline_overruns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let healthy = val
+                    .get("all_camera_healthy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mask = val
+                    .get("union_active_fault_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let cam = if healthy && mask == 0 {
+                    "cam healthy"
+                } else {
+                    "cam fault"
+                };
+                (
+                    PolicyGateStatus::Pass,
+                    format!("total {total_us}us, det {det_us}us, {ovr} ovr, {cam}"),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-frame-budget-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let total_us = val
+                    .get("worst_total_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let det_us = val
+                    .get("worst_detect_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ovr = val
+                    .get("total_deadline_overruns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let healthy = val
+                    .get("all_camera_healthy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mask = val
+                    .get("union_active_fault_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let cam = if healthy && mask == 0 {
+                    "cam healthy"
+                } else {
+                    "cam fault"
+                };
+                (
+                    PolicyGateStatus::Pass,
+                    format!("verified total {total_us}us, det {det_us}us, {ovr} ovr, {cam}"),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),

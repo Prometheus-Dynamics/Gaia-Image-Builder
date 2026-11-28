@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 23;
+const RECIPE_VERSION: u32 = 24;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -218,6 +218,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_link_health_gate: Option<&'a Value>,
     pub mcu_optics_gate: Option<&'a Value>,
     pub mcu_clock_sync_gate: Option<&'a Value>,
+    pub mcu_frame_budget_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -789,6 +790,41 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">CLOCK: {txt} ({lock_str}, p99 {p99}us, skew {skew}us, {missed} miss)</span> ",
+        );
+    }
+    if let Some(fb) = inputs.mcu_frame_budget_gate {
+        let ok = fb.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fb.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let total_us = fb
+            .get("worst_total_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let det_us = fb
+            .get("worst_detect_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ovr = fb
+            .get("total_deadline_overruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let healthy = fb
+            .get("all_camera_healthy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mask = fb
+            .get("union_active_fault_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u16;
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let cam = if healthy && mask == 0 {
+            "cam healthy"
+        } else {
+            "cam fault"
+        };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">BUDGET: {txt} (total {total_us}us, det {det_us}us, {ovr} ovr, {cam})</span> ",
         );
     }
     out.push_str("</div></header>\n");
@@ -3609,6 +3645,153 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6z) VSYNC Frame-Budget & Fault-Free Camera Readiness Gate (gaia.mcu-frame-budget-gate v1)
+    if let Some(fb) = inputs.mcu_frame_budget_gate {
+        let ok = fb.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fb.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let healthy = fb
+            .get("all_camera_healthy")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let tot_p99 = fb
+            .get("worst_total_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tot_max = fb
+            .get("worst_total_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let det_max = fb
+            .get("worst_detect_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ovr_pm = fb
+            .get("worst_overrun_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let frames = fb.get("total_frames").and_then(Value::as_u64).unwrap_or(0);
+        let ovr = fb
+            .get("total_deadline_overruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let shed_d = fb
+            .get("total_shed_discovery")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let shed_e = fb
+            .get("total_shed_encode")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let amask = fb
+            .get("union_active_fault_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u16;
+        let smask = fb
+            .get("union_sticky_fault_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u16;
+        let recov = fb
+            .get("total_recovery_attempts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate (<code>gaia.mcu-frame-budget-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">All Camera Healthy: {} | Total P99/MAX: {tot_p99} / {tot_max} us | Detect MAX: {det_max} us | Overruns: {ovr}/{frames} ({}) | Shed (Disc/Enc): {shed_d}/{shed_e} | Fault Masks (Active/Sticky): <code>{}</code> / <code>{}</code> | Recoveries: {recov}</p>",
+            if healthy { "yes" } else { "no" },
+            escape_html(&crate::mcu_frame_budget_gate::fmt_overrun_permille_1dp(
+                ovr_pm
+            )),
+            escape_html(&crate::mcu_frame_budget_gate::fmt_fault_mask_hex(amask)),
+            escape_html(&crate::mcu_frame_budget_gate::fmt_fault_mask_hex(smask))
+        );
+        if let Some(rows) = fb.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">Period (us)</th><th>Total P50 / P99 / MAX (us)</th><th>Detect P99 / MAX (us)</th><th class=\"num\">Overruns</th><th class=\"num\">Shed (D/E)</th><th>Camera State</th><th>Active / Sticky</th><th class=\"num\">Recov</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let per = t
+                    .get("target_period_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp50 = t
+                    .pointer("/total_us/p50_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp99 = t
+                    .pointer("/total_us/p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmax = t
+                    .pointer("/total_us/max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dp99 = t
+                    .pointer("/detect_us/p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dmax = t
+                    .pointer("/detect_us/max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tovr = t
+                    .get("deadline_overruns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tfrm = t.get("frames_total").and_then(Value::as_u64).unwrap_or(0);
+                let tpm = t
+                    .get("overrun_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsd = t
+                    .get("shed_discovery_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tse = t
+                    .get("shed_encode_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cstate = t
+                    .get("camera_fault_state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                let tam = t
+                    .get("active_fault_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let tsm = t
+                    .get("sticky_fault_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let trec = t
+                    .get("recovery_attempts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td class=\"num\">{per}</td><td>{tp50} / {tp99} / {tmax}</td><td>{dp99} / {dmax}</td><td class=\"num\">{tovr}/{tfrm} ({})</td><td class=\"num\">{tsd}/{tse}</td><td><code>{}</code></td><td><code>{}</code> / <code>{}</code></td><td class=\"num\">{trec}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(&crate::mcu_frame_budget_gate::fmt_overrun_permille_1dp(tpm)),
+                    escape_html(cstate),
+                    escape_html(&crate::mcu_frame_budget_gate::fmt_fault_mask_hex(tam)),
+                    escape_html(&crate::mcu_frame_budget_gate::fmt_fault_mask_hex(tsm))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3669,7 +3852,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         boot_health_pack,
         mcu_link_health_gate,
         mcu_optics_gate,
-        mcu_clock_sync_gate
+        mcu_clock_sync_gate,
+        mcu_frame_budget_gate
     ),
     outputs(html)
 )]
@@ -3708,6 +3892,7 @@ pub fn report_release_html(
     mcu_link_health_gate: Option<&Artifact>,
     mcu_optics_gate: Option<&Artifact>,
     mcu_clock_sync_gate: Option<&Artifact>,
+    mcu_frame_budget_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3756,6 +3941,7 @@ pub fn report_release_html(
     let link_health_obj = opt_obj("mcu_link_health_gate", mcu_link_health_gate)?;
     let optics_obj = opt_obj("mcu_optics_gate", mcu_optics_gate)?;
     let clock_sync_obj = opt_obj("mcu_clock_sync_gate", mcu_clock_sync_gate)?;
+    let frame_budget_obj = opt_obj("mcu_frame_budget_gate", mcu_frame_budget_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3850,6 +4036,9 @@ pub fn report_release_html(
     }
     if let Some(o) = clock_sync_obj {
         key = key.input("mcu_clock_sync_gate", o.digest);
+    }
+    if let Some(o) = frame_budget_obj {
+        key = key.input("mcu_frame_budget_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -4402,6 +4591,15 @@ pub fn report_release_html(
                 crate::mcu_clock_sync_gate::reject_clock_forbidden_min_keys(clk, "")
                     .map_err(fail)?;
             }
+            let frame_budget_val = load_checked_json(
+                "mcu_frame_budget_gate",
+                frame_budget_obj,
+                "gaia.mcu-frame-budget-gate",
+            )?;
+            if let Some(ref fb) = frame_budget_val {
+                crate::mcu_frame_budget_gate::reject_frame_budget_forbidden_min_keys(fb, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -4446,6 +4644,7 @@ pub fn report_release_html(
                 mcu_link_health_gate: link_health_val.as_ref(),
                 mcu_optics_gate: optics_val.as_ref(),
                 mcu_clock_sync_gate: clock_sync_val.as_ref(),
+                mcu_frame_budget_gate: frame_budget_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -5029,6 +5228,47 @@ mod tests {
                     "passed": true
                 }]
             })),
+            mcu_frame_budget_gate: Some(&json!({
+                "format": "gaia.mcu-frame-budget-gate",
+                "version": 1,
+                "product": "demo",
+                "pass": true,
+                "passed": true,
+                "verified": true,
+                "target_count": 1,
+                "passed_targets": 1,
+                "failed_targets": 0,
+                "all_camera_healthy": true,
+                "worst_total_p99_us": 22900,
+                "worst_total_max_us": 24800,
+                "worst_detect_max_us": 6400,
+                "worst_overrun_permille": 0,
+                "total_frames": 3000,
+                "total_deadline_overruns": 0,
+                "total_shed_discovery": 0,
+                "total_shed_encode": 1,
+                "union_active_fault_mask": 0,
+                "union_sticky_fault_mask": 0,
+                "total_recovery_attempts": 0,
+                "worst_floor_fps_x10": 403,
+                "targets": [{
+                    "label": "cam-front",
+                    "target_period_us": 33333,
+                    "total_us": { "avg_us": 16800, "p50_us": 16200, "p90_us": 20400, "p99_us": 22900, "max_us": 24800 },
+                    "detect_us": { "avg_us": 5100, "p50_us": 4900, "p90_us": 5800, "p99_us": 6200, "max_us": 6400 },
+                    "deadline_overruns": 0,
+                    "frames_total": 3000,
+                    "overrun_permille": 0,
+                    "floor_fps_x10": 403,
+                    "shed_discovery_count": 0,
+                    "shed_encode_count": 1,
+                    "camera_fault_state": "healthy",
+                    "active_fault_mask": 0,
+                    "sticky_fault_mask": 0,
+                    "recovery_attempts": 0,
+                    "passed": true
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -5053,6 +5293,8 @@ mod tests {
         assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
         assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
         assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
+        assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
+        assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
         assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
         assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
         assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
@@ -5207,6 +5449,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
