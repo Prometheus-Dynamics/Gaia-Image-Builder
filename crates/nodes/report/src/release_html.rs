@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 29;
+const RECIPE_VERSION: u32 = 30;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -224,6 +224,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_thermal_power_gate: Option<&'a Value>,
     pub mcu_nvram_health_gate: Option<&'a Value>,
     pub mcu_alert_gate: Option<&'a Value>,
+    pub mcu_calib_session_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -991,6 +992,34 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">ALERTS: {txt} ({}, {}, {fatal}F/{crit}C/{warn}W)</span> ",
             escape_html(sev),
             escape_html(&crate::mcu_alert_gate::fmt_alert_mask_hex(mask))
+        );
+    }
+    if let Some(cs) = inputs.mcu_calib_session_gate {
+        let ok = cs.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && cs.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cells = cs
+            .get("floor_cells_covered")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let shots = cs
+            .get("floor_shots_accepted")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rms = cs
+            .get("worst_reprojection_rms_mpx")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max = cs
+            .get("worst_reprojection_max_mpx")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">CALIB-SES: {txt} ({cells}/48 cells, {shots} shots, RMS {}, MAX {})</span> ",
+            escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rms)),
+            escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(max))
         );
     }
     out.push_str("</div></header>\n");
@@ -4540,6 +4569,102 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6af) Factory Camera Calibration Coverage & Reprojection Readiness Gate (gaia.mcu-calib-session-gate v1)
+    if let Some(cs) = inputs.mcu_calib_session_gate {
+        let ok = cs.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && cs.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let passed_t = cs
+            .get("passed_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total_t = cs.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let conv_t = cs
+            .get("converged_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cells = cs
+            .get("floor_cells_covered")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let shots = cs
+            .get("floor_shots_accepted")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rms = cs
+            .get("worst_reprojection_rms_mpx")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max = cs
+            .get("worst_reprojection_max_mpx")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sm = cs
+            .get("common_scale_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tm = cs
+            .get("common_tilt_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n<h2>Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate (<code>gaia.mcu-calib-session-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Targets: <code>{passed_t}/{total_t}</code> (converged <code>{conv_t}/{total_t}</code>) &middot; Cells: <code>{cells}/48</code> &middot; Shots: <code>{shots}</code> &middot; Scale: <code>0x{sm:x}</code> &middot; Tilt: <code>0x{tm:x}</code> &middot; RMS: <code>{}</code> &middot; MAX: <code>{}</code></p>",
+            escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rms)),
+            escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(max))
+        );
+        if let Some(targets) = cs.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Cells</th><th>Shots</th><th>Scale</th><th>Tilt</th><th>RMS</th><th>MAX</th><th>fx / fy</th><th>k1 / k2</th><th>Conv</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("-");
+                let rcells = row
+                    .get("cells_covered")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rshots = row
+                    .get("shots_accepted")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rsm = row.get("scale_mask").and_then(Value::as_u64).unwrap_or(0);
+                let rtm = row.get("tilt_mask").and_then(Value::as_u64).unwrap_or(0);
+                let rrms = row
+                    .get("reprojection_rms_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rmax = row
+                    .get("reprojection_max_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rfx = row.get("fx_x10").and_then(Value::as_u64).unwrap_or(0);
+                let rfy = row.get("fy_x10").and_then(Value::as_u64).unwrap_or(0);
+                let rk1 = row.get("k1_x10000").and_then(Value::as_i64).unwrap_or(0);
+                let rk2 = row.get("k2_x10000").and_then(Value::as_i64).unwrap_or(0);
+                let rconv = row
+                    .get("converged")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let rok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let rcls = if rok { "pass" } else { "fail" };
+                let rtxt = if rok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{rcells}/48</code></td><td><code>{rshots}</code></td><td><code>0x{rsm:x}</code></td><td><code>0x{rtm:x}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{} / {}</code></td><td><code>{} / {}</code></td><td><code>{rconv}</code></td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rrms)),
+                    escape_html(&crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rmax)),
+                    escape_html(&crate::mcu_calib_session_gate::fmt_focal_x10_1dp(rfx)),
+                    escape_html(&crate::mcu_calib_session_gate::fmt_focal_x10_1dp(rfy)),
+                    escape_html(&crate::mcu_calib_session_gate::fmt_dist_x10000_4dp(rk1)),
+                    escape_html(&crate::mcu_calib_session_gate::fmt_dist_x10000_4dp(rk2))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4606,7 +4731,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_watchdog_gate,
         mcu_thermal_power_gate,
         mcu_nvram_health_gate,
-        mcu_alert_gate
+        mcu_alert_gate,
+        mcu_calib_session_gate
     ),
     outputs(html)
 )]
@@ -4651,6 +4777,7 @@ pub fn report_release_html(
     mcu_thermal_power_gate: Option<&Artifact>,
     mcu_nvram_health_gate: Option<&Artifact>,
     mcu_alert_gate: Option<&Artifact>,
+    mcu_calib_session_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4705,6 +4832,7 @@ pub fn report_release_html(
     let thermal_power_obj = opt_obj("mcu_thermal_power_gate", mcu_thermal_power_gate)?;
     let nvram_health_obj = opt_obj("mcu_nvram_health_gate", mcu_nvram_health_gate)?;
     let alert_obj = opt_obj("mcu_alert_gate", mcu_alert_gate)?;
+    let calib_session_obj = opt_obj("mcu_calib_session_gate", mcu_calib_session_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4817,6 +4945,9 @@ pub fn report_release_html(
     }
     if let Some(o) = alert_obj {
         key = key.input("mcu_alert_gate", o.digest);
+    }
+    if let Some(o) = calib_session_obj {
+        key = key.input("mcu_calib_session_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -5418,6 +5549,15 @@ pub fn report_release_html(
             if let Some(ref al) = alert_val {
                 crate::mcu_alert_gate::reject_alert_forbidden_min_keys(al, "").map_err(fail)?;
             }
+            let calib_session_val = load_checked_json(
+                "mcu_calib_session_gate",
+                calib_session_obj,
+                "gaia.mcu-calib-session-gate",
+            )?;
+            if let Some(ref cs) = calib_session_val {
+                crate::mcu_calib_session_gate::reject_calib_session_forbidden_min_keys(cs, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -5468,6 +5608,7 @@ pub fn report_release_html(
                 mcu_thermal_power_gate: thermal_power_val.as_ref(),
                 mcu_nvram_health_gate: nvram_health_val.as_ref(),
                 mcu_alert_gate: alert_val.as_ref(),
+                mcu_calib_session_gate: calib_session_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -6291,6 +6432,47 @@ mod tests {
                 )
                 .expect("alert gate json"),
             ),
+            mcu_calib_session_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-calib-session-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 2,
+                        "passed_targets": 2,
+                        "failed_targets": 0,
+                        "converged_targets": 2,
+                        "unconverged_targets": 0,
+                        "floor_cells_covered": 32,
+                        "floor_shots_accepted": 30,
+                        "worst_reprojection_rms_mpx": 210,
+                        "worst_reprojection_max_mpx": 540,
+                        "common_scale_mask": 7,
+                        "common_tilt_mask": 15,
+                        "targets": [{
+                            "label": "cam-b",
+                            "grid_mask": 4294967295,
+                            "cells_covered": 32,
+                            "coverage_permille": 666,
+                            "shots_accepted": 30,
+                            "scale_mask": 7,
+                            "tilt_mask": 15,
+                            "reprojection_rms_mpx": 210,
+                            "reprojection_max_mpx": 540,
+                            "fx_x10": 6125,
+                            "fy_x10": 6118,
+                            "k1_x10000": -2150,
+                            "k2_x10000": 420,
+                            "converged": true,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("calib session json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -6321,6 +6503,10 @@ mod tests {
         assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
         assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
         assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
+        assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
+        assert!(
+            html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate")
+        );
         assert!(html.contains("Active Diagnostic Alert Readiness Gate"));
         assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
         assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
@@ -6481,6 +6667,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

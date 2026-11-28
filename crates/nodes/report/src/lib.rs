@@ -36,6 +36,7 @@ mod masking;
 mod mcu_alert_gate;
 mod mcu_budget_diff;
 mod mcu_calib_gate;
+mod mcu_calib_session_gate;
 mod mcu_clock_sync_gate;
 mod mcu_fleet_manifest;
 mod mcu_frame_budget_gate;
@@ -161,6 +162,16 @@ pub use mcu_calib_gate::{
     encode_dmca_v1_blob, evaluate_dmca_calibration_record, evaluate_mcu_calib_gate_json,
     parse_dmca_calibration_json, render_mcu_calib_gate_markdown, report_mcu_calib_gate,
     validate_dmca_record, verify_mcu_calib_gate_bytes,
+};
+pub use mcu_calib_session_gate::{
+    CALIB_GRID_CELLS, CALIB_GRID_MASK_MAX, CALIB_SCALE_MASK_ALL, CALIB_TILT_MASK_ALL,
+    MCU_CALIB_SESSION_GATE_FORMAT, MCU_CALIB_SESSION_GATE_VERIFY_FORMAT,
+    MCU_CALIB_SESSION_GATE_VERIFY_VERSION, MCU_CALIB_SESSION_GATE_VERSION, McuCalibSessionCeilings,
+    McuCalibSessionGateReport, McuCalibSessionGateVerifyReport, McuCalibSessionRow,
+    check_mcu_calib_session_gate, compute_coverage_permille, evaluate_mcu_calib_session_gate,
+    fmt_dist_x10000_4dp, fmt_focal_x10_1dp, fmt_grid_mask_hex, fmt_reproj_mpx_3dp,
+    reject_calib_session_forbidden_min_keys, render_mcu_calib_session_gate_markdown,
+    report_mcu_calib_session_gate, verify_mcu_calib_session_gate_bytes,
 };
 pub use mcu_clock_sync_gate::{
     ClockSyncLockState, ClockSyncWindowUs, MCU_CLOCK_SYNC_GATE_FORMAT,
@@ -359,7 +370,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 62] = [
+pub const NODES: [&NodeRecord; 64] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -393,6 +404,8 @@ pub const NODES: [&NodeRecord; 62] = [
     &mcu_budget_diff::CHECK_MCU_BUDGET_DIFF_NODE,
     &mcu_calib_gate::REPORT_MCU_CALIB_GATE_NODE,
     &mcu_calib_gate::CHECK_MCU_CALIB_GATE_NODE,
+    &mcu_calib_session_gate::REPORT_MCU_CALIB_SESSION_GATE_NODE,
+    &mcu_calib_session_gate::CHECK_MCU_CALIB_SESSION_GATE_NODE,
     &mcu_clock_sync_gate::REPORT_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_fleet_manifest::REPORT_MCU_FLEET_MANIFEST_NODE,

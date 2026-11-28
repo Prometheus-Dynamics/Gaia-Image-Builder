@@ -5501,6 +5501,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6384,6 +6385,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7374,6 +7376,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9061,6 +9064,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11730,6 +11734,45 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("alerts json"),
     )
     .expect("w alerts");
+    std::fs::write(
+        files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "cam-a",
+                    "grid_mask": 17592186044415_u64,
+                    "cells_covered": 44,
+                    "shots_accepted": 40,
+                    "scale_mask": 7,
+                    "tilt_mask": 15,
+                    "reprojection_rms_mpx": 165,
+                    "reprojection_max_mpx": 410,
+                    "fx_x10": 6100,
+                    "fy_x10": 6095,
+                    "k1_x10000": -1980,
+                    "k2_x10000": 380,
+                    "converged": true
+                },
+                {
+                    "label": "cam-b",
+                    "grid_mask": "0x0000ffffffff",
+                    "cells_covered": 32,
+                    "shots_accepted": 30,
+                    "scale_mask": "0x7",
+                    "tilt_mask": "0xf",
+                    "reprojection_rms_mpx": 210,
+                    "reprojection_max_mpx": 540,
+                    "fx_x10": 6125,
+                    "fy_x10": 6118,
+                    "k1_x10000": -2150,
+                    "k2_x10000": 420,
+                    "converged": true
+                }
+            ]
+        }))
+        .expect("calib session json"),
+    )
+    .expect("w calib session");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11901,12 +11944,15 @@ partition_spec = '''{part_spec}'''
         "mcu.alert_gate_report",
         "mcu.alert_gate_summary",
         "mcu.alert_gate_verify",
+        "mcu.calib_session_report",
+        "mcu.calib_session_summary",
+        "mcu.calib_session_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 79);
+    assert_eq!(repro_keys.len(), 82);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11918,8 +11964,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 25);
-    assert_eq!(pol.total_gates, 25);
+    assert_eq!(pol.passed_gates, 26);
+    assert_eq!(pol.total_gates, 26);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12016,7 +12062,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (25/25)"), "{html}");
+    assert!(html.contains("POLICY PASS (26/26)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12038,6 +12084,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
     assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
     assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
+    assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
+    assert!(html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate"));
     assert!(html.contains("Active Diagnostic Alert Readiness Gate"));
     assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
     assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
@@ -16886,6 +16934,292 @@ recipe = "alert-gate-proof"
     bad_min["targets"][0]["min_severity"] = serde_json::json!("info");
     std::fs::write(
         files_dir.join("alerts.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_calib_session_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_calib = serde_json::json!({
+        "targets": [
+            {
+                "label": "cam-a",
+                "grid_mask": 17592186044415_u64,
+                "cells_covered": 44,
+                "shots_accepted": 40,
+                "scale_mask": 7,
+                "tilt_mask": 15,
+                "reprojection_rms_mpx": 165,
+                "reprojection_max_mpx": 410,
+                "fx_x10": 6100,
+                "fy_x10": 6095,
+                "k1_x10000": -1980,
+                "k2_x10000": 380,
+                "converged": true
+            },
+            {
+                "label": "cam-b",
+                "grid_mask": "0x0000ffffffff",
+                "cells_covered": 32,
+                "shots_accepted": 30,
+                "scale_mask": "0x7",
+                "tilt_mask": "0xf",
+                "reprojection_rms_mpx": 210,
+                "reprojection_max_mpx": 540,
+                "fx_x10": 6125,
+                "fy_x10": 6118,
+                "k1_x10000": -2150,
+                "k2_x10000": 420,
+                "converged": true
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&good_calib).expect("calib json"),
+    )
+    .expect("w calib");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/calib-session-gate-proof.toml"),
+        r#"version = 1
+name = "calib-session-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-calib-session-gate"
+verify = "gaia.check.mcu-calib-session-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "calib-session.json"
+"art.kind" = "report"
+"gate.product" = "calib-demo"
+"gate.required_cells_covered" = 24
+"gate.required_shots" = 24
+"gate.require_all_scales" = true
+"gate.require_all_tilts" = true
+"gate.max_reprojection_rms_mpx" = 350
+"gate.max_reprojection_max_mpx" = 900
+"gate.require_converged" = true
+"gate.fail_on_violation" = true
+"verify.required_cells_covered" = 24
+"verify.required_shots" = 24
+"verify.require_all_scales" = true
+"verify.require_all_tilts" = true
+"verify.max_reprojection_rms_mpx" = 350
+"verify.max_reprojection_max_mpx" = 900
+"verify.require_converged" = true
+"policy.product" = "calib-demo"
+"policy.required_formats" = "gaia.mcu-calib-session-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.calib_session_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "calib-session-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "calib-session-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean calib-session gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on insufficient cells/shots, missing scale/tilt diversity, and unconverged solve.
+    let mut bad_cov = good_calib.clone();
+    bad_cov["targets"][0]["grid_mask"] = serde_json::json!(0xffff_u64);
+    bad_cov["targets"][0]["cells_covered"] = serde_json::json!(16);
+    bad_cov["targets"][0]["shots_accepted"] = serde_json::json!(12);
+    bad_cov["targets"][0]["scale_mask"] = serde_json::json!(3);
+    bad_cov["targets"][0]["tilt_mask"] = serde_json::json!(5);
+    bad_cov["targets"][0]["converged"] = serde_json::json!(false);
+    std::fs::write(
+        files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&bad_cov).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-cov"));
+    assert!(
+        !res.status.success(),
+        "insufficient coverage/diversity/unconverged must fail"
+    );
+    let err_cov = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_cov.contains("below required_cells_covered"),
+        "{err_cov}"
+    );
+    assert!(err_cov.contains("below required_shots"), "{err_cov}");
+    assert!(
+        err_cov.contains("missing required scale buckets"),
+        "{err_cov}"
+    );
+    assert!(
+        err_cov.contains("missing required tilt quadrants"),
+        "{err_cov}"
+    );
+    assert!(err_cov.contains("did not converge"), "{err_cov}");
+
+    // 3. Fail-closed on excessive reprojection RMS and MAX errors.
+    let mut bad_reproj = good_calib.clone();
+    bad_reproj["targets"][0]["reprojection_rms_mpx"] = serde_json::json!(420);
+    bad_reproj["targets"][0]["reprojection_max_mpx"] = serde_json::json!(1120);
+    std::fs::write(
+        files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&bad_reproj).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-reproj"));
+    assert!(!res.status.success(), "excessive reprojection must fail");
+    let err_reproj = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_reproj.contains("reprojection_rms 0.420px exceeds ceiling 0.350px"),
+        "{err_reproj}"
+    );
+    assert!(
+        err_reproj.contains("reprojection_max 1.120px exceeds ceiling 0.900px"),
+        "{err_reproj}"
+    );
+
+    // 4. Fail-closed on popcount mismatch and 48-bit mask overflow.
+    let mut bad_pop = good_calib.clone();
+    bad_pop["targets"][0]["cells_covered"] = serde_json::json!(40);
+    std::fs::write(
+        files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&bad_pop).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pop"));
+    assert!(!res.status.success(), "popcount mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("does not match grid_mask popcount"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let mut bad_mask = good_calib.clone();
+    bad_mask["targets"][0]["grid_mask"] = serde_json::json!("0x0001000000000000");
+    bad_mask["targets"][0]["cells_covered"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("calib-session.json"),
+        serde_json::to_vec_pretty(&bad_mask).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mask"));
+    assert!(!res.status.success(), "48-bit mask overflow must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds 48-bit 8x6 mask ceiling"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_calib;
+    bad_min["targets"][0]["min_shots"] = serde_json::json!(10);
+    std::fs::write(
+        files_dir.join("calib-session.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

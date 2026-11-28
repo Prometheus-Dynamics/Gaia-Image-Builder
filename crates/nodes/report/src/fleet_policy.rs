@@ -64,6 +64,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-budget-diff-verify",
     "gaia.mcu-calib-gate",
     "gaia.mcu-calib-gate-verify",
+    "gaia.mcu-calib-session-gate",
+    "gaia.mcu-calib-session-gate-verify",
     "gaia.mcu-clock-sync-gate",
     "gaia.mcu-clock-sync-gate-verify",
     "gaia.mcu-fleet-manifest",
@@ -2309,6 +2311,102 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 "missing boolean `verified` field".into(),
             ),
         },
+        "gaia.mcu-calib-session-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let cells = val
+                    .get("floor_cells_covered")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let shots = val
+                    .get("floor_shots_accepted")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rms = val
+                    .get("worst_reprojection_rms_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = val
+                    .get("worst_reprojection_max_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sm = val
+                    .get("common_scale_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tm = val
+                    .get("common_tilt_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{cells}/48 cells, {shots} shots, s=0x{sm:x}/t=0x{tm:x}, RMS {}, MAX {}",
+                        crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rms),
+                        crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(max)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-calib-session-gate-verify" => {
+            match val.get("verified").and_then(Value::as_bool) {
+                Some(true) => {
+                    let cells = val
+                        .get("floor_cells_covered")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let shots = val
+                        .get("floor_shots_accepted")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let rms = val
+                        .get("worst_reprojection_rms_mpx")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let max = val
+                        .get("worst_reprojection_max_mpx")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let sm = val
+                        .get("common_scale_mask")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let tm = val
+                        .get("common_tilt_mask")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    (
+                        PolicyGateStatus::Pass,
+                        format!(
+                            "verified {cells}/48 cells, {shots} shots, s=0x{sm:x}/t=0x{tm:x}, RMS {}, MAX {}",
+                            crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(rms),
+                            crate::mcu_calib_session_gate::fmt_reproj_mpx_3dp(max)
+                        ),
+                    )
+                }
+                Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                None => (
+                    PolicyGateStatus::Fail,
+                    "missing boolean `verified` field".into(),
+                ),
+            }
+        }
         "gaia.boot-health-pack" => match (
             val.get("pass").and_then(Value::as_bool),
             val.get("verified").and_then(Value::as_bool),
