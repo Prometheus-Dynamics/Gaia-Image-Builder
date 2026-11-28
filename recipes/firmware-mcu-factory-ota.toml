@@ -90,10 +90,12 @@
 #     (multi-MCU fleet health beacons aggregator `/v1/fleet/beacons` readiness gate; strictly rejects `min` keys)
 # 38. `gaia.report.mcu-vision-compliance-gate` + `gaia.check.mcu-vision-compliance-gate`
 #     (6-monitor `0x3F` unified vision compliance receipt `/v1/vision/compliance` readiness gate; strictly rejects `min` keys)
-# 39. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 39. `gaia.report.mcu-vision-budget-gate` + `gaia.check.mcu-vision-budget-gate`
+#     (real-time 5-stage vision pipeline frame budget `/v1/vision/budget` readiness gate; strictly rejects `min` keys)
+# 40. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 40. `gaia.check.fleet-policy` (unified 39-gate compliance scorecard)
-# 41. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 41. `gaia.check.fleet-policy` (unified 40-gate compliance scorecard)
+# 42. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
@@ -114,13 +116,13 @@
 #     dual-core load balance & parallel efficiency readiness card, concurrent
 #     DMA bus contention & underrun readiness card, 16-subsystem health rollup
 #     readiness card, anti-collision periodic work scheduler readiness card,
-#     multi-MCU fleet health beacons readiness card, and 6-monitor vision compliance
-#     readiness card)
+#     multi-MCU fleet health beacons readiness card, 6-monitor vision compliance
+#     readiness card, and 5-stage vision pipeline budget readiness card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 39 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-vision-budget-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 40 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -188,6 +190,8 @@ pick_fleet_beacons = "gaia.tree.pick"
 art_fleet_beacons = "gaia.tree.artifact"
 pick_vision_compliance = "gaia.tree.pick"
 art_vision_compliance = "gaia.tree.artifact"
+pick_vision_budget = "gaia.tree.pick"
+art_vision_budget = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -263,6 +267,8 @@ mcu_fleet_beacons_gate = "gaia.report.mcu-fleet-beacons-gate"
 mcu_fleet_beacons_verify = "gaia.check.mcu-fleet-beacons-gate"
 mcu_vision_compliance_gate = "gaia.report.mcu-vision-compliance-gate"
 mcu_vision_compliance_verify = "gaia.check.mcu-vision-compliance-gate"
+mcu_vision_budget_gate = "gaia.report.mcu-vision-budget-gate"
+mcu_vision_budget_verify = "gaia.check.mcu-vision-budget-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -304,6 +310,7 @@ release_html = "gaia.report.release-html"
 "art_work_scheduler.kind" = "report"
 "art_fleet_beacons.kind" = "report"
 "art_vision_compliance.kind" = "report"
+"art_vision_budget.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -443,6 +450,10 @@ to = "art_fleet_beacons.tree"
 [[connects]]
 from = "pick_vision_compliance.tree"
 to = "art_vision_compliance.tree"
+
+[[connects]]
+from = "pick_vision_budget.tree"
+to = "art_vision_budget.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -1109,6 +1120,18 @@ from = "mcu_vision_compliance_verify.report"
 to = "policy.gates38"
 
 [[connects]]
+from = "art_vision_budget.artifact"
+to = "mcu_vision_budget_gate.telemetry"
+
+[[connects]]
+from = "mcu_vision_budget_gate.report"
+to = "mcu_vision_budget_verify.report"
+
+[[connects]]
+from = "mcu_vision_budget_verify.report"
+to = "policy.gates39"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -1260,8 +1283,12 @@ to = "release_html.mcu_fleet_beacons_gate"
 from = "mcu_vision_compliance_gate.report"
 to = "release_html.mcu_vision_compliance_gate"
 
+[[connects]]
+from = "mcu_vision_budget_gate.report"
+to = "release_html.mcu_vision_budget_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "pick_core_balance.tree", "pick_dma_contention.tree", "pick_health_rollup.tree", "pick_work_scheduler.tree", "pick_fleet_beacons.tree", "pick_vision_compliance.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "pick_core_balance.tree", "pick_dma_contention.tree", "pick_health_rollup.tree", "pick_work_scheduler.tree", "pick_fleet_beacons.tree", "pick_vision_compliance.tree", "pick_vision_budget.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -1383,6 +1410,9 @@ fleet_beacons_verify = "mcu_fleet_beacons_verify.report"
 vision_compliance_report = "mcu_vision_compliance_gate.report"
 vision_compliance_summary = "mcu_vision_compliance_gate.summary"
 vision_compliance_verify = "mcu_vision_compliance_verify.report"
+vision_budget_report = "mcu_vision_budget_gate.report"
+vision_budget_summary = "mcu_vision_budget_gate.summary"
+vision_budget_verify = "mcu_vision_budget_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -1392,8 +1422,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_core_balance_gate.product", "mcu_dma_contention_gate.product", "mcu_health_rollup_gate.product", "mcu_work_scheduler_gate.product", "mcu_fleet_beacons_gate.product", "mcu_vision_compliance_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-vision-budget-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_core_balance_gate.product", "mcu_dma_contention_gate.product", "mcu_health_rollup_gate.product", "mcu_work_scheduler_gate.product", "mcu_fleet_beacons_gate.product", "mcu_vision_compliance_gate.product", "mcu_vision_budget_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -2696,9 +2726,51 @@ default = true
 description = "When true, any vision score floor, active-check coverage, warn ceiling, or fail-count violation fails gaia.report.mcu-vision-compliance-gate."
 sets = ["mcu_vision_compliance_gate.fail_on_violation"]
 
+[parameters.vision_budget_path]
+type = "string"
+default = "vision-budget.json"
+description = "Relative path to the 5-stage vision pipeline frame budget snapshot JSON (/v1/vision/budget) inside the device component."
+sets = ["pick_vision_budget.path"]
+
+[parameters.vision_budget_max_overrun_rate_permille]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window overrun rate in permille (0..=1000; default 0 = zero overruns)."
+sets = ["mcu_vision_budget_gate.max_overrun_rate_permille", "mcu_vision_budget_verify.max_overrun_rate_permille"]
+
+[parameters.vision_budget_max_loop_utilization_permille]
+type = "int"
+default = 850
+description = "Maximum permitted P99 loop utilization in permille (0 disables; default 850 = 85.0%)."
+sets = ["mcu_vision_budget_gate.max_loop_utilization_permille", "mcu_vision_budget_verify.max_loop_utilization_permille"]
+
+[parameters.vision_budget_max_total_p99_us]
+type = "int"
+default = 18000
+description = "Maximum permitted rolling total_us.p99 frame duration in microseconds (0 disables; default 18000 us)."
+sets = ["mcu_vision_budget_gate.max_total_p99_us", "mcu_vision_budget_verify.max_total_p99_us"]
+
+[parameters.vision_budget_max_total_max_us]
+type = "int"
+default = 20000
+description = "Maximum permitted rolling total_us.max frame duration in microseconds (0 disables; default 20000 us)."
+sets = ["mcu_vision_budget_gate.max_total_max_us", "mcu_vision_budget_verify.max_total_max_us"]
+
+[parameters.vision_budget_require_on_budget_or_tight]
+type = "bool"
+default = true
+description = "When true, any target with verdict=overrun fails gaia.report.mcu-vision-budget-gate and gaia.check.mcu-vision-budget-gate."
+sets = ["mcu_vision_budget_gate.require_on_budget_or_tight", "mcu_vision_budget_verify.require_on_budget_or_tight"]
+
+[parameters.fail_on_vision_budget_violation]
+type = "bool"
+default = true
+description = "When true, any overrun-rate, loop-utilization, total P99/MAX, or verdict violation fails gaia.report.mcu-vision-budget-gate."
+sets = ["mcu_vision_budget_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.mcu-core-balance-gate-verify,gaia.mcu-dma-contention-gate-verify,gaia.mcu-health-rollup-gate-verify,gaia.mcu-work-scheduler-gate-verify,gaia.mcu-fleet-beacons-gate-verify,gaia.mcu-vision-compliance-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.mcu-core-balance-gate-verify,gaia.mcu-dma-contention-gate-verify,gaia.mcu-health-rollup-gate-verify,gaia.mcu-work-scheduler-gate-verify,gaia.mcu-fleet-beacons-gate-verify,gaia.mcu-vision-compliance-gate-verify,gaia.mcu-vision-budget-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

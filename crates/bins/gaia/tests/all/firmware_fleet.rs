@@ -5515,6 +5515,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6398,6 +6399,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7402,6 +7404,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9103,6 +9106,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12597,6 +12601,45 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w vision compliance");
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
+        r#"{
+  "verdict": "on_budget",
+  "dominant_stage": "detect",
+  "target_period_us": 20000,
+  "window_samples": 120,
+  "windows_completed": 1,
+  "overrun_frames": 0,
+  "overrun_rate_permille": 0,
+  "last": {
+    "detect_us": 6500,
+    "pose_us": 2000,
+    "overlay_us": 800,
+    "encode_us": 2200,
+    "comms_us": 500,
+    "total_us": 12000,
+    "headroom_us": 8000,
+    "overrun_us": 0,
+    "utilization_permille": 600,
+    "headroom_signed_us": 8000,
+    "overrun": false,
+    "dominant_stage": "detect"
+  },
+  "window": { "frames": 120, "overrun_frames": 0, "overrun_rate_permille": 0, "max_overrun_us": 0 },
+  "lifetime": { "frames": 120, "overrun_frames": 0, "overrun_rate_permille": 0, "max_overrun_us": 0 },
+  "total_us": { "samples": 120, "avg": 11800, "p50": 11700, "p90": 12000, "p99": 12400, "max": 12800, "lifetime_max": 13100 },
+  "headroom_us": { "samples": 120, "avg": 8200, "p50": 8300, "p90": 8500, "p99": 8700, "max": 9000, "lifetime_max": 9200 },
+  "stages": {
+    "detect":  { "samples": 120, "avg": 6400, "p50": 6350, "p90": 6550, "p99": 6700, "max": 6900, "lifetime_max": 7000 },
+    "pose":    { "samples": 120, "avg": 2000, "p50": 1950, "p90": 2100, "p99": 2200, "max": 2300, "lifetime_max": 2400 },
+    "overlay": { "samples": 120, "avg": 800,  "p50": 780,  "p90": 850,  "p99": 900,  "max": 950,  "lifetime_max": 1000 },
+    "encode":  { "samples": 120, "avg": 2100, "p50": 2050, "p90": 2200, "p99": 2300, "max": 2400, "lifetime_max": 2500 },
+    "comms":   { "samples": 120, "avg": 500,  "p50": 480,  "p90": 540,  "p99": 580,  "max": 620,  "lifetime_max": 650 }
+  }
+}
+"#,
+    )
+    .expect("w vision budget");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12810,12 +12853,15 @@ partition_spec = '''{part_spec}'''
         "mcu.vision_compliance_report",
         "mcu.vision_compliance_summary",
         "mcu.vision_compliance_verify",
+        "mcu.vision_budget_report",
+        "mcu.vision_budget_summary",
+        "mcu.vision_budget_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 121);
+    assert_eq!(repro_keys.len(), 124);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12827,8 +12873,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 39);
-    assert_eq!(pol.total_gates, 39);
+    assert_eq!(pol.passed_gates, 40);
+    assert_eq!(pol.total_gates, 40);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12925,7 +12971,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (39/39)"), "{html}");
+    assert!(html.contains("POLICY PASS (40/40)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12993,6 +13039,13 @@ partition_spec = '''{part_spec}'''
         html.contains("VISION: PASS (pass, score 100.0%, 6/6 0x3f, 6P/0W/0F)"),
         "{html}"
     );
+    assert!(
+        html.contains(
+            "BUDGET: PASS (on_budget, util 62.0%, p99 12400 us, max 12800 us, dom detect, ovr 0.0%)"
+        ),
+        "{html}"
+    );
+    assert!(html.contains("MCU Vision Pipeline Budget Gate"), "{html}");
     assert!(html.contains("MCU Vision Compliance Gate"));
     assert!(html.contains("MCU Fleet Health Beacons Gate"));
     assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
@@ -21965,6 +22018,304 @@ recipe = "vision-compliance-proof"
     bad_min["min_score"] = serde_json::json!(900);
     std::fs::write(
         files_dir.join("vision-compliance.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_vision_budget_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_budget: serde_json::Value = serde_json::from_str(
+        r#"{
+  "verdict": "on_budget",
+  "dominant_stage": "detect",
+  "target_period_us": 20000,
+  "window_samples": 120,
+  "windows_completed": 1,
+  "overrun_frames": 0,
+  "overrun_rate_permille": 0,
+  "last": {
+    "detect_us": 6500,
+    "pose_us": 2000,
+    "overlay_us": 800,
+    "encode_us": 2200,
+    "comms_us": 500,
+    "total_us": 12000,
+    "headroom_us": 8000,
+    "overrun_us": 0,
+    "utilization_permille": 600,
+    "headroom_signed_us": 8000,
+    "overrun": false,
+    "dominant_stage": "detect"
+  },
+  "window": { "frames": 120, "overrun_frames": 0, "overrun_rate_permille": 0, "max_overrun_us": 0 },
+  "lifetime": { "frames": 120, "overrun_frames": 0, "overrun_rate_permille": 0, "max_overrun_us": 0 },
+  "total_us": { "samples": 120, "avg": 11800, "p50": 11700, "p90": 12000, "p99": 12400, "max": 12800, "lifetime_max": 13100 },
+  "headroom_us": { "samples": 120, "avg": 8200, "p50": 8300, "p90": 8500, "p99": 8700, "max": 9000, "lifetime_max": 9200 },
+  "stages": {
+    "detect":  { "samples": 120, "avg": 6400, "p50": 6350, "p90": 6550, "p99": 6700, "max": 6900, "lifetime_max": 7000 },
+    "pose":    { "samples": 120, "avg": 2000, "p50": 1950, "p90": 2100, "p99": 2200, "max": 2300, "lifetime_max": 2400 },
+    "overlay": { "samples": 120, "avg": 800,  "p50": 780,  "p90": 850,  "p99": 900,  "max": 950,  "lifetime_max": 1000 },
+    "encode":  { "samples": 120, "avg": 2100, "p50": 2050, "p90": 2200, "p99": 2300, "max": 2400, "lifetime_max": 2500 },
+    "comms":   { "samples": 120, "avg": 500,  "p50": 480,  "p90": 540,  "p99": 580,  "max": 620,  "lifetime_max": 650 }
+  }
+}"#,
+    )
+    .expect("parse good budget");
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
+        serde_json::to_vec_pretty(&good_budget).expect("ser good"),
+    )
+    .expect("w good budget");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/vision-budget-proof.toml"),
+        r#"version = 1
+name = "vision-budget-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-vision-budget-gate"
+verify = "gaia.check.mcu-vision-budget-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "vision-budget.json"
+"art.kind" = "report"
+"gate.product" = "vision-budget-proof"
+"gate.max_overrun_rate_permille" = 0
+"gate.max_loop_utilization_permille" = 850
+"gate.max_total_p99_us" = 18000
+"gate.max_total_max_us" = 20000
+"gate.require_on_budget_or_tight" = true
+"gate.fail_on_violation" = true
+"verify.max_overrun_rate_permille" = 0
+"verify.max_loop_utilization_permille" = 850
+"verify.max_total_p99_us" = 18000
+"verify.max_total_max_us" = 20000
+"verify.require_on_budget_or_tight" = true
+"policy.product" = "vision-budget-proof"
+"policy.required_formats" = "gaia.mcu-vision-budget-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "vision-budget-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "vision-budget-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia build")
+    };
+
+    let parse_out = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Clean pass + cross-store byte reproducibility under PATH="".
+    let res_a = run(&root.join("store-a"));
+    assert!(
+        res_a.status.success(),
+        "clean vision-budget gate failed:\n{}",
+        String::from_utf8_lossy(&res_a.stderr)
+    );
+    let res_b = run(&root.join("store-b"));
+    assert!(
+        res_b.status.success(),
+        "second vision-budget gate failed:\n{}",
+        String::from_utf8_lossy(&res_b.stderr)
+    );
+    let out_a = parse_out(&res_a.stdout);
+    let out_b = parse_out(&res_b.stdout);
+    for key in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must reproduce byte-for-byte"
+        );
+    }
+
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.verify"]).expect("read ver"))
+            .expect("parse ver");
+    assert_eq!(ver_json["format"], "gaia.mcu-vision-budget-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_verdict"], "on_budget");
+    assert_eq!(ver_json["dominant_stage"], "detect");
+    assert_eq!(ver_json["worst_loop_utilization_permille"], 620);
+    assert_eq!(ver_json["worst_total_p99_us"], 12400);
+    assert_eq!(ver_json["worst_total_max_us"], 12800);
+    gaia_report::reject_vision_budget_forbidden_min_keys(&ver_json, "")
+        .expect("verify receipt must have zero min keys");
+
+    // 2. Fail-closed on loop utilization / total P99 violation.
+    let mut bad_p99 = good_budget.clone();
+    bad_p99["verdict"] = serde_json::json!("tight");
+    bad_p99["total_us"]["avg"] = serde_json::json!(17500);
+    bad_p99["total_us"]["p50"] = serde_json::json!(17500);
+    bad_p99["total_us"]["p90"] = serde_json::json!(18000);
+    bad_p99["total_us"]["p99"] = serde_json::json!(18500);
+    bad_p99["total_us"]["max"] = serde_json::json!(19000);
+    bad_p99["total_us"]["lifetime_max"] = serde_json::json!(19000);
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
+        serde_json::to_vec_pretty(&bad_p99).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-p99"));
+    assert!(!res.status.success(), "p99/util breach must fail");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        stderr.contains("max_loop_utilization_permille") && stderr.contains("max_total_p99_us"),
+        "{stderr}"
+    );
+
+    // 3. Fail-closed on overrun rate + total max + require_on_budget_or_tight.
+    let mut bad_ovr = good_budget.clone();
+    bad_ovr["verdict"] = serde_json::json!("overrun");
+    bad_ovr["overrun_frames"] = serde_json::json!(6);
+    bad_ovr["overrun_rate_permille"] = serde_json::json!(50);
+    bad_ovr["window"]["overrun_frames"] = serde_json::json!(6);
+    bad_ovr["window"]["overrun_rate_permille"] = serde_json::json!(50);
+    bad_ovr["window"]["max_overrun_us"] = serde_json::json!(1500);
+    bad_ovr["lifetime"]["overrun_frames"] = serde_json::json!(6);
+    bad_ovr["lifetime"]["overrun_rate_permille"] = serde_json::json!(50);
+    bad_ovr["lifetime"]["max_overrun_us"] = serde_json::json!(1500);
+    bad_ovr["total_us"]["max"] = serde_json::json!(21500);
+    bad_ovr["total_us"]["lifetime_max"] = serde_json::json!(21500);
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
+        serde_json::to_vec_pretty(&bad_ovr).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-ovr"));
+    assert!(!res.status.success(), "overrun must fail");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        stderr.contains("max_overrun_rate_permille")
+            && stderr.contains("max_total_max_us")
+            && stderr.contains("require_on_budget_or_tight"),
+        "{stderr}"
+    );
+
+    // 4. Fail-closed on non-monotonic stage distribution (`p90 > p99`).
+    let mut bad_mono = good_budget.clone();
+    bad_mono["stages"]["detect"]["p90"] = serde_json::json!(6800);
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic stage must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("monotonic percentile"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on `lifetime_max < max`.
+    let mut bad_lmax = good_budget.clone();
+    bad_lmax["total_us"]["lifetime_max"] = serde_json::json!(12000);
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
+        serde_json::to_vec_pretty(&bad_lmax).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-lmax"));
+    assert!(!res.status.success(), "lifetime_max < max must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("lifetime_max"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 6. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_budget;
+    bad_min["stages"]["pose"]["min"] = serde_json::json!(1500);
+    std::fs::write(
+        files_dir.join("vision-budget.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

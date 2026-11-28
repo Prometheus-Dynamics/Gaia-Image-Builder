@@ -59,6 +59,7 @@ mod mcu_power_rails_gate;
 mod mcu_quad_stability_gate;
 mod mcu_stage_profiler_gate;
 mod mcu_thermal_power_gate;
+mod mcu_vision_budget_gate;
 mod mcu_vision_compliance_gate;
 mod mcu_watchdog_gate;
 mod mcu_work_scheduler_gate;
@@ -380,6 +381,17 @@ pub use mcu_thermal_power_gate::{
     render_mcu_thermal_power_gate_markdown, report_mcu_thermal_power_gate,
     verify_mcu_thermal_power_gate_bytes,
 };
+pub use mcu_vision_budget_gate::{
+    CANONICAL_VISION_BUDGET_STAGES, MCU_VISION_BUDGET_GATE_FORMAT,
+    MCU_VISION_BUDGET_GATE_VERIFY_FORMAT, MCU_VISION_BUDGET_GATE_VERIFY_VERSION,
+    MCU_VISION_BUDGET_GATE_VERSION, McuVisionBudgetCeilings, McuVisionBudgetGateReport,
+    McuVisionBudgetGateVerifyReport, McuVisionBudgetTargetRow, VISION_BUDGET_STAGE_COUNT,
+    VisionBudgetCounters, VisionBudgetDistWindow, VisionBudgetLastFrame, VisionBudgetStage,
+    VisionBudgetStages, VisionBudgetVerdict, check_mcu_vision_budget_gate,
+    evaluate_mcu_vision_budget_gate, fmt_vision_budget_permille_pct,
+    reject_vision_budget_forbidden_min_keys, render_mcu_vision_budget_gate_markdown,
+    report_mcu_vision_budget_gate, util_permille_u64, verify_mcu_vision_budget_gate_bytes,
+};
 pub use mcu_vision_compliance_gate::{
     CANONICAL_VISION_CHECK_NAMES, MCU_VISION_COMPLIANCE_GATE_FORMAT,
     MCU_VISION_COMPLIANCE_GATE_VERIFY_FORMAT, MCU_VISION_COMPLIANCE_GATE_VERIFY_VERSION,
@@ -502,7 +514,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 90] = [
+pub const NODES: [&NodeRecord; 92] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -582,6 +594,8 @@ pub const NODES: [&NodeRecord; 90] = [
     &mcu_stage_profiler_gate::CHECK_MCU_STAGE_PROFILER_GATE_NODE,
     &mcu_thermal_power_gate::REPORT_MCU_THERMAL_POWER_GATE_NODE,
     &mcu_thermal_power_gate::CHECK_MCU_THERMAL_POWER_GATE_NODE,
+    &mcu_vision_budget_gate::REPORT_MCU_VISION_BUDGET_GATE_NODE,
+    &mcu_vision_budget_gate::CHECK_MCU_VISION_BUDGET_GATE_NODE,
     &mcu_vision_compliance_gate::REPORT_MCU_VISION_COMPLIANCE_GATE_NODE,
     &mcu_vision_compliance_gate::CHECK_MCU_VISION_COMPLIANCE_GATE_NODE,
     &mcu_watchdog_gate::REPORT_MCU_WATCHDOG_GATE_NODE,

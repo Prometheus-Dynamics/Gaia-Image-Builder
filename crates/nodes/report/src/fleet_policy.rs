@@ -109,6 +109,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-stage-profiler-gate-verify",
     "gaia.mcu-thermal-power-gate",
     "gaia.mcu-thermal-power-gate-verify",
+    "gaia.mcu-vision-budget-gate",
+    "gaia.mcu-vision-budget-gate-verify",
     "gaia.mcu-vision-compliance-gate",
     "gaia.mcu-vision-compliance-gate-verify",
     "gaia.mcu-watchdog-gate",
@@ -3658,6 +3660,116 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             format!(
                                 "verified {overall}, {online} online/{stale} stale, score {}, loop {lp} us, det {dt} us, {crit} crit",
                                 crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-vision-budget-gate" => {
+            if let Err(err) =
+                crate::mcu_vision_budget_gate::reject_vision_budget_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let dom = val
+                            .get("dominant_stage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let util = val
+                            .get("worst_loop_utilization_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_total_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max = val
+                            .get("worst_total_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ovr = val
+                            .get("worst_overrun_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{verdict}, util {}, p99 {p99} us, max {max} us, dom {dom}, ovr {}",
+                                crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(util),
+                                crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(ovr),
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-vision-budget-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_vision_budget_gate::reject_vision_budget_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let dom = val
+                            .get("dominant_stage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let util = val
+                            .get("worst_loop_utilization_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_total_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max = val
+                            .get("worst_total_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ovr = val
+                            .get("worst_overrun_rate_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {verdict}, util {}, p99 {p99} us, max {max} us, dom {dom}, ovr {}",
+                                crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(util),
+                                crate::mcu_vision_budget_gate::fmt_vision_budget_permille_pct(ovr),
                             ),
                         )
                     }
