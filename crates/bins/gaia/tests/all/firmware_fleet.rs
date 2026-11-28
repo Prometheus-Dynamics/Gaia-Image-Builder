@@ -9,20 +9,22 @@
 
 use gaia_firmware_elf::{
     ELF_REPRO_FORMAT, ELF_REPRO_VERSION, ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION,
-    ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, IMAGE_COMPOSE_FORMAT,
-    IMAGE_COMPOSE_VERSION, IMAGE_INSPECT_FORMAT, IMAGE_INSPECT_VERSION, IMAGE_VERIFY_FORMAT,
-    IMAGE_VERIFY_VERSION, ImageComposeManifest, ImageInspectReport, ImageVerifyReport,
-    OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_DELTA_FORMAT, OTA_DELTA_VERIFY_FORMAT,
-    OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION,
-    Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest, OtaVerifyReport,
-    PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT, PARTITION_PLAN_VERIFY_VERSION,
-    PARTITION_PLAN_VERSION, PARTITION_TABLE_BIN_BYTES, PARTITION_TABLE_FORMAT,
-    PARTITION_TABLE_VERIFY_FORMAT, PartitionPlanManifest, PartitionPlanVerifyReport,
-    PartitionTableManifest, PartitionTableVerifyReport, SectionReproStatus,
-    apply_and_verify_ota_delta_dir, check_elf_repro, check_esp_merged, check_firmware_image,
-    check_ota_bundle, check_ota_delta, check_partition_plan, compose_image_artifacts, crc32c,
-    firmware_ota_bundle, firmware_ota_delta, firmware_ota_header, firmware_partition_plan,
-    md5_digest, verify_ota_bundle_dir, verify_partition_table_bin,
+    ElfReproReport, EspAppDescriptor, EspMergedVerifyReport, FLASH_IMAGE_COMPOSE_FORMAT,
+    FLASH_IMAGE_VERIFY_FORMAT, FlashImageComposeManifest, FlashImageVerifyReport,
+    IMAGE_COMPOSE_FORMAT, IMAGE_COMPOSE_VERSION, IMAGE_INSPECT_FORMAT, IMAGE_INSPECT_VERSION,
+    IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageComposeManifest, ImageInspectReport,
+    ImageVerifyReport, OTA_BUNDLE_FORMAT, OTA_BUNDLE_VERSION, OTA_DELTA_FORMAT,
+    OTA_DELTA_VERIFY_FORMAT, OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT,
+    OTA_VERIFY_VERSION, Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest,
+    OtaVerifyReport, PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT,
+    PARTITION_PLAN_VERIFY_VERSION, PARTITION_PLAN_VERSION, PARTITION_TABLE_BIN_BYTES,
+    PARTITION_TABLE_FORMAT, PARTITION_TABLE_VERIFY_FORMAT, PartitionPlanManifest,
+    PartitionPlanVerifyReport, PartitionTableManifest, PartitionTableVerifyReport,
+    SectionReproStatus, apply_and_verify_ota_delta_dir, check_elf_repro, check_esp_merged,
+    check_firmware_image, check_ota_bundle, check_ota_delta, check_partition_plan,
+    compose_image_artifacts, crc32c, firmware_ota_bundle, firmware_ota_delta, firmware_ota_header,
+    firmware_partition_plan, md5_digest, verify_flash_image_compose_dir, verify_ota_bundle_dir,
+    verify_partition_table_bin,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -10389,4 +10391,439 @@ sets = ["pt.flash_size_bytes", "verify.expected_flash_size_bytes"]
         stderr.contains("mandatory 8 KiB `data/ota` (`otadata`)"),
         "expected otadata error, got:\n{stderr}"
     );
+}
+
+#[test]
+fn closed_loop_mcu_factory_flash_image_reproduces_and_rejects_tamper_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    let gz = |tag: &[u8]| -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03];
+        out.extend_from_slice(tag);
+        out
+    };
+
+    // Minimal valid ELF32 RISC-V binary with .text/.rodata/.data/.bss and clean symbol table.
+    let make_clean_elf32 = || -> Vec<u8> {
+        let secs: [(&str, u32, u32, u32, u32); 4] = [
+            (".text", 1, 0x6, 0x4200_0000, 32768),
+            (".rodata", 1, 0x2, 0x3c00_0000, 8192),
+            (".data", 1, 0x3, 0x3fc8_0000, 1024),
+            (".bss", 8, 0x3, 0x3fc8_1000, 4096),
+        ];
+        let shstrtab_idx = 5u16;
+        let strtab_idx = 6u16;
+        let total_shnum = 8u16;
+
+        let mut shstrtab = vec![0u8];
+        let mut sec_name_offs = Vec::new();
+        for s in secs {
+            sec_name_offs.push(shstrtab.len() as u32);
+            shstrtab.extend_from_slice(s.0.as_bytes());
+            shstrtab.push(0);
+        }
+        let shstrtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".shstrtab\0");
+        let strtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".strtab\0");
+        let symtab_name_off = shstrtab.len() as u32;
+        shstrtab.extend_from_slice(b".symtab\0");
+
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 16];
+        let name_off = strtab.len() as u32;
+        strtab.extend_from_slice(b"app_main\0");
+        let mut ent = [0u8; 16];
+        ent[0..4].copy_from_slice(&name_off.to_le_bytes());
+        ent[4..8].copy_from_slice(&0x4200_0000u32.to_le_bytes());
+        ent[8..12].copy_from_slice(&512u32.to_le_bytes());
+        ent[12] = (1 << 4) | 2;
+        ent[14..16].copy_from_slice(&1u16.to_le_bytes());
+        symtab.extend_from_slice(&ent);
+
+        let mut out = vec![0u8; 52];
+        let mut sec_file_offs = Vec::new();
+        for s in secs {
+            if s.1 == 8 {
+                sec_file_offs.push(52u32);
+            } else {
+                let off = out.len() as u32;
+                sec_file_offs.push(off);
+                out.resize(out.len() + s.4 as usize, 0x13);
+            }
+        }
+        let shstrtab_off = out.len() as u32;
+        out.extend_from_slice(&shstrtab);
+        let strtab_off = out.len() as u32;
+        out.extend_from_slice(&strtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let symtab_off = out.len() as u32;
+        out.extend_from_slice(&symtab);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+        let shoff = out.len() as u32;
+
+        let push_shdr = |buf: &mut Vec<u8>,
+                         name: u32,
+                         kind: u32,
+                         flags: u32,
+                         addr: u32,
+                         offset: u32,
+                         size: u32,
+                         link: u32,
+                         entsize: u32| {
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&kind.to_le_bytes());
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&addr.to_le_bytes());
+            buf.extend_from_slice(&offset.to_le_bytes());
+            buf.extend_from_slice(&size.to_le_bytes());
+            buf.extend_from_slice(&link.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&4u32.to_le_bytes());
+            buf.extend_from_slice(&entsize.to_le_bytes());
+        };
+        push_shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (i, s) in secs.iter().enumerate() {
+            push_shdr(
+                &mut out,
+                sec_name_offs[i],
+                s.1,
+                s.2,
+                s.3,
+                sec_file_offs[i],
+                s.4,
+                0,
+                0,
+            );
+        }
+        push_shdr(
+            &mut out,
+            shstrtab_name_off,
+            3,
+            0,
+            0,
+            shstrtab_off,
+            shstrtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            strtab_name_off,
+            3,
+            0,
+            0,
+            strtab_off,
+            strtab.len() as u32,
+            0,
+            0,
+        );
+        push_shdr(
+            &mut out,
+            symtab_name_off,
+            2,
+            0,
+            0,
+            symtab_off,
+            symtab.len() as u32,
+            u32::from(strtab_idx),
+            16,
+        );
+        out[0..4].copy_from_slice(b"\x7fELF");
+        out[4] = 1;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&243u16.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[32..36].copy_from_slice(&shoff.to_le_bytes());
+        out[40..42].copy_from_slice(&52u16.to_le_bytes());
+        out[46..48].copy_from_slice(&40u16.to_le_bytes());
+        out[48..50].copy_from_slice(&total_shnum.to_le_bytes());
+        out[50..52].copy_from_slice(&shstrtab_idx.to_le_bytes());
+        out
+    };
+
+    let files_dir = root.join("components/device/files");
+    let dist_dir = files_dir.join("dist");
+    std::fs::create_dir_all(dist_dir.join("_app/immutable/entry")).expect("mkdir dist");
+    std::fs::write(files_dir.join("bootloader.bin"), vec![0xB0u8; 4096]).expect("w boot");
+    std::fs::write(files_dir.join("app.bin"), vec![0xA5u8; 32768]).expect("w app");
+    std::fs::write(files_dir.join("firmware.elf"), make_clean_elf32()).expect("w elf");
+    std::fs::write(dist_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
+    std::fs::write(dist_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
+    std::fs::write(dist_dir.join("index.html.br"), b"skip").expect("w html.br");
+    std::fs::write(
+        dist_dir.join("_app/immutable/entry/app.js"),
+        "export const v = 1;\n",
+    )
+    .expect("w js");
+    std::fs::write(
+        dist_dir.join("_app/immutable/entry/app.js.gz"),
+        gz(&vec![b'W'; 8192]),
+    )
+    .expect("w js.gz");
+    std::fs::write(dist_dir.join("_app/immutable/entry/app.js.br"), b"skip").expect("w js.br");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/mcu-factory-closed-loop.toml"),
+        r#"version = 1
+name = "mcu-factory-closed-loop"
+description = "Closed-loop partition-table + web-bundle + mcu-image-pack + flash-image-compose + fleet-policy pipeline."
+
+[stages]
+pick_boot = "gaia.tree.pick"
+art_boot = "gaia.tree.artifact"
+pick_app = "gaia.tree.pick"
+art_app = "gaia.tree.artifact"
+pick_elf = "gaia.tree.pick"
+art_elf = "gaia.tree.artifact"
+pt = "gaia.firmware.partition-table"
+pt_verify = "gaia.check.partition-table"
+web = "gaia.firmware.web-bundle"
+web_verify = "gaia.check.web-bundle"
+pack = "gaia.firmware.mcu-image-pack"
+pack_verify = "gaia.check.mcu-image-pack"
+compose = "gaia.firmware.flash-image-compose"
+compose_verify = "gaia.check.flash-image-compose"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_boot.path" = "bootloader.bin"
+"art_boot.kind" = "bin"
+"pick_app.path" = "app.bin"
+"art_app.kind" = "bin"
+"pick_elf.path" = "firmware.elf"
+"art_elf.kind" = "elf"
+"pt.profile" = "flash-4m-core"
+"pt.flash_size_bytes" = 4194304
+"pt.table_offset" = 32768
+"pt.spec" = '[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"1536K"},{"name":"ota_1","type":"app","subtype":"ota_1","size":"1536K"},{"name":"web_ui","type":"data","subtype":"0x40","size":"768K","flags":["readonly"]}]'
+"pt_verify.expected_flash_size_bytes" = 4194304
+"pt_verify.require_ab_ota" = true
+"web.subdir" = "dist"
+"web.max_total_bytes" = 786432
+"web.prefer_gzip" = true
+"web.spa_fallback" = ""
+"web_verify.max_total_bytes" = 786432
+"pack.profile" = "flash-4m-core"
+"pack.web_mode" = "paired"
+"pack.total_flash_budget_bytes" = 2359296
+"pack.app_flash_budget_bytes" = 1572864
+"pack.web_flash_budget_bytes" = 786432
+"pack.sram_budget_bytes" = 327680
+"pack.psram_budget_bytes" = 0
+"pack.symbol_profiles" = "no-soft-f64,no-u64-div"
+"pack.fail_on_violation" = true
+"pack_verify.max_total_flash_bytes" = 2359296
+"pack_verify.max_sram_bytes" = 327680
+"pack_verify.max_psram_bytes" = 0
+"pack_verify.required_symbol_profiles" = "no-soft-f64,no-u64-div"
+"compose.profile" = "flash-4m-core"
+"compose.bootloader_offset" = 0
+"compose.table_offset" = 32768
+"compose.app_partition" = "ota_0"
+"compose.data_names" = "web_ui"
+"compose.flash_size_bytes" = 4194304
+"compose.pad_to_flash_size" = false
+"compose_verify.expected_flash_size_bytes" = 4194304
+"compose_verify.require_ab_ota" = true
+"policy.product" = "mcu-factory-closed-loop"
+"policy.required_formats" = "gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_boot.tree"
+to = "art_boot.tree"
+[[connects]]
+from = "pick_app.tree"
+to = "art_app.tree"
+[[connects]]
+from = "pick_elf.tree"
+to = "art_elf.tree"
+[[connects]]
+from = "pt.bundle"
+to = "pt_verify.bundle"
+[[connects]]
+from = "web.bundle"
+to = "web_verify.bundle"
+[[connects]]
+from = "art_elf.artifact"
+to = "pack.elf"
+[[connects]]
+from = "web.bundle"
+to = "pack.web_bundle"
+[[connects]]
+from = "pack.bundle"
+to = "pack_verify.bundle"
+[[connects]]
+from = "art_boot.artifact"
+to = "compose.bootloader"
+[[connects]]
+from = "pt.bin"
+to = "compose.partition_table"
+[[connects]]
+from = "art_app.artifact"
+to = "compose.app"
+[[connects]]
+from = "web.assets_bin"
+to = "compose.data_payloads0"
+[[connects]]
+from = "compose.bundle"
+to = "compose_verify.bundle"
+[[connects]]
+from = "pt_verify.report"
+to = "policy.gates0"
+[[connects]]
+from = "web_verify.report"
+to = "policy.gates1"
+[[connects]]
+from = "pack_verify.report"
+to = "policy.gates2"
+[[connects]]
+from = "compose_verify.report"
+to = "policy.gates3"
+
+[inputs]
+source = ["pick_boot.tree", "pick_app.tree", "pick_elf.tree", "web.assets"]
+
+[outputs]
+flash_bundle = "compose.bundle"
+flash_image = "compose.image"
+flash_manifest = "compose.manifest"
+flash_summary = "compose.summary"
+compose_verify = "compose_verify.report"
+ota_manifest = "pack.manifest"
+partitions_bin = "pt.bin"
+policy_report = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-factory-closed-loop"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "factory"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "mcu-factory-closed-loop"
+"#,
+    )
+    .expect("w product");
+
+    let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build");
+        assert!(
+            out.status.success(),
+            "closed-loop gaia build failed under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    let out_a = run_build(&root.join("store-a"));
+    let out_b = run_build(&root.join("store-b"));
+    for key in [
+        "factory.flash_image",
+        "factory.flash_manifest",
+        "factory.flash_summary",
+        "factory.compose_verify",
+        "factory.ota_manifest",
+        "factory.partitions_bin",
+        "factory.policy_report",
+    ] {
+        let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+        let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+        assert_eq!(a, b, "{key} must reproduce byte-for-byte under PATH=\"\"");
+    }
+
+    let man: FlashImageComposeManifest = serde_json::from_slice(
+        &std::fs::read(&out_a["factory.flash_manifest"]).expect("read flash_manifest"),
+    )
+    .expect("parse flash_manifest");
+    assert_eq!(man.format, FLASH_IMAGE_COMPOSE_FORMAT);
+    assert_eq!(man.segment_count, 4);
+    assert!(man.ab_ota_enabled);
+    assert!(
+        man.segments
+            .iter()
+            .any(|s| s.role == "data" && s.label == "web_ui")
+    );
+
+    let ver: FlashImageVerifyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["factory.compose_verify"]).expect("read compose_verify"),
+    )
+    .expect("parse compose_verify");
+    assert_eq!(ver.format, FLASH_IMAGE_VERIFY_FORMAT);
+    assert!(ver.verified);
+    assert!(ver.partition_table_md5_verified);
+    assert!(ver.gap_bytes_verified);
+    assert!(ver.summary_md_verified);
+
+    let pol: FleetPolicyReport = serde_json::from_slice(
+        &std::fs::read(&out_a["factory.policy_report"]).expect("read policy_report"),
+    )
+    .expect("parse policy_report");
+    assert!(pol.passed);
+    assert_eq!(pol.passed_gates, 4);
+
+    // Fail-closed tamper check: flipping 1 byte inside `flash-image.bin` in a copied bundle fails!
+    let src_bun = &out_a["factory.flash_bundle"];
+    let tam_bun = root.join("tampered-flash-bundle");
+    std::fs::create_dir_all(&tam_bun).expect("mkdir tam");
+    for f in ["flash-image.bin", "flash-image.json", "flash-image.md"] {
+        gaia_store::copy_file(src_bun.join(f), tam_bun.join(f)).expect("cp");
+    }
+    let mut raw_img = std::fs::read(tam_bun.join("flash-image.bin")).expect("read img");
+    raw_img[0x8000 + 12] ^= 0x01; // flip 1 bit in embedded partitions.bin
+    std::fs::write(tam_bun.join("flash-image.bin"), raw_img).expect("w bad img");
+    let err = verify_flash_image_compose_dir(&tam_bun, 4 * 1024 * 1024, true)
+        .expect_err("flipped byte in flash-image.bin must fail closed");
+    assert!(err.contains("SHA-256 mismatch"), "{err}");
 }

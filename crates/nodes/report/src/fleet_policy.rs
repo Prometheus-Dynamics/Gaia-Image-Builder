@@ -48,6 +48,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.esp-merged-verify",
     "gaia.firmware-bundle-verify",
     "gaia.firmware-image-verify",
+    "gaia.flash-image-compose-verify",
     "gaia.flash-manifest-verify",
     "gaia.fleet-bench-gate",
     "gaia.fleet-budget",
@@ -1013,6 +1014,34 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.flash-image-compose-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let profile = val.get("profile").and_then(Value::as_str).unwrap_or("?");
+                let segs = val
+                    .get("segment_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let img_sz = val
+                    .get("image_size_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let gaps = val
+                    .get("gap_bytes_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "profile={profile}, {segs} segments, {img_sz} B, 0xFF gaps verified={gaps}"
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.partition-table-verify" => match val.get("verified").and_then(Value::as_bool) {

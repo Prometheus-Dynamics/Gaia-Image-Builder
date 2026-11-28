@@ -9,6 +9,7 @@
 pub mod convert;
 pub mod elf_repro;
 pub mod esp_merged;
+pub mod flash_image_compose;
 pub mod image_compose;
 pub mod image_inspect;
 pub mod ofw1;
@@ -33,6 +34,12 @@ pub use esp_merged::{
     ESP_MERGED_VERIFY_FORMAT, ESP_MERGED_VERIFY_VERSION, EspMergedCheckOptions,
     EspMergedVerifyReport, VerifiedEspMergedApp, check_esp_merged,
     parse_expected_bootloader_offset, verify_esp_merged_bytes,
+};
+pub use flash_image_compose::{
+    FLASH_IMAGE_COMPOSE_FORMAT, FLASH_IMAGE_COMPOSE_VERSION, FLASH_IMAGE_VERIFY_FORMAT,
+    FLASH_IMAGE_VERIFY_VERSION, FlashImageComposeInputs, FlashImageComposeManifest,
+    FlashImageSegment, FlashImageVerifyReport, check_flash_image_compose, compose_flash_image,
+    firmware_flash_image_compose, render_flash_image_markdown, verify_flash_image_compose_dir,
 };
 pub use image_compose::{
     ComposedImageSegment, IMAGE_COMPOSE_FORMAT, IMAGE_COMPOSE_VERSION, ImageComposeInputs,
@@ -101,11 +108,13 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 17] = [
+pub const NODES: [&NodeRecord; 19] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
     &esp_merged::CHECK_ESP_MERGED_NODE,
+    &flash_image_compose::FIRMWARE_FLASH_IMAGE_COMPOSE_NODE,
+    &flash_image_compose::CHECK_FLASH_IMAGE_COMPOSE_NODE,
     &image_compose::FIRMWARE_IMAGE_COMPOSE_NODE,
     &image_inspect::FIRMWARE_IMAGE_INSPECT_NODE,
     &ofw1::FIRMWARE_OTA_HEADER_NODE,
