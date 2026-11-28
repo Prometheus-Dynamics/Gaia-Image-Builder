@@ -2,9 +2,9 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# `quad-stability.json`, `link-health.json`, `optics.json`, and `web/` static UI assets) plus declarative
+# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, and `web/` static UI assets) plus declarative
 # partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
-# quad stability, link health, optics/AE/AWB, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
+# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -47,22 +47,25 @@
 # 17. `gaia.report.mcu-optics-gate` + `gaia.check.mcu-optics-gate`
 #     (factory focus-peaking, anti-flicker AE, and Q8.8 AWB readiness gate;
 #      strictly rejects `min` keys)
-# 18. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 18. `gaia.report.mcu-clock-sync-gate` + `gaia.check.mcu-clock-sync-gate`
+#     (multi-MCU fleet clock-discipline & synchronized trigger readiness gate;
+#      strictly rejects `min` keys)
+# 19. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 19. `gaia.check.fleet-policy` (unified 18-gate compliance scorecard)
-# 20. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 20. `gaia.check.fleet-policy` (unified 19-gate compliance scorecard)
+# 21. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
 #     64 B DMBH v1 factory A/B boot-health card, ESP-IDF NVS v2 provisioning partition
 #     card, multi-arch MCU fleet release matrix, SHA-256 Merkle release bundle seal,
 #     quad corner-stability & pose-flip card, multi-transport link & browser-smoke card,
-#     and factory optics & AE/AWB readiness card)
+#     factory optics & AE/AWB readiness card, and fleet clock-discipline & trigger-sync card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 18 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 19 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -88,6 +91,8 @@ pick_link = "gaia.tree.pick"
 art_link = "gaia.tree.artifact"
 pick_optics = "gaia.tree.pick"
 art_optics = "gaia.tree.artifact"
+pick_clock = "gaia.tree.pick"
+art_clock = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -121,6 +126,8 @@ mcu_link_gate = "gaia.report.mcu-link-health-gate"
 mcu_link_verify = "gaia.check.mcu-link-health-gate"
 mcu_optics_gate = "gaia.report.mcu-optics-gate"
 mcu_optics_verify = "gaia.check.mcu-optics-gate"
+mcu_clock_gate = "gaia.report.mcu-clock-sync-gate"
+mcu_clock_verify = "gaia.check.mcu-clock-sync-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -141,6 +148,7 @@ release_html = "gaia.report.release-html"
 "art_quad.kind" = "report"
 "art_link.kind" = "report"
 "art_optics.kind" = "report"
+"art_clock.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -196,6 +204,10 @@ to = "art_link.tree"
 [[connects]]
 from = "pick_optics.tree"
 to = "art_optics.tree"
+
+[[connects]]
+from = "pick_clock.tree"
+to = "art_clock.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -610,6 +622,18 @@ from = "mcu_optics_verify.report"
 to = "policy.gates17"
 
 [[connects]]
+from = "art_clock.artifact"
+to = "mcu_clock_gate.clock_sync_json"
+
+[[connects]]
+from = "mcu_clock_gate.report"
+to = "mcu_clock_verify.receipt"
+
+[[connects]]
+from = "mcu_clock_verify.report"
+to = "policy.gates18"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -677,8 +701,12 @@ to = "release_html.mcu_link_health_gate"
 from = "mcu_optics_gate.report"
 to = "release_html.mcu_optics_gate"
 
+[[connects]]
+from = "mcu_clock_gate.report"
+to = "release_html.mcu_clock_sync_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -737,6 +765,9 @@ link_health_verify = "mcu_link_verify.report"
 optics_gate_report = "mcu_optics_gate.report"
 optics_gate_summary = "mcu_optics_gate.summary"
 optics_gate_verify = "mcu_optics_verify.report"
+clock_sync_report = "mcu_clock_gate.report"
+clock_sync_summary = "mcu_clock_gate.summary"
+clock_sync_verify = "mcu_clock_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -746,8 +777,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -1192,9 +1223,63 @@ default = true
 description = "When true, any focus sharpness, highlight clipping, or AWB violation fails gaia.report.mcu-optics-gate."
 sets = ["mcu_optics_gate.fail_on_violation"]
 
+[parameters.clock_sync_path]
+type = "string"
+default = "clock-sync.json"
+description = "Relative path to the multi-MCU fleet clock-discipline & synchronized trigger JSON inside the device component."
+sets = ["pick_clock.path"]
+
+[parameters.clock_require_locked]
+type = "bool"
+default = true
+description = "When true, every target must report lock_state == locked."
+sets = ["mcu_clock_gate.require_locked", "mcu_clock_verify.require_locked"]
+
+[parameters.clock_max_residual_p99_us]
+type = "int"
+default = 500
+description = "Ceiling on clock residual_us.p99_us in microseconds (0 disables; default 500 us)."
+sets = ["mcu_clock_gate.max_residual_p99_us", "mcu_clock_verify.max_residual_p99_us"]
+
+[parameters.clock_max_residual_us]
+type = "int"
+default = 1000
+description = "Hard worst-case ceiling on clock residual_us.max_us in microseconds (0 disables; default 1000 us)."
+sets = ["mcu_clock_gate.max_residual_us", "mcu_clock_verify.max_residual_us"]
+
+[parameters.clock_max_rtt_p99_us]
+type = "int"
+default = 25000
+description = "Ceiling on clock-sync exchange rtt_us.p99_us in microseconds (0 disables; default 25000 us)."
+sets = ["mcu_clock_gate.max_rtt_p99_us", "mcu_clock_verify.max_rtt_p99_us"]
+
+[parameters.clock_max_abs_drift_ppm_q8]
+type = "int"
+default = 25600
+description = "Symmetric ceiling on |drift_ppm_q8| in Q8.8 units (256 = 1.0 ppm; default 25600 = +/-100.0 ppm; 0 disables)."
+sets = ["mcu_clock_gate.max_abs_drift_ppm_q8", "mcu_clock_verify.max_abs_drift_ppm_q8"]
+
+[parameters.clock_max_trigger_skew_us]
+type = "int"
+default = 500
+description = "Hard ceiling on synchronized trigger_skew_max_us in microseconds (0 disables; default 500 us)."
+sets = ["mcu_clock_gate.max_trigger_skew_us", "mcu_clock_verify.max_trigger_skew_us"]
+
+[parameters.clock_max_triggers_missed]
+type = "int"
+default = 0
+description = "Maximum allowed missed synchronized triggers per target (default 0)."
+sets = ["mcu_clock_gate.max_triggers_missed", "mcu_clock_verify.max_triggers_missed"]
+
+[parameters.fail_on_clock_violation]
+type = "bool"
+default = true
+description = "When true, any clock lock, residual, RTT, drift, trigger skew, or missed-trigger violation fails gaia.report.mcu-clock-sync-gate."
+sets = ["mcu_clock_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

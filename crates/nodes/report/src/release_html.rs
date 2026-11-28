@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 22;
+const RECIPE_VERSION: u32 = 23;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -217,6 +217,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub boot_health_pack: Option<&'a Value>,
     pub mcu_link_health_gate: Option<&'a Value>,
     pub mcu_optics_gate: Option<&'a Value>,
+    pub mcu_clock_sync_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -758,6 +759,36 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">OPTICS: {txt} (sharp {}, clip {}, AWB {cct}K)</span> ",
             escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(sharp)),
             escape_html(&crate::mcu_optics_gate::fmt_permille_1dp(clip))
+        );
+    }
+    if let Some(clk) = inputs.mcu_clock_sync_gate {
+        let ok = clk.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && clk
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let locked = clk
+            .get("all_locked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let p99 = clk
+            .get("worst_residual_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skew = clk
+            .get("worst_trigger_skew_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let missed = clk
+            .get("total_triggers_missed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let lock_str = if locked { "locked" } else { "unlocked" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">CLOCK: {txt} ({lock_str}, p99 {p99}us, skew {skew}us, {missed} miss)</span> ",
         );
     }
     out.push_str("</div></header>\n");
@@ -3469,6 +3500,115 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6y) Multi-MCU Fleet Clock-Discipline & Synchronized Trigger Gate (gaia.mcu-clock-sync-gate v1)
+    if let Some(clk) = inputs.mcu_clock_sync_gate {
+        let ok = clk.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && clk
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let locked = clk
+            .get("all_locked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let res_p99 = clk
+            .get("worst_residual_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let res_max = clk
+            .get("worst_residual_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rtt_p99 = clk
+            .get("worst_rtt_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rtt_max = clk
+            .get("worst_rtt_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let drift_q8 = clk
+            .get("worst_abs_drift_ppm_q8")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skew_max = clk
+            .get("worst_trigger_skew_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let armed = clk
+            .get("total_triggers_armed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let missed = clk
+            .get("total_triggers_missed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate (<code>gaia.mcu-clock-sync-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">All Locked: {} | Residual P99/MAX: {res_p99} / {res_max} us | RTT P99/MAX: {rtt_p99} / {rtt_max} us | Worst |Drift|: {} | Trigger Skew MAX: {skew_max} us | Triggers Missed/Armed: {missed}/{armed}</p>",
+            if locked { "yes" } else { "no" },
+            escape_html(&crate::mcu_clock_sync_gate::fmt_abs_ppm_q8_1dp(drift_q8))
+        );
+        if let Some(rows) = clk.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Lock State</th><th>Residual P50 / P99 / MAX (us)</th><th>RTT P99 / MAX (us)</th><th>Drift</th><th class=\"num\">Trigger Skew (us)</th><th class=\"num\">Missed / Armed</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let state = t.get("lock_state").and_then(Value::as_str).unwrap_or("-");
+                let rp50 = t
+                    .pointer("/residual_us/p50_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rp99 = t
+                    .pointer("/residual_us/p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rmax = t
+                    .pointer("/residual_us/max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp99 = t
+                    .pointer("/rtt_us/p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmax = t
+                    .pointer("/rtt_us/max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let drift = t.get("drift_ppm_q8").and_then(Value::as_i64).unwrap_or(0);
+                let tskew = t
+                    .get("trigger_skew_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tarmed = t.get("triggers_armed").and_then(Value::as_u64).unwrap_or(0);
+                let tmissed = t
+                    .get("triggers_missed")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{rp50} / {rp99} / {rmax}</td><td>{tp99} / {tmax}</td><td>{}</td><td class=\"num\">{tskew}</td><td class=\"num\">{tmissed} / {tarmed}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(state),
+                    escape_html(&crate::mcu_clock_sync_gate::fmt_drift_ppm_q8_1dp(drift))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3528,7 +3668,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_quad_stability_gate,
         boot_health_pack,
         mcu_link_health_gate,
-        mcu_optics_gate
+        mcu_optics_gate,
+        mcu_clock_sync_gate
     ),
     outputs(html)
 )]
@@ -3566,6 +3707,7 @@ pub fn report_release_html(
     boot_health_pack: Option<&Artifact>,
     mcu_link_health_gate: Option<&Artifact>,
     mcu_optics_gate: Option<&Artifact>,
+    mcu_clock_sync_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3613,6 +3755,7 @@ pub fn report_release_html(
     let boot_health_obj = opt_obj("boot_health_pack", boot_health_pack)?;
     let link_health_obj = opt_obj("mcu_link_health_gate", mcu_link_health_gate)?;
     let optics_obj = opt_obj("mcu_optics_gate", mcu_optics_gate)?;
+    let clock_sync_obj = opt_obj("mcu_clock_sync_gate", mcu_clock_sync_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3704,6 +3847,9 @@ pub fn report_release_html(
     }
     if let Some(o) = optics_obj {
         key = key.input("mcu_optics_gate", o.digest);
+    }
+    if let Some(o) = clock_sync_obj {
+        key = key.input("mcu_clock_sync_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -4247,6 +4393,15 @@ pub fn report_release_html(
             if let Some(ref opt) = optics_val {
                 crate::mcu_optics_gate::reject_optics_forbidden_min_keys(opt, "").map_err(fail)?;
             }
+            let clock_sync_val = load_checked_json(
+                "mcu_clock_sync_gate",
+                clock_sync_obj,
+                "gaia.mcu-clock-sync-gate",
+            )?;
+            if let Some(ref clk) = clock_sync_val {
+                crate::mcu_clock_sync_gate::reject_clock_forbidden_min_keys(clk, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -4290,6 +4445,7 @@ pub fn report_release_html(
                 boot_health_pack: boot_health_val.as_ref(),
                 mcu_link_health_gate: link_health_val.as_ref(),
                 mcu_optics_gate: optics_val.as_ref(),
+                mcu_clock_sync_gate: clock_sync_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -4842,6 +4998,37 @@ mod tests {
                     "passed": true
                 }]
             })),
+            mcu_clock_sync_gate: Some(&json!({
+                "format": "gaia.mcu-clock-sync-gate",
+                "version": 1,
+                "product": "demo",
+                "pass": true,
+                "passed": true,
+                "verified": true,
+                "target_count": 1,
+                "passed_targets": 1,
+                "failed_targets": 0,
+                "all_locked": true,
+                "worst_residual_p99_us": 120,
+                "worst_residual_max_us": 160,
+                "worst_rtt_p99_us": 4200,
+                "worst_rtt_max_us": 4800,
+                "worst_abs_drift_ppm_q8": 384,
+                "worst_trigger_skew_max_us": 180,
+                "total_triggers_armed": 240,
+                "total_triggers_missed": 0,
+                "targets": [{
+                    "label": "node-a",
+                    "lock_state": "locked",
+                    "residual_us": { "avg_us": 60, "p50_us": 55, "p90_us": 95, "p99_us": 120, "max_us": 160 },
+                    "rtt_us": { "avg_us": 2600, "p50_us": 2500, "p90_us": 3400, "p99_us": 4200, "max_us": 4800 },
+                    "drift_ppm_q8": -384,
+                    "trigger_skew_max_us": 180,
+                    "triggers_armed": 240,
+                    "triggers_missed": 0,
+                    "passed": true
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -4865,6 +5052,8 @@ mod tests {
         assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
         assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
         assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
+        assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
+        assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
         assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
         assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
         assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
@@ -5018,6 +5207,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

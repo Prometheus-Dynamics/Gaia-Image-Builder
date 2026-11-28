@@ -5494,6 +5494,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6377,6 +6378,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7360,6 +7362,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9040,6 +9043,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11430,6 +11434,35 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("optics json"),
     )
     .expect("w optics");
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "lock_state": "locked",
+                    "residual_us": { "avg": 60, "p50": 55, "p90": 95, "p99": 120, "max": 160 },
+                    "rtt_us": { "avg": 2600, "p50": 2500, "p90": 3400, "p99": 4200, "max": 4800 },
+                    "drift_ppm_q8": -384,
+                    "trigger_skew_max_us": 180,
+                    "triggers_armed": 240,
+                    "triggers_missed": 0
+                },
+                {
+                    "label": "node-b",
+                    "lock_state": "locked",
+                    "residual_us": { "avg": 50, "p50": 45, "p90": 80, "p99": 100, "max": 140 },
+                    "rtt_us": { "avg": 2100, "p50": 2000, "p90": 2900, "p99": 3500, "max": 4100 },
+                    "drift_ppm_q8": 256,
+                    "trigger_skew_max_us": 140,
+                    "triggers_armed": 240,
+                    "triggers_missed": 0
+                }
+            ]
+        }))
+        .expect("clock sync json"),
+    )
+    .expect("w clock sync");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11580,12 +11613,15 @@ partition_spec = '''{part_spec}'''
         "mcu.optics_gate_report",
         "mcu.optics_gate_summary",
         "mcu.optics_gate_verify",
+        "mcu.clock_sync_report",
+        "mcu.clock_sync_summary",
+        "mcu.clock_sync_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 58);
+    assert_eq!(repro_keys.len(), 61);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11597,8 +11633,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 18);
-    assert_eq!(pol.total_gates, 18);
+    assert_eq!(pol.passed_gates, 19);
+    assert_eq!(pol.total_gates, 19);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11695,7 +11731,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (18/18)"), "{html}");
+    assert!(html.contains("POLICY PASS (19/19)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11710,6 +11746,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
     assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
     assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
+    assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
+    assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
     assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
     assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
     assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
@@ -14795,6 +14833,270 @@ recipe = "optics-gate-proof"
     bad_min["targets"][0]["focus"]["sharpness"]["min"] = serde_json::json!(900);
     std::fs::write(
         files_dir.join("optics.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_clock_sync_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_clock = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-a",
+                "lock_state": "locked",
+                "residual_us": { "avg": 60, "p50": 55, "p90": 95, "p99": 120, "max": 160 },
+                "rtt_us": { "avg": 2600, "p50": 2500, "p90": 3400, "p99": 4200, "max": 4800 },
+                "drift_ppm_q8": -384,
+                "trigger_skew_max_us": 180,
+                "triggers_armed": 240,
+                "triggers_missed": 0
+            },
+            {
+                "label": "node-b",
+                "lock_state": "locked",
+                "residual_us": { "avg": 50, "p50": 45, "p90": 80, "p99": 100, "max": 140 },
+                "rtt_us": { "avg": 2100, "p50": 2000, "p90": 2900, "p99": 3500, "max": 4100 },
+                "drift_ppm_q8": 256,
+                "trigger_skew_max_us": 140,
+                "triggers_armed": 240,
+                "triggers_missed": 0
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&good_clock).expect("clock json"),
+    )
+    .expect("w clock");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/clock-sync-gate-proof.toml"),
+        r#"version = 1
+name = "clock-sync-gate-proof"
+description = "Standalone multi-MCU clock-discipline & synchronized trigger gate proof."
+
+[stages]
+pick_clock = "gaia.tree.pick"
+art_clock = "gaia.tree.artifact"
+gate = "gaia.report.mcu-clock-sync-gate"
+verify = "gaia.check.mcu-clock-sync-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_clock.path" = "clock-sync.json"
+"art_clock.kind" = "report"
+"gate.product" = "clock-sync-gate-proof"
+"gate.require_locked" = true
+"gate.max_residual_p99_us" = 500
+"gate.max_residual_us" = 1000
+"gate.max_rtt_p99_us" = 25000
+"gate.max_abs_drift_ppm_q8" = 25600
+"gate.max_trigger_skew_us" = 500
+"gate.max_triggers_missed" = 0
+"gate.fail_on_violation" = true
+"verify.require_locked" = true
+"verify.max_residual_p99_us" = 500
+"verify.max_residual_us" = 1000
+"verify.max_rtt_p99_us" = 25000
+"verify.max_abs_drift_ppm_q8" = 25600
+"verify.max_trigger_skew_us" = 500
+"verify.max_triggers_missed" = 0
+"policy.product" = "clock-sync-gate-proof"
+"policy.required_formats" = "gaia.mcu-clock-sync-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_clock.tree"
+to = "art_clock.tree"
+
+[[connects]]
+from = "art_clock.artifact"
+to = "gate.clock_sync_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_clock.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "clock-sync-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "clock-sync-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean clock sync gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on holdover lock state.
+    let mut bad_lock = good_clock.clone();
+    bad_lock["targets"][0]["lock_state"] = serde_json::json!("holdover");
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&bad_lock).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-holdover"));
+    assert!(!res.status.success(), "holdover lock state must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("lock_state `holdover` is not `locked`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 3. Fail-closed on excess residual P99.
+    let mut bad_res = good_clock.clone();
+    bad_res["targets"][1]["residual_us"] =
+        serde_json::json!({ "avg": 200, "p50": 180, "p90": 420, "p99": 620, "max": 780 });
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&bad_res).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-res"));
+    assert!(!res.status.success(), "excess residual p99 must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr)
+            .contains("residual_us.p99 620us exceeds ceiling 500us"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on excess Q8.8 crystal drift magnitude.
+    let mut bad_drift = good_clock.clone();
+    bad_drift["targets"][0]["drift_ppm_q8"] = serde_json::json!(-32000);
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&bad_drift).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-drift"));
+    assert!(!res.status.success(), "excess drift must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("|drift_ppm_q8| 32000"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on excess trigger skew and missed trigger.
+    let mut bad_trig = good_clock.clone();
+    bad_trig["targets"][0]["trigger_skew_max_us"] = serde_json::json!(750);
+    bad_trig["targets"][1]["triggers_missed"] = serde_json::json!(2);
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
+        serde_json::to_vec_pretty(&bad_trig).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-trig"));
+    assert!(
+        !res.status.success(),
+        "excess trigger skew/missed must fail"
+    );
+    let trig_err = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        trig_err.contains("trigger_skew_max_us 750us exceeds ceiling 500us"),
+        "{trig_err}"
+    );
+    assert!(
+        trig_err.contains("triggers_missed 2 exceeds ceiling 0"),
+        "{trig_err}"
+    );
+
+    // 6. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_clock;
+    bad_min["targets"][0]["residual_us"]["min"] = serde_json::json!(10);
+    std::fs::write(
+        files_dir.join("clock-sync.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");
