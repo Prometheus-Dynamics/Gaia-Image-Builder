@@ -65,6 +65,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-image-pack-verify",
     "gaia.mcu-latency-gate",
     "gaia.mcu-latency-gate-verify",
+    "gaia.mcu-quad-stability-gate",
+    "gaia.mcu-quad-stability-gate-verify",
     "gaia.memory-budget",
     "gaia.nvs-pack",
     "gaia.nvs-pack-verify",
@@ -1506,6 +1508,78 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             _ => (
                 PolicyGateStatus::Fail,
                 "missing boolean `verified` / `all_proofs_verified` field".into(),
+            ),
+        },
+        "gaia.mcu-quad-stability-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let jitter = val
+                    .get("worst_jitter_max_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let skew = val
+                    .get("worst_skew_max_pct_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let flips = val
+                    .get("total_pose_flips")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let drift = val
+                    .get("total_drift_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "jitter {}px, skew {}%, {flips} flips, {drift} drift",
+                        crate::mcu_quad_stability_gate::fmt_mpx_2dp(jitter),
+                        crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(skew)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                (PolicyGateStatus::Fail, "pass/verified=false".into())
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-quad-stability-gate-verify" => match val.get("verified").and_then(Value::as_bool)
+        {
+            Some(true) => {
+                let jitter = val
+                    .get("worst_jitter_max_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let skew = val
+                    .get("worst_skew_max_pct_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let flips = val
+                    .get("total_pose_flips")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let drift = val
+                    .get("total_drift_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified jitter {}px, skew {}%, {flips} flips, {drift} drift",
+                        crate::mcu_quad_stability_gate::fmt_mpx_2dp(jitter),
+                        crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(skew)
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.ota-bundle-verify" => match val.get("verified").and_then(Value::as_bool) {

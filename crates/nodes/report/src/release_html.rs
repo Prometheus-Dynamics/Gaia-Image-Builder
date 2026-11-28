@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 18;
+const RECIPE_VERSION: u32 = 19;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -213,6 +213,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub nvs_pack: Option<&'a Value>,
     pub mcu_fleet_manifest: Option<&'a Value>,
     pub release_merkle_seal: Option<&'a Value>,
+    pub mcu_quad_stability_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -651,6 +652,33 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">SEAL: {txt} (root {}, {leaves} leaves)</span> ",
             escape_html(short_sha(root))
+        );
+    }
+    if let Some(quad) = inputs.mcu_quad_stability_gate {
+        let ok = quad.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && quad
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let jitter = quad
+            .get("worst_jitter_max_mpx")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skew = quad
+            .get("worst_skew_max_pct_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flips = quad
+            .get("total_pose_flips")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">QUAD: {txt} (jitter {}px, skew {}%, {flips} flips)</span> ",
+            escape_html(&crate::mcu_quad_stability_gate::fmt_mpx_2dp(jitter)),
+            escape_html(&crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(skew))
         );
     }
     out.push_str("</div></header>\n");
@@ -2890,6 +2918,118 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6u) Quad Corner-Stability & 3D Pose-Flip Quality Gate (`gaia.mcu-quad-stability-gate` v1)
+    if let Some(quad) = inputs.mcu_quad_stability_gate {
+        let ok = quad.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && quad
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let jitter = quad
+            .get("worst_jitter_max_mpx")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skew = quad
+            .get("worst_skew_max_pct_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let flips = quad
+            .get("total_pose_flips")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let drift = quad
+            .get("total_drift_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let frames = quad
+            .get("total_frames_ok")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tags = quad
+            .get("total_tags_observed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate (<code>gaia.mcu-quad-stability-gate</code> v1) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill info\">JITTER MAX {}px</span> <span class=\"pill info\">SKEW MAX {}%</span> <span class=\"pill {cls}\">{flips} FLIPS / {drift} DRIFT</span></h2>",
+            escape_html(&crate::mcu_quad_stability_gate::fmt_mpx_2dp(jitter)),
+            escape_html(&crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(skew))
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Verified frames: {frames} | Tags observed: {tags}</p>"
+        );
+        if let Some(rows) = quad.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">Frames OK</th><th class=\"num\">Tags</th><th>Jitter AVG / P50 / P90 / P99 / MAX (px)</th><th>Skew AVG / P90 / MAX (%)</th><th class=\"num\">Flips</th><th class=\"num\">Drift</th><th class=\"num\">Skew Rej</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let fok = t.get("frames_ok").and_then(Value::as_u64).unwrap_or(0);
+                let tob = t.get("tags_observed").and_then(Value::as_u64).unwrap_or(0);
+                let j_avg = t
+                    .pointer("/corner_jitter_mpx/avg_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let j_p50 = t
+                    .pointer("/corner_jitter_mpx/p50_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let j_p90 = t
+                    .pointer("/corner_jitter_mpx/p90_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let j_p99 = t
+                    .pointer("/corner_jitter_mpx/p99_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let j_max = t
+                    .pointer("/corner_jitter_mpx/max_mpx")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s_avg = t
+                    .pointer("/opp_side_skew_pct_x100/avg_pct_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s_p90 = t
+                    .pointer("/opp_side_skew_pct_x100/p90_pct_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let s_max = t
+                    .pointer("/opp_side_skew_pct_x100/max_pct_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let fl = t
+                    .get("pose_flip_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dr = t.get("drift_events").and_then(Value::as_u64).unwrap_or(0);
+                let sr = t.get("skew_rejects").and_then(Value::as_u64).unwrap_or(0);
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td class=\"num\">{fok}</td><td class=\"num\">{tob}</td><td>{} / {} / {} / {} / {}</td><td>{} / {} / {}</td><td class=\"num\">{fl}</td><td class=\"num\">{dr}</td><td class=\"num\">{sr}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    crate::mcu_quad_stability_gate::fmt_mpx_2dp(j_avg),
+                    crate::mcu_quad_stability_gate::fmt_mpx_2dp(j_p50),
+                    crate::mcu_quad_stability_gate::fmt_mpx_2dp(j_p90),
+                    crate::mcu_quad_stability_gate::fmt_mpx_2dp(j_p99),
+                    crate::mcu_quad_stability_gate::fmt_mpx_2dp(j_max),
+                    crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(s_avg),
+                    crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(s_p90),
+                    crate::mcu_quad_stability_gate::fmt_pct_x100_2dp(s_max),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2945,7 +3085,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_calib_gate,
         nvs_pack,
         mcu_fleet_manifest,
-        release_merkle_seal
+        release_merkle_seal,
+        mcu_quad_stability_gate
     ),
     outputs(html)
 )]
@@ -2979,6 +3120,7 @@ pub fn report_release_html(
     nvs_pack: Option<&Artifact>,
     mcu_fleet_manifest: Option<&Artifact>,
     release_merkle_seal: Option<&Artifact>,
+    mcu_quad_stability_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3022,6 +3164,7 @@ pub fn report_release_html(
     let nvs_pack_obj = opt_obj("nvs_pack", nvs_pack)?;
     let mcu_fleet_obj = opt_obj("mcu_fleet_manifest", mcu_fleet_manifest)?;
     let merkle_seal_obj = opt_obj("release_merkle_seal", release_merkle_seal)?;
+    let quad_stab_obj = opt_obj("mcu_quad_stability_gate", mcu_quad_stability_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3101,6 +3244,9 @@ pub fn report_release_html(
     }
     if let Some(o) = merkle_seal_obj {
         key = key.input("release_merkle_seal", o.digest);
+    }
+    if let Some(o) = quad_stab_obj {
+        key = key.input("mcu_quad_stability_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -3616,6 +3762,15 @@ pub fn report_release_html(
             if let Some(ref seal) = merkle_seal_val {
                 crate::mcu_latency_gate::reject_forbidden_min_keys(seal, "").map_err(fail)?;
             }
+            let quad_stab_val = load_checked_json(
+                "mcu_quad_stability_gate",
+                quad_stab_obj,
+                "gaia.mcu-quad-stability-gate",
+            )?;
+            if let Some(ref quad) = quad_stab_val {
+                crate::mcu_quad_stability_gate::reject_quad_forbidden_min_keys(quad, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -3655,6 +3810,7 @@ pub fn report_release_html(
                 nvs_pack: nvs_pack_val.as_ref(),
                 mcu_fleet_manifest: mcu_fleet_val.as_ref(),
                 release_merkle_seal: merkle_seal_val.as_ref(),
+                mcu_quad_stability_gate: quad_stab_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -4078,6 +4234,33 @@ mod tests {
                     "merkle_proof": ["cc".repeat(32), "dd".repeat(32), "ee".repeat(32)]
                 }]
             })),
+            mcu_quad_stability_gate: Some(&json!({
+                "format": "gaia.mcu-quad-stability-gate",
+                "version": 1,
+                "product": "demo",
+                "pass": true,
+                "passed": true,
+                "verified": true,
+                "target_count": 1,
+                "total_frames_ok": 240,
+                "total_tags_observed": 480,
+                "worst_jitter_max_mpx": 1420,
+                "worst_skew_max_pct_x100": 490,
+                "total_pose_flips": 0,
+                "total_drift_events": 0,
+                "total_skew_rejects": 1,
+                "targets": [{
+                    "label": "cam-0",
+                    "frames_ok": 240,
+                    "tags_observed": 480,
+                    "corner_jitter_mpx": { "avg_mpx": 450, "p50_mpx": 400, "p90_mpx": 850, "p99_mpx": 1150, "max_mpx": 1420 },
+                    "opp_side_skew_pct_x100": { "avg_pct_x100": 180, "p90_pct_x100": 340, "max_pct_x100": 490 },
+                    "pose_flip_count": 0,
+                    "drift_events": 0,
+                    "skew_rejects": 1,
+                    "passed": true
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -4097,6 +4280,8 @@ mod tests {
         assert!(html.contains("NVS: PASS (6 pages, 4 entries, 24576 (24.0 KiB))"));
         assert!(html.contains("FLEET: PASS (2 targets, 2 arch, MAX 20000 us, FLOOR 50.0 FPS)"));
         assert!(html.contains("SEAL: PASS (root fefefefefefe, 7 leaves)"));
+        assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
+        assert!(html.contains("Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate"));
         assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
         assert!(html.contains("Multi-Architecture MCU Fleet Release Matrix"));
         assert!(html.contains("riscv32imafc-unknown-none-elf"));
@@ -4244,6 +4429,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

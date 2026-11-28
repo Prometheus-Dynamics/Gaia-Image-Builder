@@ -38,6 +38,7 @@ mod mcu_calib_gate;
 mod mcu_fleet_manifest;
 mod mcu_image_pack;
 mod mcu_latency_gate;
+mod mcu_quad_stability_gate;
 mod model;
 mod ota_manifest;
 mod proof_archive_ingest;
@@ -167,6 +168,15 @@ pub use mcu_latency_gate::{
     reject_forbidden_min_keys, render_mcu_latency_gate_markdown, report_mcu_latency_gate,
     verify_mcu_latency_gate_bytes,
 };
+pub use mcu_quad_stability_gate::{
+    MCU_QUAD_STABILITY_GATE_FORMAT, MCU_QUAD_STABILITY_GATE_VERIFY_FORMAT,
+    MCU_QUAD_STABILITY_GATE_VERIFY_VERSION, MCU_QUAD_STABILITY_GATE_VERSION,
+    McuQuadStabilityCeilings, McuQuadStabilityGateReport, McuQuadStabilityGateVerifyReport,
+    McuQuadStabilityRow, QuadJitterStatsMpx, QuadSkewStatsPctX100, check_mcu_quad_stability_gate,
+    evaluate_mcu_quad_stability_gate, fmt_mpx_2dp, fmt_pct_x100_2dp,
+    reject_quad_forbidden_min_keys, render_mcu_quad_stability_gate_markdown,
+    report_mcu_quad_stability_gate, verify_mcu_quad_stability_gate_bytes,
+};
 pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
@@ -261,7 +271,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 42] = [
+pub const NODES: [&NodeRecord; 44] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -299,6 +309,8 @@ pub const NODES: [&NodeRecord; 42] = [
     &mcu_image_pack::CHECK_MCU_IMAGE_PACK_NODE,
     &mcu_latency_gate::REPORT_MCU_LATENCY_GATE_NODE,
     &mcu_latency_gate::CHECK_MCU_LATENCY_GATE_NODE,
+    &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,
+    &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
     &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,

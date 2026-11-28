@@ -2,8 +2,8 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# and `web/` static UI assets) plus declarative partition-table, MCU
-# memory-budget, regression-diff, worst-case latency, calibration, and NVS
+# `quad-stability.json`, and `web/` static UI assets) plus declarative partition-table, MCU
+# memory-budget, regression-diff, worst-case latency, calibration, quad stability, and NVS
 # parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
@@ -35,20 +35,23 @@
 #     (domain-separated SHA-256 binary Merkle tree sealing fleet-manifest.json,
 #      flash-image.bin, ota-delta.gspd, nvs.bin, calib.dmca.bin, partitions.bin,
 #      and assets.bin into one 64-hex `merkle_root_sha256` with per-leaf proofs)
-# 14. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 14. `gaia.report.mcu-quad-stability-gate` + `gaia.check.mcu-quad-stability-gate`
+#     (quad corner-stability jitter, opposite-side trapezoid skew, 3D pose-flip &
+#      corner-drift factory quality gate; strictly rejects `min` keys)
+# 15. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 15. `gaia.check.fleet-policy` (unified 14-gate compliance scorecard)
-# 16. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 16. `gaia.check.fleet-policy` (unified 15-gate compliance scorecard)
+# 17. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
 #     ESP-IDF NVS v2 provisioning partition card, multi-arch MCU fleet release matrix,
-#     and SHA-256 Merkle release bundle seal)
+#     SHA-256 Merkle release bundle seal, and quad corner-stability & pose-flip card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 14 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, mcu-quad-stability-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 15 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -68,6 +71,8 @@ pick_calib = "gaia.tree.pick"
 art_calib = "gaia.tree.artifact"
 pick_nvs_kv = "gaia.tree.pick"
 art_nvs_kv = "gaia.tree.artifact"
+pick_quad = "gaia.tree.pick"
+art_quad = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -93,6 +98,8 @@ mcu_fleet_manifest = "gaia.report.mcu-fleet-manifest"
 mcu_fleet_verify = "gaia.check.mcu-fleet-manifest"
 release_merkle_seal = "gaia.firmware.release-merkle-seal"
 release_merkle_verify = "gaia.check.release-merkle-seal"
+mcu_quad_gate = "gaia.report.mcu-quad-stability-gate"
+mcu_quad_verify = "gaia.check.mcu-quad-stability-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -110,6 +117,7 @@ release_html = "gaia.report.release-html"
 "art_bench.kind" = "report"
 "art_calib.kind" = "report"
 "art_nvs_kv.kind" = "report"
+"art_quad.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -153,6 +161,10 @@ to = "art_calib.tree"
 [[connects]]
 from = "pick_nvs_kv.tree"
 to = "art_nvs_kv.tree"
+
+[[connects]]
+from = "pick_quad.tree"
+to = "art_quad.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -503,6 +515,18 @@ from = "release_merkle_verify.report"
 to = "policy.gates13"
 
 [[connects]]
+from = "art_quad.artifact"
+to = "mcu_quad_gate.stability_json"
+
+[[connects]]
+from = "mcu_quad_gate.report"
+to = "mcu_quad_verify.receipt"
+
+[[connects]]
+from = "mcu_quad_verify.report"
+to = "policy.gates14"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -554,8 +578,12 @@ to = "release_html.mcu_fleet_manifest"
 from = "release_merkle_seal.report"
 to = "release_html.release_merkle_seal"
 
+[[connects]]
+from = "mcu_quad_gate.report"
+to = "release_html.mcu_quad_stability_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -601,6 +629,9 @@ mcu_fleet_verify = "mcu_fleet_verify.report"
 release_merkle_seal = "release_merkle_seal.report"
 release_merkle_summary = "release_merkle_seal.summary"
 release_merkle_verify = "release_merkle_verify.report"
+quad_stability_report = "mcu_quad_gate.report"
+quad_stability_summary = "mcu_quad_gate.summary"
+quad_stability_verify = "mcu_quad_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -610,8 +641,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -918,9 +949,45 @@ default = true
 description = "When true, any target/digest/ceiling violation fails gaia.report.mcu-fleet-manifest."
 sets = ["mcu_fleet_manifest.fail_on_violation"]
 
+[parameters.quad_stability_path]
+type = "string"
+default = "quad-stability.json"
+description = "Relative path to the recorded quad corner-stability & pose-flip JSON inside the device component."
+sets = ["pick_quad.path"]
+
+[parameters.quad_max_jitter_px]
+type = "float"
+default = 3.0
+description = "Hard maximum allowed quad corner jitter in pixels."
+sets = ["mcu_quad_gate.max_jitter_px", "mcu_quad_verify.max_jitter_px"]
+
+[parameters.quad_max_skew_pct]
+type = "float"
+default = 12.0
+description = "Hard maximum allowed opposite-side trapezoid skew in percent."
+sets = ["mcu_quad_gate.max_skew_pct", "mcu_quad_verify.max_skew_pct"]
+
+[parameters.quad_max_pose_flips]
+type = "int"
+default = 0
+description = "Maximum allowed 3D pose flips (0 enforces zero flips)."
+sets = ["mcu_quad_gate.max_pose_flips", "mcu_quad_verify.max_pose_flips"]
+
+[parameters.quad_max_drift_events]
+type = "int"
+default = 0
+description = "Maximum allowed corner-drift events (0 enforces zero drift events)."
+sets = ["mcu_quad_gate.max_drift_events", "mcu_quad_verify.max_drift_events"]
+
+[parameters.fail_on_quad_violation]
+type = "bool"
+default = true
+description = "When true, any quad corner jitter, skew, pose-flip, or drift violation fails gaia.report.mcu-quad-stability-gate."
+sets = ["mcu_quad_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

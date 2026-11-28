@@ -5490,6 +5490,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6373,6 +6374,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7352,6 +7354,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9028,6 +9031,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11338,6 +11342,23 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("nvs json"),
     )
     .expect("w nvs");
+    std::fs::write(
+        files_dir.join("quad-stability.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [{
+                "label": "vision-cam-0",
+                "frames_ok": 240,
+                "tags_observed": 480,
+                "corner_jitter_px": { "avg": 0.45, "p50": 0.40, "p90": 0.85, "p99": 1.15, "max": 1.42 },
+                "opp_side_skew_pct": { "avg": 1.80, "p90": 3.40, "max": 4.90 },
+                "pose_flip_count": 0,
+                "drift_events": 0,
+                "skew_rejects": 1
+            }]
+        }))
+        .expect("quad json"),
+    )
+    .expect("w quad");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11475,12 +11496,15 @@ partition_spec = '''{part_spec}'''
         "mcu.release_merkle_seal",
         "mcu.release_merkle_summary",
         "mcu.release_merkle_verify",
+        "mcu.quad_stability_report",
+        "mcu.quad_stability_summary",
+        "mcu.quad_stability_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 45);
+    assert_eq!(repro_keys.len(), 48);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11492,8 +11516,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 14);
-    assert_eq!(pol.total_gates, 14);
+    assert_eq!(pol.passed_gates, 15);
+    assert_eq!(pol.total_gates, 15);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11567,7 +11591,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (14/14)"), "{html}");
+    assert!(html.contains("POLICY PASS (15/15)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11578,6 +11602,8 @@ partition_spec = '''{part_spec}'''
         html.contains(&format!("SEAL: PASS (root {}, 7 leaves)", &seal_root[..12])),
         "{html}"
     );
+    assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
+    assert!(html.contains("Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate"));
     assert!(html.contains("SHA-256 Merkle Release Bundle Seal"));
     assert!(html.contains(seal_root));
     assert!(html.contains("Multi-Architecture MCU Fleet Release Matrix"));
@@ -13597,5 +13623,229 @@ recipe = "merkle-seal-proof"
         String::from_utf8_lossy(&res_min.stderr).contains("forbidden `min`"),
         "{}",
         String::from_utf8_lossy(&res_min.stderr)
+    );
+}
+
+#[test]
+fn mcu_quad_stability_gate_reproduces_and_rejects_drift_skew_flips_and_min_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/quad/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+
+    let good_quad = serde_json::json!({
+        "targets": [
+            {
+                "label": "cam-b",
+                "frames_ok": 200,
+                "tags_observed": 400,
+                "corner_jitter_px": { "avg": 0.50, "p50": 0.45, "p90": 0.90, "p99": 1.20, "max": 1.45 },
+                "opp_side_skew_pct": { "avg": 1.90, "p90": 3.50, "max": 5.10 },
+                "pose_flip_count": 0,
+                "drift_events": 0,
+                "skew_rejects": 1
+            },
+            {
+                "label": "cam-a",
+                "frames_ok": 300,
+                "tags_observed": 600,
+                "corner_jitter_px": { "avg": 0.30, "p50": 0.25, "p90": 0.60, "p99": 0.80, "max": 1.05 },
+                "opp_side_skew_pct": { "avg": 1.10, "p90": 2.10, "max": 3.20 },
+                "pose_flip_count": 0,
+                "drift_events": 0,
+                "skew_rejects": 0
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("quad-stability.json"),
+        serde_json::to_vec_pretty(&good_quad).expect("json"),
+    )
+    .expect("w good");
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/quad/component.toml"),
+        "version = 1\nname = \"quad\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/quad-gate-proof.toml"),
+        r#"version = 1
+name = "quad-gate-proof"
+description = "Quad corner-stability & 3D pose-flip factory quality gate proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-quad-stability-gate"
+verify = "gaia.check.mcu-quad-stability-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "quad-stability.json"
+"art.kind" = "report"
+"gate.product" = "quad-gate-proof"
+"gate.max_jitter_px" = 3.0
+"gate.max_skew_pct" = 12.0
+"gate.max_pose_flips" = 0
+"gate.max_drift_events" = 0
+"gate.fail_on_violation" = true
+"verify.max_jitter_px" = 3.0
+"verify.max_skew_pct" = 12.0
+"verify.max_pose_flips" = 0
+"verify.max_drift_events" = 0
+"policy.product" = "quad-gate-proof"
+"policy.required_formats" = "gaia.mcu-quad-stability-gate,gaia.mcu-quad-stability-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.stability_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "gate.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates1"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "quad-gate-proof"
+
+[components]
+quad = "components/quad/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["quad"]
+recipe = "quad-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &root.join("local-recipes").display().to_string(),
+            ])
+            .output()
+            .expect("run gaia build")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean quad gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on ±77 px corner-drift regression.
+    let mut bad_drift = good_quad.clone();
+    bad_drift["targets"][0]["corner_jitter_px"]["max"] = serde_json::json!(77.0);
+    std::fs::write(
+        files_dir.join("quad-stability.json"),
+        serde_json::to_vec_pretty(&bad_drift).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-77px"));
+    assert!(!res.status.success(), "77px jitter must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("77.00px exceeds ceiling 3.00px"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 3. Fail-closed on 3D pose flip.
+    let mut bad_flip = good_quad.clone();
+    bad_flip["targets"][1]["pose_flip_count"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("quad-stability.json"),
+        serde_json::to_vec_pretty(&bad_flip).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-flip"));
+    assert!(!res.status.success(), "pose flip must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("pose_flip_count 1 exceeds ceiling 0"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_quad;
+    bad_min["targets"][0]["corner_jitter_px"]["min"] = serde_json::json!(0.1);
+    std::fs::write(
+        files_dir.join("quad-stability.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
     );
 }
