@@ -79,6 +79,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-ota-rollout-gate-verify",
     "gaia.mcu-quad-stability-gate",
     "gaia.mcu-quad-stability-gate-verify",
+    "gaia.mcu-watchdog-gate",
+    "gaia.mcu-watchdog-gate-verify",
     "gaia.memory-budget",
     "gaia.nvs-pack",
     "gaia.nvs-pack-verify",
@@ -1957,6 +1959,84 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 (
                     PolicyGateStatus::Pass,
                     format!("verified {conf}/{tot} confirmed, {rb} rb, phase={phase}"),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-watchdog-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let tasks = val.get("total_tasks").and_then(Value::as_u64).unwrap_or(0);
+                let crit = val
+                    .get("total_critical_tasks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let util = val
+                    .get("worst_critical_utilization_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let starve = val
+                    .get("total_starvation_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let soak = val
+                    .get("floor_soak_duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{tasks} tasks ({crit} crit), util {}, {starve} starve, soak {soak}ms",
+                        crate::mcu_watchdog_gate::fmt_watchdog_utilization_1dp(util)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-watchdog-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let tasks = val.get("total_tasks").and_then(Value::as_u64).unwrap_or(0);
+                let crit = val
+                    .get("total_critical_tasks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let util = val
+                    .get("worst_critical_utilization_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let starve = val
+                    .get("total_starvation_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let soak = val
+                    .get("floor_soak_duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified {tasks} tasks ({crit} crit), util {}, {starve} starve, soak {soak}ms",
+                        crate::mcu_watchdog_gate::fmt_watchdog_utilization_1dp(util)
+                    ),
                 )
             }
             Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),

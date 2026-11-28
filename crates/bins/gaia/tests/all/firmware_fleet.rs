@@ -5497,6 +5497,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6380,6 +6381,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7366,6 +7368,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9049,6 +9052,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11543,6 +11547,83 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("ota rollout json"),
     )
     .expect("w ota rollout");
+    std::fs::write(
+        files_dir.join("watchdog.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "hung_critical_mask": 0,
+                    "wdt_starvation_events": 0,
+                    "soak_duration_ms": 90000,
+                    "tasks": [
+                        {
+                            "name": "detect",
+                            "critical": true,
+                            "timeout_ms": 400,
+                            "heartbeat_gap_ms": {
+                                "avg_ms": 90,
+                                "p50_ms": 85,
+                                "p90_ms": 160,
+                                "p99_ms": 210,
+                                "max_ms": 260
+                            },
+                            "overdue_count": 0
+                        },
+                        {
+                            "name": "link",
+                            "critical": true,
+                            "timeout_ms": 1000,
+                            "heartbeat_gap_ms": {
+                                "avg_ms": 200,
+                                "p50_ms": 190,
+                                "p90_ms": 320,
+                                "p99_ms": 440,
+                                "max_ms": 520
+                            },
+                            "overdue_count": 0
+                        }
+                    ]
+                },
+                {
+                    "label": "node-b",
+                    "hung_critical_mask": 0,
+                    "wdt_starvation_events": 0,
+                    "soak_duration_ms": 120000,
+                    "tasks": [
+                        {
+                            "name": "capture",
+                            "critical": true,
+                            "timeout_ms": 500,
+                            "heartbeat_gap_ms": {
+                                "avg_ms": 110,
+                                "p50_ms": 100,
+                                "p90_ms": 180,
+                                "p99_ms": 250,
+                                "max_ms": 310
+                            },
+                            "overdue_count": 0
+                        },
+                        {
+                            "name": "telemetry",
+                            "critical": false,
+                            "timeout_ms": 2000,
+                            "heartbeat_gap_ms": {
+                                "avg_ms": 480,
+                                "p50_ms": 470,
+                                "p90_ms": 620,
+                                "p99_ms": 840,
+                                "max_ms": 960
+                            },
+                            "overdue_count": 0
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("watchdog json"),
+    )
+    .expect("w watchdog");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11702,12 +11783,15 @@ partition_spec = '''{part_spec}'''
         "mcu.ota_rollout_report",
         "mcu.ota_rollout_summary",
         "mcu.ota_rollout_verify",
+        "mcu.watchdog_report",
+        "mcu.watchdog_summary",
+        "mcu.watchdog_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 67);
+    assert_eq!(repro_keys.len(), 70);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11719,8 +11803,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 21);
-    assert_eq!(pol.total_gates, 21);
+    assert_eq!(pol.passed_gates, 22);
+    assert_eq!(pol.total_gates, 22);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11817,7 +11901,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (21/21)"), "{html}");
+    assert!(html.contains("POLICY PASS (22/22)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11835,6 +11919,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
     assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
     assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
+    assert!(html.contains("WATCHDOG: PASS (4 tasks, util 65.0%, 0 starve, soak 90000ms)"));
+    assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
     assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
     assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
     assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
@@ -15696,6 +15782,260 @@ recipe = "ota-rollout-gate-proof"
     bad_min["targets"][0]["min_uptime_ms"] = serde_json::json!(5000);
     std::fs::write(
         files_dir.join("ota-rollout.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_watchdog_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_wdt = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-b",
+                "hung_critical_mask": 0,
+                "wdt_starvation_events": 0,
+                "soak_duration_ms": 120000,
+                "tasks": [
+                    {
+                        "name": "telemetry",
+                        "critical": false,
+                        "timeout_ms": 2000,
+                        "heartbeat_gap_ms": { "avg_ms": 480, "p50_ms": 470, "p90_ms": 620, "p99_ms": 840, "max_ms": 960 },
+                        "overdue_count": 0
+                    },
+                    {
+                        "name": "capture",
+                        "critical": true,
+                        "timeout_ms": 500,
+                        "heartbeat_gap_ms": { "avg_ms": 110, "p50_ms": 100, "p90_ms": 180, "p99_ms": 250, "max_ms": 310 },
+                        "overdue_count": 0
+                    }
+                ]
+            },
+            {
+                "label": "node-a",
+                "hung_critical_mask": 0,
+                "wdt_starvation_events": 0,
+                "soak_duration_ms": 90000,
+                "tasks": [
+                    {
+                        "name": "detect",
+                        "critical": true,
+                        "timeout_ms": 400,
+                        "heartbeat_gap_ms": { "avg_ms": 90, "p50_ms": 85, "p90_ms": 160, "p99_ms": 210, "max_ms": 260 },
+                        "overdue_count": 0
+                    }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("watchdog.json"),
+        serde_json::to_vec_pretty(&good_wdt).expect("wdt json"),
+    )
+    .expect("w watchdog.json");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/watchdog-gate-proof.toml"),
+        r#"version = 1
+name = "watchdog-gate-proof"
+description = "Standalone multi-task cooperative watchdog & soak readiness gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-watchdog-gate"
+verify = "gaia.check.mcu-watchdog-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "watchdog.json"
+"art.kind" = "report"
+"gate.product" = "wdt-proof"
+"gate.require_zero_starvations" = true
+"gate.require_zero_hung_critical" = true
+"gate.max_critical_utilization_permille" = 800
+"gate.required_soak_duration_ms" = 60000
+"gate.fail_on_violation" = true
+"verify.require_zero_starvations" = true
+"verify.require_zero_hung_critical" = true
+"verify.max_critical_utilization_permille" = 800
+"verify.required_soak_duration_ms" = 60000
+"policy.product" = "wdt-proof"
+"policy.required_formats" = "gaia.mcu-watchdog-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.watchdog_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "watchdog-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "watchdog-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean watchdog gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on WDT starvation + hung critical task mask.
+    let mut bad_hung = good_wdt.clone();
+    bad_hung["targets"][0]["wdt_starvation_events"] = serde_json::json!(1);
+    bad_hung["targets"][0]["hung_critical_mask"] = serde_json::json!(4);
+    std::fs::write(
+        files_dir.join("watchdog.json"),
+        serde_json::to_vec_pretty(&bad_hung).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-hung"));
+    assert!(!res.status.success(), "starvation/hung must fail");
+    let err_hung = String::from_utf8_lossy(&res.stderr);
+    assert!(err_hung.contains("WDT starvation event"), "{err_hung}");
+    assert!(
+        err_hung.contains("hung_critical_mask 0x00000004"),
+        "{err_hung}"
+    );
+
+    // 3. Fail-closed on critical utilization > ceiling + short soak duration.
+    let mut bad_util = good_wdt.clone();
+    bad_util["targets"][1]["soak_duration_ms"] = serde_json::json!(30000);
+    bad_util["targets"][1]["tasks"][0]["heartbeat_gap_ms"]["max_ms"] = serde_json::json!(360);
+    std::fs::write(
+        files_dir.join("watchdog.json"),
+        serde_json::to_vec_pretty(&bad_util).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-util"));
+    assert!(!res.status.success(), "util/soak must fail");
+    let err_util = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_util.contains("utilization 90.0% (360/400 ms) exceeds ceiling 80.0%"),
+        "{err_util}"
+    );
+    assert!(
+        err_util.contains("soak_duration_ms 30000ms below required_soak_duration_ms 60000ms"),
+        "{err_util}"
+    );
+
+    // 4. Fail-closed on non-monotonic heartbeat_gap_ms.
+    let mut bad_mono = good_wdt.clone();
+    bad_mono["targets"][0]["tasks"][1]["heartbeat_gap_ms"]["p99_ms"] = serde_json::json!(400);
+    std::fs::write(
+        files_dir.join("watchdog.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic gap must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("non-monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_wdt;
+    bad_min["targets"][0]["tasks"][0]["heartbeat_gap_ms"]["min_ms"] = serde_json::json!(5);
+    std::fs::write(
+        files_dir.join("watchdog.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

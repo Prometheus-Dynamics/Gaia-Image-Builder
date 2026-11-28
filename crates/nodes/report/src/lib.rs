@@ -44,6 +44,7 @@ mod mcu_link_health_gate;
 mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
 mod mcu_quad_stability_gate;
+mod mcu_watchdog_gate;
 mod model;
 mod ota_manifest;
 mod proof_archive_ingest;
@@ -227,6 +228,14 @@ pub use mcu_quad_stability_gate::{
     reject_quad_forbidden_min_keys, render_mcu_quad_stability_gate_markdown,
     report_mcu_quad_stability_gate, verify_mcu_quad_stability_gate_bytes,
 };
+pub use mcu_watchdog_gate::{
+    MCU_WATCHDOG_GATE_FORMAT, MCU_WATCHDOG_GATE_VERIFY_FORMAT, MCU_WATCHDOG_GATE_VERIFY_VERSION,
+    MCU_WATCHDOG_GATE_VERSION, McuWatchdogCeilings, McuWatchdogGateReport,
+    McuWatchdogGateVerifyReport, McuWatchdogTargetRow, McuWatchdogTaskRow, WatchdogGapWindowMs,
+    check_mcu_watchdog_gate, compute_watchdog_utilization_permille, evaluate_mcu_watchdog_gate,
+    fmt_hung_mask_hex, fmt_watchdog_utilization_1dp, reject_watchdog_forbidden_min_keys,
+    render_mcu_watchdog_gate_markdown, report_mcu_watchdog_gate, verify_mcu_watchdog_gate_bytes,
+};
 pub use model::{
     ComponentRecord, Delta, FORMAT, FileChange, FileRecord, OwnerChange, Report, SourceChange,
     SourceRecord, VERSION,
@@ -321,7 +330,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 54] = [
+pub const NODES: [&NodeRecord; 56] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -371,6 +380,8 @@ pub const NODES: [&NodeRecord; 54] = [
     &mcu_ota_rollout_gate::CHECK_MCU_OTA_ROLLOUT_GATE_NODE,
     &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
+    &mcu_watchdog_gate::REPORT_MCU_WATCHDOG_GATE_NODE,
+    &mcu_watchdog_gate::CHECK_MCU_WATCHDOG_GATE_NODE,
     &sbom::REPORT_CARGO_SBOM_NODE,
     &sbom_diff::REPORT_SBOM_DIFF_NODE,
     &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,

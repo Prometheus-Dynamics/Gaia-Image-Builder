@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 25;
+const RECIPE_VERSION: u32 = 26;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -220,6 +220,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_clock_sync_gate: Option<&'a Value>,
     pub mcu_frame_budget_gate: Option<&'a Value>,
     pub mcu_ota_rollout_gate: Option<&'a Value>,
+    pub mcu_watchdog_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -856,6 +857,35 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">ROLLOUT: {txt} ({conf}/{tot} confirmed, {rb} rb, boot #{boot}, {up}ms)</span> ",
+        );
+    }
+    if let Some(wdt) = inputs.mcu_watchdog_gate {
+        let ok = wdt.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && wdt
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let tasks = wdt.get("total_tasks").and_then(Value::as_u64).unwrap_or(0);
+        let util = wdt
+            .get("worst_critical_utilization_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let starve = wdt
+            .get("total_starvation_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let soak = wdt
+            .get("floor_soak_duration_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">WATCHDOG: {txt} ({tasks} tasks, util {}, {starve} starve, soak {soak}ms)</span> ",
+            escape_html(&crate::mcu_watchdog_gate::fmt_watchdog_utilization_1dp(
+                util
+            ))
         );
     }
     out.push_str("</div></header>\n");
@@ -3916,6 +3946,134 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ab) Multi-Task Cooperative Watchdog & Soak Readiness Gate (gaia.mcu-watchdog-gate v1)
+    if let Some(wdt) = inputs.mcu_watchdog_gate {
+        let ok = wdt.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && wdt
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let tasks = wdt.get("total_tasks").and_then(Value::as_u64).unwrap_or(0);
+        let crit = wdt
+            .get("total_critical_tasks")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let starve = wdt
+            .get("total_starvation_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let hung = wdt
+            .get("union_hung_critical_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let util = wdt
+            .get("worst_critical_utilization_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = wdt
+            .get("worst_critical_gap_p99_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let gmax = wdt
+            .get("worst_critical_gap_max_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let soak = wdt
+            .get("floor_soak_duration_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let overdue = wdt
+            .get("total_overdue_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate (<code>gaia.mcu-watchdog-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Tasks: {tasks} ({crit} critical) | Worst Critical Util: {} | Gap P99/MAX: {p99}/{gmax} ms | Starvations: {starve} | Hung Mask: <code>{}</code> | Floor Soak: {soak} ms | Overdue: {overdue}</p>",
+            escape_html(&crate::mcu_watchdog_gate::fmt_watchdog_utilization_1dp(
+                util
+            )),
+            escape_html(&crate::mcu_watchdog_gate::fmt_hung_mask_hex(hung))
+        );
+        if let Some(rows) = wdt.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Task</th><th>Critical</th><th class=\"num\">Timeout (ms)</th><th class=\"num\">Gap AVG/P50/P90/P99/MAX (ms)</th><th class=\"num\">Util</th><th class=\"num\">Overdue</th><th class=\"num\">Soak (ms)</th><th class=\"num\">Starve</th><th>Hung Mask</th><th>Status</th></tr></thead><tbody>\n");
+            for tgt in rows {
+                let lbl = tgt.get("label").and_then(Value::as_str).unwrap_or("-");
+                let tsoak = tgt
+                    .get("soak_duration_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tstarve = tgt
+                    .get("wdt_starvation_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let thung = tgt
+                    .get("hung_critical_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32;
+                let tpass = tgt.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(trows) = tgt.get("tasks").and_then(Value::as_array) {
+                    for t in trows {
+                        let tname = t.get("name").and_then(Value::as_str).unwrap_or("-");
+                        let is_crit = t.get("critical").and_then(Value::as_bool).unwrap_or(false);
+                        let tout = t.get("timeout_ms").and_then(Value::as_u64).unwrap_or(0);
+                        let gap = t.get("heartbeat_gap_ms");
+                        let gavg = gap
+                            .and_then(|g| g.get("avg_ms"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let gp50 = gap
+                            .and_then(|g| g.get("p50_ms"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let gp90 = gap
+                            .and_then(|g| g.get("p90_ms"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let gp99 = gap
+                            .and_then(|g| g.get("p99_ms"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let gmx = gap
+                            .and_then(|g| g.get("max_ms"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let tutil = t
+                            .get("utilization_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let tovr = t.get("overdue_count").and_then(Value::as_u64).unwrap_or(0);
+                        let task_ok =
+                            tpass && t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                        let (rcls, rtxt) = if task_ok {
+                            ("pass", "PASS")
+                        } else {
+                            ("fail", "FAIL")
+                        };
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td class=\"num\">{tout}</td><td class=\"num\">{gavg}/{gp50}/{gp90}/{gp99}/{gmx}</td><td class=\"num\">{}</td><td class=\"num\">{tovr}</td><td class=\"num\">{tsoak}</td><td class=\"num\">{tstarve}</td><td><code>{}</code></td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                            escape_html(lbl),
+                            escape_html(tname),
+                            if is_crit { "yes" } else { "no" },
+                            escape_html(&crate::mcu_watchdog_gate::fmt_watchdog_utilization_1dp(
+                                tutil
+                            )),
+                            escape_html(&crate::mcu_watchdog_gate::fmt_hung_mask_hex(thung))
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3978,7 +4136,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_optics_gate,
         mcu_clock_sync_gate,
         mcu_frame_budget_gate,
-        mcu_ota_rollout_gate
+        mcu_ota_rollout_gate,
+        mcu_watchdog_gate
     ),
     outputs(html)
 )]
@@ -4019,6 +4178,7 @@ pub fn report_release_html(
     mcu_clock_sync_gate: Option<&Artifact>,
     mcu_frame_budget_gate: Option<&Artifact>,
     mcu_ota_rollout_gate: Option<&Artifact>,
+    mcu_watchdog_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4069,6 +4229,7 @@ pub fn report_release_html(
     let clock_sync_obj = opt_obj("mcu_clock_sync_gate", mcu_clock_sync_gate)?;
     let frame_budget_obj = opt_obj("mcu_frame_budget_gate", mcu_frame_budget_gate)?;
     let ota_rollout_obj = opt_obj("mcu_ota_rollout_gate", mcu_ota_rollout_gate)?;
+    let watchdog_obj = opt_obj("mcu_watchdog_gate", mcu_watchdog_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4169,6 +4330,9 @@ pub fn report_release_html(
     }
     if let Some(o) = ota_rollout_obj {
         key = key.input("mcu_ota_rollout_gate", o.digest);
+    }
+    if let Some(o) = watchdog_obj {
+        key = key.input("mcu_watchdog_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -4739,6 +4903,15 @@ pub fn report_release_html(
                 crate::mcu_ota_rollout_gate::reject_ota_rollout_forbidden_min_keys(ota, "")
                     .map_err(fail)?;
             }
+            let watchdog_val = load_checked_json(
+                "mcu_watchdog_gate",
+                watchdog_obj,
+                "gaia.mcu-watchdog-gate",
+            )?;
+            if let Some(ref wdt) = watchdog_val {
+                crate::mcu_watchdog_gate::reject_watchdog_forbidden_min_keys(wdt, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -4785,6 +4958,7 @@ pub fn report_release_html(
                 mcu_clock_sync_gate: clock_sync_val.as_ref(),
                 mcu_frame_budget_gate: frame_budget_val.as_ref(),
                 mcu_ota_rollout_gate: ota_rollout_val.as_ref(),
+                mcu_watchdog_gate: watchdog_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -5442,6 +5616,53 @@ mod tests {
                     "passed": true
                 }]
             })),
+            mcu_watchdog_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-watchdog-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "passed_targets": 1,
+                        "failed_targets": 0,
+                        "total_tasks": 2,
+                        "total_critical_tasks": 2,
+                        "total_starvation_events": 0,
+                        "union_hung_critical_mask": 0,
+                        "total_overdue_count": 0,
+                        "worst_critical_utilization_permille": 650,
+                        "worst_critical_gap_p99_ms": 210,
+                        "worst_critical_gap_max_ms": 260,
+                        "floor_soak_duration_ms": 90000,
+                        "targets": [{
+                            "label": "node-a",
+                            "task_count": 2,
+                            "critical_task_count": 2,
+                            "hung_critical_mask": 0,
+                            "wdt_starvation_events": 0,
+                            "soak_duration_ms": 90000,
+                            "total_overdue_count": 0,
+                            "worst_critical_utilization_permille": 650,
+                            "worst_critical_gap_p99_ms": 210,
+                            "worst_critical_gap_max_ms": 260,
+                            "tasks": [{
+                                "name": "detect",
+                                "critical": true,
+                                "timeout_ms": 400,
+                                "heartbeat_gap_ms": { "avg_ms": 90, "p50_ms": 85, "p90_ms": 160, "p99_ms": 210, "max_ms": 260 },
+                                "overdue_count": 0,
+                                "utilization_permille": 650,
+                                "passed": true
+                            }],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("watchdog json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -5468,6 +5689,8 @@ mod tests {
         assert!(html.contains("CLOCK: PASS (locked, p99 120us, skew 180us, 0 miss)"));
         assert!(html.contains("BUDGET: PASS (total 24800us, det 6400us, 0 ovr, cam healthy)"));
         assert!(html.contains("ROLLOUT: PASS (2/2 confirmed, 0 rb, boot #1, 45000ms)"));
+        assert!(html.contains("WATCHDOG: PASS (2 tasks, util 65.0%, 0 starve, soak 90000ms)"));
+        assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
         assert!(html.contains("Canary-to-Fleet A/B OTA Rollout Readiness Gate"));
         assert!(html.contains("VSYNC Frame-Budget &amp; Fault-Free Camera Readiness Gate"));
         assert!(html.contains("Multi-MCU Fleet Clock-Discipline &amp; Synchronized Trigger Gate"));
@@ -5624,6 +5847,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
