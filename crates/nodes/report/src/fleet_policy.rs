@@ -109,6 +109,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-thermal-power-gate-verify",
     "gaia.mcu-watchdog-gate",
     "gaia.mcu-watchdog-gate-verify",
+    "gaia.mcu-work-scheduler-gate",
+    "gaia.mcu-work-scheduler-gate-verify",
     "gaia.memory-budget",
     "gaia.nvs-pack",
     "gaia.nvs-pack-verify",
@@ -3430,6 +3432,112 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                             format!(
                                 "verified {overall}, score {}, {active}/16 ({mask_hex}), {warn}W/{deg}D/{crit}C",
                                 crate::mcu_health_rollup_gate::fmt_rollup_permille_pct(score),
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-work-scheduler-gate" => {
+            if let Err(err) =
+                crate::mcu_work_scheduler_gate::reject_work_scheduler_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match (
+                    val.get("pass").and_then(Value::as_bool),
+                    val.get("verified").and_then(Value::as_bool),
+                ) {
+                    (Some(true), Some(true)) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let ovr = val
+                            .get("worst_deadline_overrides")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_deferral_p99_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max_d = val
+                            .get("worst_deferral_max_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ewma = val
+                            .get("worst_job_ewma_cost_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let col = val
+                            .get("total_heavy_collisions_avoided")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{health}, {ovr} ovr, def p99 {p99}f/max {max_d}f, ewma {ewma} us, {col} col"
+                            ),
+                        )
+                    }
+                    (Some(false), _) | (_, Some(false)) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("pass/verified=false ({viols} violation(s))"),
+                        )
+                    }
+                    _ => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `pass` / `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-work-scheduler-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_work_scheduler_gate::reject_work_scheduler_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let health = val
+                            .get("worst_health")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let ovr = val
+                            .get("worst_deadline_overrides")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_deferral_p99_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max_d = val
+                            .get("worst_deferral_max_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ewma = val
+                            .get("worst_job_ewma_cost_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let col = val
+                            .get("total_heavy_collisions_avoided")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {health}, {ovr} ovr, def p99 {p99}f/max {max_d}f, ewma {ewma} us, {col} col"
                             ),
                         )
                     }

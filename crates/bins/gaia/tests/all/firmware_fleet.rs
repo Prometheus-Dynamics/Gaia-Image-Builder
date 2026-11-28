@@ -5512,6 +5512,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6395,6 +6396,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7396,6 +7398,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9094,6 +9097,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12412,6 +12416,49 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("health rollup json"),
     )
     .expect("w health rollup");
+    std::fs::write(
+        files_dir.join("work-scheduler.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "health": "balanced",
+            "job_count": 4,
+            "frames_planned": 120,
+            "windows_completed": 1,
+            "last_grant_mask": 5,
+            "last_remaining_headroom_us": 3400,
+            "total_grants": 144,
+            "total_deferrals": 12,
+            "total_deadline_overrides": 0,
+            "heavy_collisions_avoided": 6,
+            "window_deferrals": 12,
+            "window_deadline_overrides": 0,
+            "headroom_us": {
+                "samples": 120,
+                "avg": 3420,
+                "p50": 3400,
+                "p90": 4100,
+                "p99": 4600,
+                "max": 5200,
+                "lifetime_max": 5200
+            },
+            "defer_age_frames": {
+                "samples": 12,
+                "avg": 1,
+                "p50": 1,
+                "p90": 1,
+                "p99": 1,
+                "max": 2,
+                "lifetime_max": 2
+            },
+            "jobs": [
+                { "id": 0, "tag": "ae",    "cadence_frames": 2, "max_defer_frames": 4, "priority": 220, "ewma_cost_us": 420,  "last_actual_us": 410,  "max_actual_us": 480,  "grants": 60, "deferrals": 0, "deadline_overrides": 0, "max_defer_age": 0 },
+                { "id": 1, "tag": "touch", "cadence_frames": 3, "max_defer_frames": 6, "priority": 180, "ewma_cost_us": 310,  "last_actual_us": 300,  "max_actual_us": 360,  "grants": 36, "deferrals": 2, "deadline_overrides": 0, "max_defer_age": 1 },
+                { "id": 2, "tag": "hud",   "cadence_frames": 4, "max_defer_frames": 6, "priority": 160, "ewma_cost_us": 1950, "last_actual_us": 1920, "max_actual_us": 2100, "grants": 28, "deferrals": 4, "deadline_overrides": 0, "max_defer_age": 2 },
+                { "id": 3, "tag": "jpeg",  "cadence_frames": 6, "max_defer_frames": 8, "priority": 140, "ewma_cost_us": 2200, "last_actual_us": 2180, "max_actual_us": 2450, "grants": 20, "deferrals": 6, "deadline_overrides": 0, "max_defer_age": 2 }
+            ]
+        }))
+        .expect("work scheduler json"),
+    )
+    .expect("w work scheduler");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12616,12 +12663,15 @@ partition_spec = '''{part_spec}'''
         "mcu.health_rollup_report",
         "mcu.health_rollup_summary",
         "mcu.health_rollup_verify",
+        "mcu.work_scheduler_report",
+        "mcu.work_scheduler_summary",
+        "mcu.work_scheduler_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 112);
+    assert_eq!(repro_keys.len(), 115);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12633,8 +12683,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 36);
-    assert_eq!(pol.total_gates, 36);
+    assert_eq!(pol.passed_gates, 37);
+    assert_eq!(pol.total_gates, 37);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12731,7 +12781,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (36/36)"), "{html}");
+    assert!(html.contains("POLICY PASS (37/37)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12785,6 +12835,11 @@ partition_spec = '''{part_spec}'''
         html.contains("ROLLUP: PASS (ok, score 100.0%, 16/16 0xffff, 0W/0D/0C)"),
         "{html}"
     );
+    assert!(
+        html.contains("SCHED: PASS (balanced, 0 ovr, def p99 1f/max 2f, ewma 2200 us, 6 col)"),
+        "{html}"
+    );
+    assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
     assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
     assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
     assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
@@ -20778,6 +20833,274 @@ recipe = "health-rollup-proof"
     bad_min["min_score"] = serde_json::json!(900);
     std::fs::write(
         files_dir.join("health-rollup.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_work_scheduler_gate_reproduces_and_fails_closed_under_empty_path() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_sched = serde_json::json!({
+        "health": "balanced",
+        "job_count": 4,
+        "frames_planned": 120,
+        "windows_completed": 1,
+        "last_grant_mask": 5,
+        "last_remaining_headroom_us": 3400,
+        "total_grants": 144,
+        "total_deferrals": 12,
+        "total_deadline_overrides": 0,
+        "heavy_collisions_avoided": 6,
+        "window_deferrals": 12,
+        "window_deadline_overrides": 0,
+        "headroom_us": {
+            "samples": 120,
+            "avg": 3420,
+            "p50": 3400,
+            "p90": 4100,
+            "p99": 4600,
+            "max": 5200,
+            "lifetime_max": 5200
+        },
+        "defer_age_frames": {
+            "samples": 12,
+            "avg": 1,
+            "p50": 1,
+            "p90": 1,
+            "p99": 1,
+            "max": 2,
+            "lifetime_max": 2
+        },
+        "jobs": [
+            { "id": 0, "tag": "ae",    "cadence_frames": 2, "max_defer_frames": 4, "priority": 220, "ewma_cost_us": 420,  "last_actual_us": 410,  "max_actual_us": 480,  "grants": 60, "deferrals": 0, "deadline_overrides": 0, "max_defer_age": 0 },
+            { "id": 1, "tag": "touch", "cadence_frames": 3, "max_defer_frames": 6, "priority": 180, "ewma_cost_us": 310,  "last_actual_us": 300,  "max_actual_us": 360,  "grants": 36, "deferrals": 2, "deadline_overrides": 0, "max_defer_age": 1 },
+            { "id": 2, "tag": "hud",   "cadence_frames": 4, "max_defer_frames": 6, "priority": 160, "ewma_cost_us": 1950, "last_actual_us": 1920, "max_actual_us": 2100, "grants": 28, "deferrals": 4, "deadline_overrides": 0, "max_defer_age": 2 },
+            { "id": 3, "tag": "jpeg",  "cadence_frames": 6, "max_defer_frames": 8, "priority": 140, "ewma_cost_us": 2200, "last_actual_us": 2180, "max_actual_us": 2450, "grants": 20, "deferrals": 6, "deadline_overrides": 0, "max_defer_age": 2 }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("work-scheduler.json"),
+        serde_json::to_vec_pretty(&good_sched).expect("ser good sched"),
+    )
+    .expect("w good sched");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/work-scheduler-proof.toml"),
+        r#"version = 1
+name = "work-scheduler-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-work-scheduler-gate"
+verify = "gaia.check.mcu-work-scheduler-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "work-scheduler.json"
+"art.kind" = "report"
+"gate.product" = "sched-unit"
+"gate.max_deadline_overrides" = 0
+"gate.max_deferral_p99_frames" = 2
+"gate.max_deferral_max_frames" = 4
+"gate.max_job_ewma_cost_us" = 4000
+"gate.fail_on_violation" = true
+"verify.max_deadline_overrides" = 0
+"verify.max_deferral_p99_frames" = 2
+"verify.max_deferral_max_frames" = 4
+"verify.max_job_ewma_cost_us" = 4000
+"policy.product" = "sched-unit"
+"policy.required_formats" = "gaia.mcu-work-scheduler-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "work-scheduler-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "sched"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "work-scheduler-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Verbatim Daedalus work-scheduler JSON reproduces byte-for-byte across fresh stores under PATH="".
+    let s1 = root.join("store-a");
+    let s2 = root.join("store-b");
+    let r1 = run(&s1);
+    assert!(
+        r1.status.success(),
+        "clean work-scheduler gate failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+    let r2 = run(&s2);
+    assert!(
+        r2.status.success(),
+        "second work-scheduler gate failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let out1 = parse_map(&r1.stdout);
+    let out2 = parse_map(&r2.stdout);
+    for key in [
+        "sched.report",
+        "sched.summary",
+        "sched.verify",
+        "sched.policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out1[key]).expect("ra"),
+            std::fs::read(&out2[key]).expect("rb"),
+            "{key} must reproduce byte-for-byte under PATH=\"\""
+        );
+    }
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out1["sched.verify"]).expect("rv")).expect("pv");
+    assert_eq!(ver_json["format"], "gaia.mcu-work-scheduler-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_health"], "balanced");
+    assert_eq!(ver_json["total_frames_planned"], 120);
+    assert_eq!(ver_json["total_grants"], 144);
+    assert_eq!(ver_json["total_deferrals"], 12);
+    assert_eq!(ver_json["worst_deadline_overrides"], 0);
+    assert_eq!(ver_json["worst_deferral_p99_frames"], 1);
+    assert_eq!(ver_json["worst_deferral_max_frames"], 2);
+    assert_eq!(ver_json["worst_job_ewma_cost_us"], 2200);
+    assert_eq!(ver_json["total_heavy_collisions_avoided"], 6);
+
+    // 2. Fail-closed on all 4 work-scheduler policy thresholds.
+    let mut bad_pol = good_sched.clone();
+    bad_pol["health"] = serde_json::json!("overloaded");
+    bad_pol["total_deadline_overrides"] = serde_json::json!(2);
+    bad_pol["window_deadline_overrides"] = serde_json::json!(2);
+    bad_pol["defer_age_frames"] = serde_json::json!({
+        "samples": 12,
+        "avg": 3,
+        "p50": 3,
+        "p90": 4,
+        "p99": 5,
+        "max": 6,
+        "lifetime_max": 6
+    });
+    bad_pol["jobs"][3]["ewma_cost_us"] = serde_json::json!(5500);
+    bad_pol["jobs"][3]["deadline_overrides"] = serde_json::json!(2);
+    bad_pol["jobs"][3]["max_defer_age"] = serde_json::json!(6);
+    std::fs::write(
+        files_dir.join("work-scheduler.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violation must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(err_pol.contains("max_deadline_overrides"), "{err_pol}");
+    assert!(err_pol.contains("max_deferral_p99_frames"), "{err_pol}");
+    assert!(err_pol.contains("max_deferral_max_frames"), "{err_pol}");
+    assert!(err_pol.contains("max_job_ewma_cost_us"), "{err_pol}");
+
+    // 3. Fail-closed on non-monotonic headroom window.
+    let mut bad_win = good_sched.clone();
+    bad_win["headroom_us"]["p90"] = serde_json::json!(4900);
+    std::fs::write(
+        files_dir.join("work-scheduler.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic window must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_sched;
+    bad_min["headroom_us"]["min"] = serde_json::json!(1000);
+    std::fs::write(
+        files_dir.join("work-scheduler.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

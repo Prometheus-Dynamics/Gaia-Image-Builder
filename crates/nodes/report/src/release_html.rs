@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 40;
+const RECIPE_VERSION: u32 = 41;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -235,6 +235,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_core_balance_gate: Option<&'a Value>,
     pub mcu_dma_contention_gate: Option<&'a Value>,
     pub mcu_health_rollup_gate: Option<&'a Value>,
+    pub mcu_work_scheduler_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1414,6 +1415,41 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
                 score
             )),
             escape_html(mask_hex),
+        );
+    }
+    if let Some(ws) = inputs.mcu_work_scheduler_gate {
+        let ok = ws.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && ws.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let health = ws
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let ovr = ws
+            .get("worst_deadline_overrides")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = ws
+            .get("worst_deferral_p99_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max_d = ws
+            .get("worst_deferral_max_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ewma = ws
+            .get("worst_job_ewma_cost_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let col = ws
+            .get("total_heavy_collisions_avoided")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">SCHED: {txt} ({}, {ovr} ovr, def p99 {p99}f/max {max_d}f, ewma {ewma} us, {col} col)</span> ",
+            escape_html(health),
         );
     }
     out.push_str("</div></header>\n");
@@ -6475,6 +6511,157 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6aq) MCU Anti-Collision Work Scheduler Gate
+    if let Some(ws) = inputs.mcu_work_scheduler_gate {
+        let ok = ws.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && ws.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let health = ws
+            .get("worst_health")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let frames = ws
+            .get("total_frames_planned")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let grants = ws.get("total_grants").and_then(Value::as_u64).unwrap_or(0);
+        let deferrals = ws
+            .get("total_deferrals")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ovr = ws
+            .get("worst_deadline_overrides")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let col = ws
+            .get("total_heavy_collisions_avoided")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let def_p99 = ws
+            .get("worst_deferral_p99_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let def_max = ws
+            .get("worst_deferral_max_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ewma = ws
+            .get("worst_job_ewma_cost_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let floor_hr = ws
+            .get("floor_headroom_p50_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU Anti-Collision Work Scheduler Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Health <code>{}</code> &middot; Frames <strong>{frames}</strong> &middot; Grants/Deferrals <strong>{grants}/{deferrals}</strong> &middot; Overrides <strong>{ovr}</strong> &middot; Heavy Collisions Avoided <strong>{col}</strong> &middot; Defer Age p99/max <strong>{def_p99}f/{def_max}f</strong> &middot; Worst EWMA <strong>{ewma} us</strong> &middot; Floor Headroom p50 <strong>{floor_hr} us</strong></p>",
+            escape_html(health),
+        );
+        if let Some(targets) = ws.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Health</th><th class=\"num\">Jobs</th><th class=\"num\">Frames</th><th class=\"num\">Grants</th><th class=\"num\">Deferrals</th><th class=\"num\">Overrides</th><th class=\"num\">Col Avoided</th><th class=\"num\">Headroom p50/p99/max (us)</th><th class=\"num\">Defer p99/max (f)</th><th class=\"num\">Worst EWMA (us)</th><th>Status</th></tr></thead><tbody>\n");
+            let mut has_jobs = false;
+            for t in targets {
+                let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let th = t.get("health").and_then(Value::as_str).unwrap_or("?");
+                let tjc = t.get("job_count").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("frames_planned").and_then(Value::as_u64).unwrap_or(0);
+                let tg = t.get("total_grants").and_then(Value::as_u64).unwrap_or(0);
+                let td = t
+                    .get("total_deferrals")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tovr = t
+                    .get("total_deadline_overrides")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tcol = t
+                    .get("heavy_collisions_avoided")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let hr_p50 = t
+                    .pointer("/headroom_us/p50")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let hr_p99 = t
+                    .pointer("/headroom_us/p99")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let hr_max = t
+                    .pointer("/headroom_us/max")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dp99 = t
+                    .pointer("/defer_age_frames/p99")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dmax = t
+                    .pointer("/defer_age_frames/max")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tewma = t
+                    .get("worst_job_ewma_cost_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                if t.get("jobs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|j| !j.is_empty())
+                {
+                    has_jobs = true;
+                }
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{tjc}</td><td class=\"num\">{tf}</td><td class=\"num\">{tg}</td><td class=\"num\">{td}</td><td class=\"num\">{tovr}</td><td class=\"num\">{tcol}</td><td class=\"num\">{hr_p50}/{hr_p99}/{hr_max}</td><td class=\"num\">{dp99}/{dmax}</td><td class=\"num\">{tewma}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(th),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+            if has_jobs {
+                out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">ID</th><th>Job</th><th class=\"num\">Cadence (f)</th><th class=\"num\">Max Defer (f)</th><th class=\"num\">Prio</th><th class=\"num\">EWMA (us)</th><th class=\"num\">Last/Max (us)</th><th class=\"num\">Grants</th><th class=\"num\">Deferrals</th><th class=\"num\">Overrides</th><th class=\"num\">Max Age (f)</th></tr></thead><tbody>\n");
+                for t in targets {
+                    let label = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                    if let Some(jobs) = t.get("jobs").and_then(Value::as_array) {
+                        for j in jobs {
+                            let id = j.get("id").and_then(Value::as_u64).unwrap_or(0);
+                            let tag = j.get("tag").and_then(Value::as_str).unwrap_or("?");
+                            let cad = j.get("cadence_frames").and_then(Value::as_u64).unwrap_or(0);
+                            let md = j
+                                .get("max_defer_frames")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let prio = j.get("priority").and_then(Value::as_u64).unwrap_or(0);
+                            let jewma = j.get("ewma_cost_us").and_then(Value::as_u64).unwrap_or(0);
+                            let last_u =
+                                j.get("last_actual_us").and_then(Value::as_u64).unwrap_or(0);
+                            let max_u = j.get("max_actual_us").and_then(Value::as_u64).unwrap_or(0);
+                            let jg = j.get("grants").and_then(Value::as_u64).unwrap_or(0);
+                            let jd = j.get("deferrals").and_then(Value::as_u64).unwrap_or(0);
+                            let jovr = j
+                                .get("deadline_overrides")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let jage = j.get("max_defer_age").and_then(Value::as_u64).unwrap_or(0);
+                            let _ = writeln!(
+                                out,
+                                "<tr><td><code>{}</code></td><td class=\"num\">{id}</td><td><code>{}</code></td><td class=\"num\">{cad}</td><td class=\"num\">{md}</td><td class=\"num\">{prio}</td><td class=\"num\">{jewma}</td><td class=\"num\">{last_u}/{max_u}</td><td class=\"num\">{jg}</td><td class=\"num\">{jd}</td><td class=\"num\">{jovr}</td><td class=\"num\">{jage}</td></tr>",
+                                escape_html(label),
+                                escape_html(tag),
+                            );
+                        }
+                    }
+                }
+                out.push_str("</tbody></table>\n");
+            }
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -6552,7 +6739,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_max_latency_sla_gate,
         mcu_core_balance_gate,
         mcu_dma_contention_gate,
-        mcu_health_rollup_gate
+        mcu_health_rollup_gate,
+        mcu_work_scheduler_gate
     ),
     outputs(html)
 )]
@@ -6608,6 +6796,7 @@ pub fn report_release_html(
     mcu_core_balance_gate: Option<&Artifact>,
     mcu_dma_contention_gate: Option<&Artifact>,
     mcu_health_rollup_gate: Option<&Artifact>,
+    mcu_work_scheduler_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -6673,6 +6862,7 @@ pub fn report_release_html(
     let smp_obj = opt_obj("mcu_core_balance_gate", mcu_core_balance_gate)?;
     let dma_obj = opt_obj("mcu_dma_contention_gate", mcu_dma_contention_gate)?;
     let rol_obj = opt_obj("mcu_health_rollup_gate", mcu_health_rollup_gate)?;
+    let ws_obj = opt_obj("mcu_work_scheduler_gate", mcu_work_scheduler_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -6818,6 +7008,9 @@ pub fn report_release_html(
     }
     if let Some(o) = rol_obj {
         key = key.input("mcu_health_rollup_gate", o.digest);
+    }
+    if let Some(o) = ws_obj {
+        key = key.input("mcu_work_scheduler_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -7518,6 +7711,15 @@ pub fn report_release_html(
                 crate::mcu_health_rollup_gate::reject_health_rollup_forbidden_min_keys(rol, "")
                     .map_err(fail)?;
             }
+            let ws_val = load_checked_json(
+                "mcu_work_scheduler_gate",
+                ws_obj,
+                "gaia.mcu-work-scheduler-gate",
+            )?;
+            if let Some(ref ws) = ws_val {
+                crate::mcu_work_scheduler_gate::reject_work_scheduler_forbidden_min_keys(ws, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -7579,6 +7781,7 @@ pub fn report_release_html(
                 mcu_core_balance_gate: smp_val.as_ref(),
                 mcu_dma_contention_gate: dma_val.as_ref(),
                 mcu_health_rollup_gate: rol_val.as_ref(),
+                mcu_work_scheduler_gate: ws_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -8898,6 +9101,46 @@ mod tests {
                 )
                 .expect("rollup json"),
             ),
+            mcu_work_scheduler_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-work-scheduler-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "verified": true,
+                        "worst_health": "balanced",
+                        "total_frames_planned": 120,
+                        "total_grants": 144,
+                        "total_deferrals": 12,
+                        "total_deadline_overrides": 0,
+                        "total_heavy_collisions_avoided": 6,
+                        "worst_deadline_overrides": 0,
+                        "worst_deferral_p99_frames": 1,
+                        "worst_deferral_max_frames": 2,
+                        "worst_job_ewma_cost_us": 2200,
+                        "floor_headroom_p50_us": 3400,
+                        "targets": [{
+                            "label": "target-0",
+                            "health": "balanced",
+                            "job_count": 4,
+                            "frames_planned": 120,
+                            "total_grants": 144,
+                            "total_deferrals": 12,
+                            "total_deadline_overrides": 0,
+                            "heavy_collisions_avoided": 6,
+                            "headroom_us": { "p50": 3400, "p99": 4600, "max": 5200 },
+                            "defer_age_frames": { "p99": 1, "max": 2 },
+                            "worst_job_ewma_cost_us": 2200,
+                            "jobs": [
+                                { "id": 0, "tag": "ae", "cadence_frames": 2, "max_defer_frames": 4, "priority": 220, "ewma_cost_us": 420, "last_actual_us": 410, "max_actual_us": 480, "grants": 60, "deferrals": 0, "deadline_overrides": 0, "max_defer_age": 0 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("work scheduler json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -8951,6 +9194,10 @@ mod tests {
             "DMA: PASS (clear, util p99 32.0%, stall p99 260 us, max 300 us, 0 ur, 0 to)"
         ));
         assert!(html.contains("ROLLUP: PASS (ok, score 100.0%, 16/16 0xffff, 0W/0D/0C)"));
+        assert!(
+            html.contains("SCHED: PASS (balanced, 0 ovr, def p99 1f/max 2f, ewma 2200 us, 6 col)")
+        );
+        assert!(html.contains("MCU Anti-Collision Work Scheduler Gate"));
         assert!(html.contains("MCU 16-Subsystem Health Rollup Gate"));
         assert!(html.contains("MCU DMA Bus Contention &amp; Underrun Gate"));
         assert!(html.contains("MCU Dual-Core Load Balance &amp; Parallel Efficiency Gate"));
@@ -9126,6 +9373,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
