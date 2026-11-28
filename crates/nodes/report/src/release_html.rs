@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 12;
+const RECIPE_VERSION: u32 = 13;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -118,8 +118,22 @@ fn fmt_bytes(b: u64) -> String {
     }
 }
 
+fn fmt_signed_bytes(b: i64) -> String {
+    if b > 0 {
+        format!("+{}", fmt_bytes(b as u64))
+    } else if b < 0 {
+        format!("-{}", fmt_bytes(b.unsigned_abs()))
+    } else {
+        "0 B".into()
+    }
+}
+
 fn fmt_fps_x10(x10: u64) -> String {
     format!("{}.{}", x10 / 10, x10 % 10)
+}
+
+fn fmt_ratio_x100(x100: u64) -> String {
+    format!("{}.{:02}x", x100 / 100, x100 % 100)
 }
 
 fn pct_width(part: u64, max: u64) -> f64 {
@@ -192,6 +206,8 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_image_pack: Option<&'a Value>,
     pub flash_image_compose: Option<&'a Value>,
     pub ota_sector_diff: Option<&'a Value>,
+    pub mcu_budget_diff: Option<&'a Value>,
+    pub mcu_latency_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -472,6 +488,50 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
                 "<span class=\"pill fail\">STRINGS: FAIL ({leaks} path leaks, {off} offending)</span>"
             );
         }
+        out.push(' ');
+    }
+    if let Some(bd) = inputs.mcu_budget_diff {
+        let cand_ok = bd
+            .get("candidate_passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let fd = bd
+            .get("flash_total")
+            .and_then(|v| v.get("delta_bytes"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let sd = bd
+            .get("sram")
+            .and_then(|v| v.get("delta_bytes"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let added = bd
+            .get("added_forbidden_symbols")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let ok = cand_ok && added == 0;
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">MCU-DIFF: {txt} (flash {fd:+} B, SRAM {sd:+} B, +{added} bad sym)</span> "
+        );
+    }
+    if let Some(lat) = inputs.mcu_latency_gate {
+        let ok = lat.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let max_us = lat.get("worst_max_us").and_then(Value::as_u64).unwrap_or(0);
+        let fps = lat
+            .get("worst_guaranteed_fps_x10")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">LATENCY: {txt} (MAX {max_us} us, FLOOR {} FPS)</span> ",
+            fmt_fps_x10(fps)
+        );
     }
     out.push_str("</div></header>\n");
 
@@ -2107,6 +2167,257 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6n) MCU Budget & Symbol-Hygiene Regression Diff (`gaia.mcu-budget-diff` v1)
+    if let Some(bd) = inputs.mcu_budget_diff {
+        let base_prof = bd
+            .get("baseline_profile")
+            .and_then(Value::as_str)
+            .unwrap_or("baseline");
+        let cand_prof = bd
+            .get("candidate_profile")
+            .and_then(Value::as_str)
+            .unwrap_or("candidate");
+        let cand_ok = bd
+            .get("candidate_passed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let base_sha = bd
+            .get("baseline_bundle_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let cand_sha = bd
+            .get("candidate_bundle_sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let text_d = bd
+            .get("elf_text_delta_bytes")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let ro_d = bd
+            .get("elf_rodata_delta_bytes")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let data_d = bd
+            .get("elf_data_delta_bytes")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let bss_d = bd
+            .get("elf_bss_delta_bytes")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let web_d = bd
+            .get("web_asset_count_delta")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let added_syms: Vec<&str> = bd
+            .get("added_forbidden_symbols")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let removed_syms: Vec<&str> = bd
+            .get("removed_forbidden_symbols")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let cand_off = bd
+            .get("candidate_offending_symbol_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        let overall_ok = cand_ok && added_syms.is_empty();
+        let cls = if overall_ok { "pass" } else { "fail" };
+        let txt = if overall_ok { "PASS" } else { "FAIL" };
+        let scls = if added_syms.is_empty() {
+            "pass"
+        } else {
+            "fail"
+        };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>MCU Budget &amp; Symbol-Hygiene Regression Diff (<code>gaia.mcu-budget-diff</code> v1: <code>{}</code> &rarr; <code>{}</code>) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill {scls}\">+{} / -{} forbidden</span></h2>",
+            escape_html(base_prof),
+            escape_html(cand_prof),
+            added_syms.len(),
+            removed_syms.len()
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Baseline: <code>{}</code> &rarr; Candidate: <code>{}</code> | ELF deltas: <code>.text</code> {text_d:+} B, <code>.rodata</code> {ro_d:+} B, <code>.data</code> {data_d:+} B, <code>.bss</code> {bss_d:+} B | Web routes: {web_d:+} | Candidate offending symbols: {cand_off}</p>",
+            escape_html(short_sha(base_sha)),
+            escape_html(short_sha(cand_sha))
+        );
+        out.push_str("<table><thead><tr><th>Metric</th><th class=\"num\">Baseline</th><th class=\"num\">Candidate</th><th class=\"num\">Signed Delta</th><th class=\"num\">Candidate Headroom</th><th>Status</th></tr></thead><tbody>\n");
+        for (label, key) in [
+            ("Flash (Total)", "flash_total"),
+            ("Flash (App)", "flash_app"),
+            ("Flash (Web)", "flash_web"),
+            ("SRAM (Static)", "sram"),
+            ("PSRAM (Static)", "psram"),
+        ] {
+            if let Some(m) = bd.get(key) {
+                let base_b = m.get("baseline_bytes").and_then(Value::as_u64).unwrap_or(0);
+                let cand_b = m
+                    .get("candidate_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let delta_b = m.get("delta_bytes").and_then(Value::as_i64).unwrap_or(0);
+                let hr = m.get("candidate_headroom_bytes").and_then(Value::as_i64);
+                let ok = m
+                    .get("candidate_passed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let hr_str = hr
+                    .map(|h| {
+                        if h >= 0 {
+                            fmt_bytes(h as u64)
+                        } else {
+                            format!("-{}", fmt_bytes(h.unsigned_abs()))
+                        }
+                    })
+                    .unwrap_or_else(|| "-".into());
+                let d_cls = if !ok {
+                    "fail"
+                } else if delta_b > 0 {
+                    "warn"
+                } else {
+                    "pass"
+                };
+                let p_cls = if ok { "pass" } else { "fail" };
+                let p_txt = if ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><strong>{label}</strong></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\"><span class=\"pill {d_cls}\">{}</span></td><td class=\"num\">{}</td><td><span class=\"pill {p_cls}\">{p_txt}</span></td></tr>",
+                    escape_html(&fmt_bytes(base_b)),
+                    escape_html(&fmt_bytes(cand_b)),
+                    escape_html(&fmt_signed_bytes(delta_b)),
+                    escape_html(&hr_str)
+                );
+            }
+        }
+        out.push_str("</tbody></table>\n");
+        if !added_syms.is_empty() || !removed_syms.is_empty() {
+            out.push_str("<p class=\"note\"><strong>Forbidden ELF Symbol Changes:</strong> ");
+            for sym in &added_syms {
+                let _ = write!(
+                    out,
+                    "<span class=\"pill fail\">+ {}</span> ",
+                    escape_html(sym)
+                );
+            }
+            for sym in &removed_syms {
+                let _ = write!(
+                    out,
+                    "<span class=\"pill pass\">- {}</span> ",
+                    escape_html(sym)
+                );
+            }
+            out.push_str("</p>\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "<p class=\"note\">Forbidden ELF symbol delta: 0 added, 0 removed (candidate total offending: {cand_off}).</p>"
+            );
+        }
+        out.push_str("</section>\n");
+    }
+
+    // 6o) Hard Worst-Case MAX Frame-Time & Latency Gate (`gaia.mcu-latency-gate` v1)
+    // Strictly renders AVG / P50 / P90 / P99 / MAX — never `min`.
+    if let Some(lat) = inputs.mcu_latency_gate {
+        let ok = lat.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let row_cnt = lat.get("row_count").and_then(Value::as_u64).unwrap_or(0);
+        let pass_cnt = lat.get("passed_rows").and_then(Value::as_u64).unwrap_or(0);
+        let w_avg = lat.get("worst_avg_us").and_then(Value::as_u64).unwrap_or(0);
+        let w_p50 = lat.get("worst_p50_us").and_then(Value::as_u64).unwrap_or(0);
+        let w_p90 = lat.get("worst_p90_us").and_then(Value::as_u64).unwrap_or(0);
+        let w_p99 = lat.get("worst_p99_us").and_then(Value::as_u64).unwrap_or(0);
+        let w_max = lat.get("worst_max_us").and_then(Value::as_u64).unwrap_or(0);
+        let w_spike = lat
+            .get("worst_spike_ratio_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let w_fps = lat
+            .get("worst_guaranteed_fps_x10")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ceilings = lat.get("ceilings");
+        let c_max = ceilings
+            .and_then(|c| c.get("max_frame_us"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c_p99 = ceilings
+            .and_then(|c| c.get("p99_frame_us"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c_det = ceilings
+            .and_then(|c| c.get("max_det_us"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c_spike = ceilings
+            .and_then(|c| c.get("max_spike_ratio_x100"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Hard Worst-Case MAX Frame-Time &amp; Latency Gate (<code>gaia.mcu-latency-gate</code> v1) <span class=\"pill {cls}\">{txt}</span> <span class=\"pill info\">MAX {w_max} us</span> <span class=\"pill info\">FLOOR {} FPS</span> <span class=\"pill info\">SPIKE {}</span></h2>",
+            fmt_fps_x10(w_fps),
+            fmt_ratio_x100(w_spike)
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Rows: {pass_cnt}/{row_cnt} passed | Worst AVG/P50/P90/P99/MAX: {w_avg}/{w_p50}/{w_p90}/{w_p99}/{w_max} us | Ceilings: MAX &le; {c_max} us, P99 &le; {c_p99} us, MAX Det &le; {c_det} us, Spike &le; {}</p>",
+            fmt_ratio_x100(c_spike)
+        );
+        if let Some(rows) = lat.get("rows").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th class=\"num\">MAX Det (us)</th><th class=\"num\">Spike (MAX/P50)</th><th class=\"num\">Floor FPS</th><th>Status</th></tr></thead><tbody>\n");
+            for r in rows {
+                let lbl = r.get("label").and_then(Value::as_str).unwrap_or("-");
+                let avg = r.get("avg_us").and_then(Value::as_u64).unwrap_or(0);
+                let p50 = r.get("p50_us").and_then(Value::as_u64).unwrap_or(0);
+                let p90 = r.get("p90_us").and_then(Value::as_u64).unwrap_or(0);
+                let p99 = r.get("p99_us").and_then(Value::as_u64).unwrap_or(0);
+                let max_u = r.get("max_us").and_then(Value::as_u64).unwrap_or(0);
+                let det_str = r
+                    .get("max_det_us")
+                    .and_then(Value::as_u64)
+                    .map(|d| d.to_string())
+                    .unwrap_or_else(|| "-".into());
+                let spike = r
+                    .get("spike_ratio_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let fps = r
+                    .get("guaranteed_fps_x10")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let r_ok = r.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let p_cls = if r_ok { "pass" } else { "fail" };
+                let p_txt = if r_ok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td class=\"num\">{avg}</td><td class=\"num\">{p50}</td><td class=\"num\">{p90}</td><td class=\"num\">{p99}</td><td class=\"num\"><strong>{max_u}</strong></td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td><span class=\"pill {p_cls}\">{p_txt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(&det_str),
+                    fmt_ratio_x100(spike),
+                    fmt_fps_x10(fps)
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        if let Some(viols) = lat.get("violations").and_then(Value::as_array)
+            && !viols.is_empty()
+        {
+            out.push_str("<p class=\"note\"><strong>Violations:</strong> ");
+            for v in viols.iter().filter_map(Value::as_str) {
+                let _ = write!(out, "<span class=\"pill fail\">{}</span> ", escape_html(v));
+            }
+            out.push_str("</p>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -2155,7 +2466,9 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         partition_table,
         mcu_image_pack,
         flash_image_compose,
-        ota_sector_diff
+        ota_sector_diff,
+        mcu_budget_diff,
+        mcu_latency_gate
     ),
     outputs(html)
 )]
@@ -2182,6 +2495,8 @@ pub fn report_release_html(
     mcu_image_pack: Option<&Artifact>,
     flash_image_compose: Option<&Artifact>,
     ota_sector_diff: Option<&Artifact>,
+    mcu_budget_diff: Option<&Artifact>,
+    mcu_latency_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -2218,6 +2533,8 @@ pub fn report_release_html(
     let mcu_pack_obj = opt_obj("mcu_image_pack", mcu_image_pack)?;
     let fic_obj = opt_obj("flash_image_compose", flash_image_compose)?;
     let ota_diff_obj = opt_obj("ota_sector_diff", ota_sector_diff)?;
+    let mcu_bdiff_obj = opt_obj("mcu_budget_diff", mcu_budget_diff)?;
+    let mcu_lat_obj = opt_obj("mcu_latency_gate", mcu_latency_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -2276,6 +2593,12 @@ pub fn report_release_html(
     }
     if let Some(o) = ota_diff_obj {
         key = key.input("ota_sector_diff", o.digest);
+    }
+    if let Some(o) = mcu_bdiff_obj {
+        key = key.input("mcu_budget_diff", o.digest);
+    }
+    if let Some(o) = mcu_lat_obj {
+        key = key.input("mcu_latency_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -2757,6 +3080,13 @@ pub fn report_release_html(
             )?;
             let ota_diff_val =
                 load_checked_json("ota_sector_diff", ota_diff_obj, "gaia.ota-sector-diff")?;
+            let mcu_bdiff_val =
+                load_checked_json("mcu_budget_diff", mcu_bdiff_obj, "gaia.mcu-budget-diff")?;
+            let mcu_lat_val =
+                load_checked_json("mcu_latency_gate", mcu_lat_obj, "gaia.mcu-latency-gate")?;
+            if let Some(ref lat) = mcu_lat_val {
+                crate::mcu_latency_gate::reject_forbidden_min_keys(lat, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -2789,6 +3119,8 @@ pub fn report_release_html(
                 mcu_image_pack: mcu_pack_val.as_ref(),
                 flash_image_compose: fic_val.as_ref(),
                 ota_sector_diff: ota_diff_val.as_ref(),
+                mcu_budget_diff: mcu_bdiff_val.as_ref(),
+                mcu_latency_gate: mcu_lat_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -3016,6 +3348,60 @@ mod tests {
             "offending": []
         });
 
+        let mcu_bdiff = json!({
+            "format": "gaia.mcu-budget-diff",
+            "version": 1,
+            "baseline_profile": "flash-4m-core",
+            "candidate_profile": "flash-4m-core",
+            "baseline_bundle_sha256": "11".repeat(32),
+            "candidate_bundle_sha256": "22".repeat(32),
+            "baseline_passed": true,
+            "candidate_passed": true,
+            "flash_total": {"baseline_bytes": 60000, "candidate_bytes": 62048, "delta_bytes": 2048, "candidate_headroom_bytes": 2297248, "candidate_passed": true},
+            "flash_app": {"baseline_bytes": 52000, "candidate_bytes": 54048, "delta_bytes": 2048, "candidate_headroom_bytes": 1518816, "candidate_passed": true},
+            "flash_web": {"baseline_bytes": 8000, "candidate_bytes": 8000, "delta_bytes": 0, "candidate_headroom_bytes": 778432, "candidate_passed": true},
+            "sram": {"baseline_bytes": 8192, "candidate_bytes": 8704, "delta_bytes": 512, "candidate_headroom_bytes": 318976, "candidate_passed": true},
+            "psram": {"baseline_bytes": 0, "candidate_bytes": 0, "delta_bytes": 0, "candidate_headroom_bytes": 0, "candidate_passed": true},
+            "elf_text_delta_bytes": 2048,
+            "elf_rodata_delta_bytes": 0,
+            "elf_data_delta_bytes": 0,
+            "elf_bss_delta_bytes": 512,
+            "web_asset_count_delta": 0,
+            "added_forbidden_symbols": [],
+            "removed_forbidden_symbols": ["__aeabi_dadd"],
+            "candidate_offending_symbol_count": 0
+        });
+        let mcu_lat = json!({
+            "format": "gaia.mcu-latency-gate",
+            "version": 1,
+            "product": "demo",
+            "passed": true,
+            "row_count": 1,
+            "passed_rows": 1,
+            "failed_rows": 0,
+            "ceilings": {"max_frame_us": 33333, "p99_frame_us": 30000, "max_det_us": 10000, "max_spike_ratio_x100": 200},
+            "worst_avg_us": 16500,
+            "worst_p50_us": 16000,
+            "worst_p90_us": 19500,
+            "worst_p99_us": 22000,
+            "worst_max_us": 25000,
+            "worst_det_us": 6200,
+            "worst_spike_ratio_x100": 156,
+            "worst_guaranteed_fps_x10": 400,
+            "rows": [{
+                "label": "node_a",
+                "avg_us": 16500,
+                "p50_us": 16000,
+                "p90_us": 19500,
+                "p99_us": 22000,
+                "max_us": 25000,
+                "max_det_us": 6200,
+                "spike_ratio_x100": 156,
+                "guaranteed_fps_x10": 400,
+                "passed": true
+            }]
+        });
+
         let html = render_release_html(&ReleaseHtmlInputs {
             bundle: &bundle,
             sha256sums: &sums,
@@ -3047,6 +3433,8 @@ mod tests {
             mcu_image_pack: None,
             flash_image_compose: None,
             ota_sector_diff: None,
+            mcu_budget_diff: Some(&mcu_bdiff),
+            mcu_latency_gate: Some(&mcu_lat),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -3059,6 +3447,13 @@ mod tests {
         assert!(html.contains("WEB-UI: 1 assets (512 / 4096 B)"));
         assert!(html.contains("BLOAT: PASS (flash +128 B, RAM -32 B)"));
         assert!(html.contains("SYM-AUDIT: PASS (0 offending)"));
+        assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
+        assert!(html.contains("LATENCY: PASS (MAX 25000 us, FLOOR 40.0 FPS)"));
+        assert!(html.contains("MCU Budget &amp; Symbol-Hygiene Regression Diff"));
+        assert!(html.contains("- __aeabi_dadd"));
+        assert!(html.contains("Hard Worst-Case MAX Frame-Time &amp; Latency Gate"));
+        assert!(html.contains("FLOOR 40.0 FPS"));
+        assert!(html.contains("SPIKE 1.56x"));
         assert!(html.contains("ELF Symbol Bloat Diff &amp; Waterfall"));
         assert!(html.contains("dsp::filter_step"));
         assert!(html.contains("Gaia ELF Flash Bloat Waterfall"));
@@ -3080,9 +3475,123 @@ mod tests {
         assert!(html.contains("P90 (us)"));
         assert!(html.contains("P99 (us)"));
         assert!(html.contains("MAX (us)"));
+        assert!(html.contains("MAX Det (us)"));
+        assert!(html.contains("Spike (MAX/P50)"));
+        assert!(html.contains("Floor FPS"));
         assert!(!html.contains("MIN (us)"));
         assert!(!html.contains("min (us)"));
+        assert!(!html.contains("min_us"));
         assert!(!html.contains("http://"));
         assert!(!html.contains("https://"));
+    }
+
+    #[test]
+    fn report_release_html_rejects_mcu_latency_gate_with_forbidden_min_key() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let rel_dir = tmp.path().join("release");
+        std::fs::create_dir_all(&rel_dir).expect("mkdir release");
+        let bundle = FirmwareBundle {
+            format: BUNDLE_FORMAT.into(),
+            version: BUNDLE_VERSION,
+            product: "demo".into(),
+            images: Vec::new(),
+            totals: FleetTotals {
+                image_count: 0,
+                elf_bytes: 0,
+                text_bytes: 0,
+                rodata_bytes: 0,
+                data_bytes: 0,
+                bss_bytes: 0,
+                flash_bytes: 0,
+                ram_bytes: 0,
+                image_bytes: 0,
+            },
+        };
+        let bundle_bytes = serde_json::to_vec_pretty(&bundle).expect("bundle json");
+        std::fs::write(rel_dir.join("fleet-manifest.json"), &bundle_bytes).expect("w bundle");
+        std::fs::write(
+            rel_dir.join("SHA256SUMS"),
+            format!("{}  fleet-manifest.json\n", "aa".repeat(32)),
+        )
+        .expect("w sums");
+
+        let bad_lat_path = tmp.path().join("bad-latency.json");
+        std::fs::write(
+            &bad_lat_path,
+            serde_json::to_vec_pretty(&json!({
+                "format": "gaia.mcu-latency-gate",
+                "version": 1,
+                "product": "demo",
+                "passed": true,
+                "row_count": 1,
+                "passed_rows": 1,
+                "failed_rows": 0,
+                "worst_avg_us": 10000,
+                "worst_p50_us": 10000,
+                "worst_p90_us": 11000,
+                "worst_p99_us": 12000,
+                "worst_max_us": 13000,
+                "worst_spike_ratio_x100": 130,
+                "worst_guaranteed_fps_x10": 769,
+                "rows": [{
+                    "label": "node_a",
+                    "min_us": 8000,
+                    "avg_us": 10000,
+                    "p50_us": 10000,
+                    "p90_us": 11000,
+                    "p99_us": 12000,
+                    "max_us": 13000,
+                    "spike_ratio_x100": 130,
+                    "guaranteed_fps_x10": 769,
+                    "passed": true
+                }]
+            }))
+            .expect("bad lat json"),
+        )
+        .expect("w bad lat");
+
+        let store_path = tmp.path().join("store");
+        let store = Store::open(&store_path).expect("open store");
+        let rel_tree = Tree {
+            object: store.put_tree(&rel_dir).expect("put rel tree").into(),
+            entries: Vec::new(),
+        };
+        let bad_lat = Artifact {
+            kind: ArtifactKind::parse("report"),
+            object: store.put_file(&bad_lat_path).expect("put bad lat").into(),
+        };
+
+        let err = report_release_html(
+            &store_path.display().to_string(),
+            rel_tree,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&bad_lat),
+            &Ctx::new(),
+        )
+        .expect_err("mcu_latency_gate with min_us must fail closed");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("forbidden `min` latency metric key"),
+            "unexpected error: {msg}"
+        );
     }
 }

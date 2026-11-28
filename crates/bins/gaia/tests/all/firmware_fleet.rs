@@ -5483,6 +5483,8 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6366,6 +6368,8 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
+            None,
             None,
             None,
             None,
@@ -7338,6 +7342,8 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
+        None,
         None,
         None,
         None,
@@ -9007,6 +9013,8 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
+            None,
             None,
             None,
             None,
@@ -11077,12 +11085,12 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
     };
 
     // Valid ELF32 RISC-V with .text/.rodata/.data/.bss and zero forbidden symbols.
-    let make_clean_elf32 = || -> Vec<u8> {
+    let make_clean_elf32 = |text_size: u32, bss_size: u32| -> Vec<u8> {
         let secs: [(&str, u32, u32, u32, u32); 4] = [
-            (".text", 1, 0x6, 0x4200_0000, 49152),
+            (".text", 1, 0x6, 0x4200_0000, text_size),
             (".rodata", 1, 0x2, 0x3c00_0000, 12288),
             (".data", 1, 0x3, 0x3fc8_0000, 1024),
-            (".bss", 8, 0x3, 0x3fc8_1000, 8192),
+            (".bss", 8, 0x3, 0x3fc8_1000, bss_size),
         ];
         let shstrtab_idx = 5u16;
         let strtab_idx = 6u16;
@@ -11238,10 +11246,34 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
     target_app[11 * 4096..12 * 4096].fill(0xFF);
     target_app[15 * 4096..16 * 4096].fill(0xCC);
 
-    std::fs::write(files_dir.join("bin/app.elf"), make_clean_elf32()).expect("w elf");
+    std::fs::write(
+        files_dir.join("bin/base_app.elf"),
+        make_clean_elf32(47104, 7680),
+    )
+    .expect("w base elf");
+    std::fs::write(files_dir.join("bin/app.elf"), make_clean_elf32(49152, 8192)).expect("w elf");
     std::fs::write(files_dir.join("boot.bin"), vec![0xB0u8; 4096]).expect("w boot");
     std::fs::write(files_dir.join("base_app.bin"), &base_app).expect("w base");
     std::fs::write(files_dir.join("app.bin"), &target_app).expect("w app");
+    std::fs::write(
+        files_dir.join("bench.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "rows": [
+                {
+                    "label": "device-30fps",
+                    "frame_count": 3000,
+                    "avg_us": 16800,
+                    "p50_us": 16200,
+                    "p90_us": 20400,
+                    "p99_us": 22900,
+                    "max_us": 24800,
+                    "max_det_us": 6400
+                }
+            ]
+        }))
+        .expect("bench json"),
+    )
+    .expect("w bench");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11352,6 +11384,12 @@ partition_spec = '''{part_spec}'''
         "mcu.ota_bundle_manifest",
         "mcu.ota_bundle_summary",
         "mcu.mcu_pack_verify",
+        "mcu.mcu_budget_diff",
+        "mcu.mcu_budget_diff_summary",
+        "mcu.mcu_budget_diff_verify",
+        "mcu.mcu_latency_gate",
+        "mcu.mcu_latency_gate_summary",
+        "mcu.mcu_latency_verify",
         "mcu.ota_patch_bin",
         "mcu.ota_patch_json",
         "mcu.ota_patch_md",
@@ -11361,6 +11399,7 @@ partition_spec = '''{part_spec}'''
         "mcu.policy_summary",
         "mcu.release_html",
     ];
+    assert_eq!(repro_keys.len(), 28);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11372,27 +11411,40 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 7);
-    assert_eq!(pol.total_gates, 7);
+    assert_eq!(pol.passed_gates, 9);
+    assert_eq!(pol.total_gates, 9);
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (7/7)"), "{html}");
+    assert!(html.contains("POLICY PASS (9/9)"), "{html}");
+    assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
+    assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("Flash Partition Layout"));
     assert!(html.contains("A/B OTA (2 slots)"));
     assert!(html.contains("class=\"bar-lg\""));
     assert!(html.contains("MCU Flash / SRAM / PSRAM Budget Headroom"));
     assert!(html.contains("SYMBOLS: 0 offending"));
+    assert!(html.contains("MCU Budget &amp; Symbol-Hygiene Regression Diff"));
+    assert!(html.contains("+2048 (2.0 KiB)"));
+    assert!(html.contains("+512 B"));
+    assert!(html.contains("Hard Worst-Case MAX Frame-Time &amp; Latency Gate"));
+    assert!(html.contains("device-30fps"));
+    assert!(html.contains("FLOOR 40.3 FPS"));
+    assert!(html.contains("SPIKE 1.53x"));
+    assert!(html.contains("MAX Det (us)"));
     assert!(html.contains("Factory Flash Image Composition"));
     assert!(html.contains("4 KiB OTA Sector Delta Wire Savings"));
     assert!(html.contains("SAVED"));
     assert!(html.contains("Embedded Web UI Bundle"));
     assert!(html.contains("gzip"));
     assert!(html.contains("immutable"));
-    // Strict offline, zero-script, zero-host-path guarantees:
+    // Strict offline, zero-script, zero-host-path, zero-min guarantees:
     assert!(!html.contains("<script"));
     assert!(!html.contains("http://"));
     assert!(!html.contains("https://"));
+    assert!(!html.contains("min_us"));
+    assert!(!html.contains("MIN (us)"));
+    assert!(!html.contains("min (us)"));
     assert!(!html.contains(&root.display().to_string()));
     assert!(!html.contains(&repo_recipes.display().to_string()));
 }

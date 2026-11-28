@@ -1,9 +1,10 @@
 # End-to-end zero-external-tool MCU Factory-to-OTA Firmware Recipe.
 #
-# Takes one device source component (holding `bin/app.elf`, `boot.bin`,
-# `app.bin`, `base_app.bin`, and `web/` static UI assets) plus declarative
-# partition-table and MCU memory-budget parameters, and produces with ZERO
-# external tools (`PATH=""`):
+# Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
+# `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, and `web/` static UI
+# assets) plus declarative partition-table, MCU memory-budget, regression-diff,
+# and worst-case latency parameters, and produces with ZERO external tools
+# (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -11,38 +12,53 @@
 #     (`assets.bin`, `web-bundle.json`, zero-alloc `no_std` `web_bundle_index.rs`)
 #  4. `gaia.firmware.mcu-image-pack` + `gaia.check.mcu-image-pack`
 #     (Flash/SRAM/PSRAM budget headroom + `no-soft-f64,no-u64-div` symbol hygiene)
-#  5. `gaia.firmware.flash-image-compose` + `gaia.check.flash-image-compose`
+#  5. `gaia.report.mcu-budget-diff` + `gaia.check.mcu-budget-diff`
+#     (signed baseline-vs-candidate Flash/SRAM/PSRAM & forbidden-symbol diff gate)
+#  6. `gaia.report.mcu-latency-gate` + `gaia.check.mcu-latency-gate`
+#     (hard worst-case `MAX` frame-time, P99, detection & `max/p50` spike gate;
+#      strictly rejects `min` latency keys)
+#  7. `gaia.firmware.flash-image-compose` + `gaia.check.flash-image-compose`
 #     (merged `flash-image.bin` w/ `0xFF` erased gaps, `flash-image.json`, `flash-image.md`)
-#  6. `gaia.firmware.ota-sector-diff` + `gaia.check.ota-sector-diff`
+#  8. `gaia.firmware.ota-sector-diff` + `gaia.check.ota-sector-diff`
 #     (4 KiB `GSPD` v1 `ota-patch.bin`, `ota-patch.json`, `ota-patch.md`, in-memory apply proof)
-#  7. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+#  9. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-#  8. `gaia.check.fleet-policy` (unified 7-gate compliance scorecard)
-#  9. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
-#     with Flash partition layout bar, MCU budget headroom bars, factory flash map, and
-#     4 KiB OTA sector delta wire-savings summary)
+# 10. `gaia.check.fleet-policy` (unified 9-gate compliance scorecard)
+# 11. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+#     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
+#     hard worst-case MAX latency table, factory flash map, and 4 KiB OTA sector delta
+#     wire-savings summary)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, flash-image-compose, ota-sector-diff, all verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, flash-image-compose, ota-sector-diff, all 9 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
 pick_elf = "gaia.tree.pick"
 art_elf = "gaia.tree.artifact"
+pick_base_elf = "gaia.tree.pick"
+art_base_elf = "gaia.tree.artifact"
 pick_boot = "gaia.tree.pick"
 art_boot = "gaia.tree.artifact"
 pick_app = "gaia.tree.pick"
 art_app = "gaia.tree.artifact"
 pick_base_app = "gaia.tree.pick"
 art_base_app = "gaia.tree.artifact"
+pick_bench = "gaia.tree.pick"
+art_bench = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
 web_verify = "gaia.check.web-bundle"
+mcu_pack_base = "gaia.firmware.mcu-image-pack"
 mcu_pack = "gaia.firmware.mcu-image-pack"
 mcu_pack_verify = "gaia.check.mcu-image-pack"
+mcu_budget_diff = "gaia.report.mcu-budget-diff"
+mcu_budget_diff_verify = "gaia.check.mcu-budget-diff"
+mcu_latency_gate = "gaia.report.mcu-latency-gate"
+mcu_latency_verify = "gaia.check.mcu-latency-gate"
 flash_compose = "gaia.firmware.flash-image-compose"
 flash_verify = "gaia.check.flash-image-compose"
 ota_diff = "gaia.firmware.ota-sector-diff"
@@ -57,9 +73,11 @@ release_html = "gaia.report.release-html"
 
 [consts]
 "art_elf.kind" = "elf"
+"art_base_elf.kind" = "elf"
 "art_boot.kind" = "bin"
 "art_app.kind" = "bin"
 "art_base_app.kind" = "bin"
+"art_bench.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -75,6 +93,10 @@ from = "pick_elf.tree"
 to = "art_elf.tree"
 
 [[connects]]
+from = "pick_base_elf.tree"
+to = "art_base_elf.tree"
+
+[[connects]]
 from = "pick_boot.tree"
 to = "art_boot.tree"
 
@@ -87,12 +109,24 @@ from = "pick_base_app.tree"
 to = "art_base_app.tree"
 
 [[connects]]
+from = "pick_bench.tree"
+to = "art_bench.tree"
+
+[[connects]]
 from = "partition_table.bundle"
 to = "partition_verify.bundle"
 
 [[connects]]
 from = "web_bundle.bundle"
 to = "web_verify.bundle"
+
+[[connects]]
+from = "art_base_elf.artifact"
+to = "mcu_pack_base.elf"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "mcu_pack_base.web_bundle"
 
 [[connects]]
 from = "art_elf.artifact"
@@ -105,6 +139,26 @@ to = "mcu_pack.web_bundle"
 [[connects]]
 from = "mcu_pack.bundle"
 to = "mcu_pack_verify.bundle"
+
+[[connects]]
+from = "mcu_pack_base.manifest"
+to = "mcu_budget_diff.baseline"
+
+[[connects]]
+from = "mcu_pack.manifest"
+to = "mcu_budget_diff.candidate"
+
+[[connects]]
+from = "mcu_budget_diff.report"
+to = "mcu_budget_diff_verify.diff_report"
+
+[[connects]]
+from = "art_bench.artifact"
+to = "mcu_latency_gate.metrics_report"
+
+[[connects]]
+from = "mcu_latency_gate.report"
+to = "mcu_latency_verify.latency_report"
 
 [[connects]]
 from = "art_boot.artifact"
@@ -219,6 +273,14 @@ from = "release_verify.report"
 to = "policy.gates6"
 
 [[connects]]
+from = "mcu_budget_diff_verify.report"
+to = "policy.gates7"
+
+[[connects]]
+from = "mcu_latency_verify.report"
+to = "policy.gates8"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -242,8 +304,16 @@ to = "release_html.flash_image_compose"
 from = "ota_diff.manifest"
 to = "release_html.ota_sector_diff"
 
+[[connects]]
+from = "mcu_budget_diff.report"
+to = "release_html.mcu_budget_diff"
+
+[[connects]]
+from = "mcu_latency_gate.report"
+to = "release_html.mcu_latency_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -262,6 +332,12 @@ web_verify = "web_verify.report"
 ota_bundle_manifest = "mcu_pack.manifest"
 ota_bundle_summary = "mcu_pack.summary"
 mcu_pack_verify = "mcu_pack_verify.report"
+mcu_budget_diff = "mcu_budget_diff.report"
+mcu_budget_diff_summary = "mcu_budget_diff.summary"
+mcu_budget_diff_verify = "mcu_budget_diff_verify.report"
+mcu_latency_gate = "mcu_latency_gate.report"
+mcu_latency_gate_summary = "mcu_latency_gate.summary"
+mcu_latency_verify = "mcu_latency_verify.report"
 ota_patch_bin = "ota_diff.patch"
 ota_patch_json = "ota_diff.manifest"
 ota_patch_md = "ota_diff.summary"
@@ -275,8 +351,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json and policy scorecard."
-sets = ["bundle.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -288,7 +364,7 @@ sets = ["bundle.names", "bundle_verify.names", "release.names"]
 type = "string"
 default = "flash-4m-core"
 description = "Caller-defined MCU flash/memory profile label recorded in partition-table, mcu-image-pack, and flash-image manifests."
-sets = ["partition_table.profile", "mcu_pack.profile", "flash_compose.profile"]
+sets = ["partition_table.profile", "mcu_pack_base.profile", "mcu_pack.profile", "flash_compose.profile"]
 
 [parameters.chip]
 type = "string"
@@ -305,8 +381,14 @@ sets = ["size.target_triple", "fw_manifest.target_triple"]
 [parameters.elf]
 type = "string"
 default = "bin/app.elf"
-description = "Relative path to the firmware ELF inside the device component."
+description = "Relative path to the candidate firmware ELF inside the device component."
 sets = ["size.elf", "pick_elf.path"]
+
+[parameters.base_elf]
+type = "string"
+default = "bin/base_app.elf"
+description = "Relative path to the baseline firmware ELF compared by gaia.report.mcu-budget-diff."
+sets = ["pick_base_elf.path"]
 
 [parameters.max_flash_bytes]
 type = "int"
@@ -401,7 +483,7 @@ sets = ["web_bundle.subdir"]
 type = "int"
 default = 786432
 description = "Flash byte budget enforced for the static Web UI bundle (default 768 KiB)."
-sets = ["web_bundle.max_total_bytes", "web_verify.max_total_bytes", "mcu_pack.web_flash_budget_bytes"]
+sets = ["web_bundle.max_total_bytes", "web_verify.max_total_bytes", "mcu_pack_base.web_flash_budget_bytes", "mcu_pack.web_flash_budget_bytes"]
 
 [parameters.web_prefer_gzip]
 type = "bool"
@@ -419,43 +501,103 @@ sets = ["web_bundle.spa_fallback"]
 type = "string"
 default = "paired"
 description = "Whether web assets are paired in a separate partition (`paired`) or compiled into ELF .rodata (`embedded`)."
-sets = ["mcu_pack.web_mode"]
+sets = ["mcu_pack_base.web_mode", "mcu_pack.web_mode"]
 
 [parameters.total_flash_budget_bytes]
 type = "int"
 default = 2359296
 description = "Combined active app + web Flash budget enforced by gaia.firmware.mcu-image-pack (default 2.25 MiB)."
-sets = ["mcu_pack.total_flash_budget_bytes", "mcu_pack_verify.max_total_flash_bytes"]
+sets = ["mcu_pack_base.total_flash_budget_bytes", "mcu_pack.total_flash_budget_bytes", "mcu_pack_verify.max_total_flash_bytes"]
 
 [parameters.app_flash_budget_bytes]
 type = "int"
 default = 1572864
 description = "App partition Flash budget enforced by gaia.firmware.mcu-image-pack (default 1.5 MiB)."
-sets = ["mcu_pack.app_flash_budget_bytes"]
+sets = ["mcu_pack_base.app_flash_budget_bytes", "mcu_pack.app_flash_budget_bytes"]
 
 [parameters.sram_budget_bytes]
 type = "int"
 default = 327680
 description = "Static internal SRAM budget enforced by gaia.firmware.mcu-image-pack (default 320 KiB)."
-sets = ["mcu_pack.sram_budget_bytes", "mcu_pack_verify.max_sram_bytes"]
+sets = ["mcu_pack_base.sram_budget_bytes", "mcu_pack.sram_budget_bytes", "mcu_pack_verify.max_sram_bytes"]
 
 [parameters.psram_budget_bytes]
 type = "int"
 default = 0
 description = "Static external PSRAM budget enforced by gaia.firmware.mcu-image-pack (0 enforces PSRAM-free)."
-sets = ["mcu_pack.psram_budget_bytes", "mcu_pack_verify.max_psram_bytes"]
+sets = ["mcu_pack_base.psram_budget_bytes", "mcu_pack.psram_budget_bytes", "mcu_pack_verify.max_psram_bytes"]
 
 [parameters.symbol_profiles]
 type = "string"
 default = "no-soft-f64,no-u64-div"
 description = "Comma-separated ELF symbol hygiene profiles enforced by gaia.firmware.mcu-image-pack."
-sets = ["mcu_pack.symbol_profiles", "mcu_pack_verify.required_symbol_profiles"]
+sets = ["mcu_pack_base.symbol_profiles", "mcu_pack.symbol_profiles", "mcu_pack_verify.required_symbol_profiles"]
 
 [parameters.fail_on_pack_violation]
 type = "bool"
 default = true
 description = "When true, budget or symbol hygiene violations fail gaia.firmware.mcu-image-pack."
-sets = ["mcu_pack.fail_on_violation"]
+sets = ["mcu_pack_base.fail_on_violation", "mcu_pack.fail_on_violation"]
+
+[parameters.max_flash_growth_bytes]
+type = "int"
+default = 8192
+description = "Maximum allowed signed Flash growth between baseline and candidate ELFs (-1 disables, 0 forbids any growth)."
+sets = ["mcu_budget_diff_verify.max_flash_growth_bytes"]
+
+[parameters.max_sram_growth_bytes]
+type = "int"
+default = 4096
+description = "Maximum allowed signed static SRAM growth between baseline and candidate ELFs (-1 disables, 0 forbids any growth)."
+sets = ["mcu_budget_diff_verify.max_sram_growth_bytes"]
+
+[parameters.max_psram_growth_bytes]
+type = "int"
+default = 0
+description = "Maximum allowed signed static PSRAM growth between baseline and candidate ELFs (-1 disables, 0 forbids any growth)."
+sets = ["mcu_budget_diff_verify.max_psram_growth_bytes"]
+
+[parameters.forbid_new_bad_symbols]
+type = "bool"
+default = true
+description = "When true, gaia.check.mcu-budget-diff fails if any newly forbidden ELF symbol is introduced."
+sets = ["mcu_budget_diff_verify.forbid_new_bad_symbols"]
+
+[parameters.bench_path]
+type = "string"
+default = "bench.json"
+description = "Relative path to the AVG/P50/P90/P99/MAX latency benchmark JSON inside the device component."
+sets = ["pick_bench.path"]
+
+[parameters.max_frame_us]
+type = "int"
+default = 33333
+description = "Hard worst-case MAX frame-time ceiling in microseconds (0 disables)."
+sets = ["mcu_latency_gate.max_frame_us", "mcu_latency_verify.max_frame_us"]
+
+[parameters.p99_frame_us]
+type = "int"
+default = 30000
+description = "99th-percentile frame-time ceiling in microseconds (0 disables)."
+sets = ["mcu_latency_gate.p99_frame_us", "mcu_latency_verify.p99_frame_us"]
+
+[parameters.max_det_us]
+type = "int"
+default = 10000
+description = "Hard worst-case MAX detection/inference latency ceiling in microseconds (0 disables)."
+sets = ["mcu_latency_gate.max_det_us", "mcu_latency_verify.max_det_us"]
+
+[parameters.max_spike_ratio_x100]
+type = "int"
+default = 200
+description = "Ceiling on integer round(max_us * 100 / p50_us) jitter ratio (200 = 2.00x; 0 disables)."
+sets = ["mcu_latency_gate.max_spike_ratio_x100", "mcu_latency_verify.max_spike_ratio_x100"]
+
+[parameters.fail_on_latency_violation]
+type = "bool"
+default = true
+description = "When true, any MAX/P99/det/spike violation fails gaia.report.mcu-latency-gate."
+sets = ["mcu_latency_gate.fail_on_violation"]
 
 [parameters.ota_sector_size]
 type = "int"
@@ -465,7 +607,7 @@ sets = ["ota_diff.sector_size"]
 
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 
