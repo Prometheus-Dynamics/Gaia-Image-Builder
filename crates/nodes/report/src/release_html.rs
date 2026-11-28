@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 31;
+const RECIPE_VERSION: u32 = 32;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -226,6 +226,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_alert_gate: Option<&'a Value>,
     pub mcu_calib_session_gate: Option<&'a Value>,
     pub mcu_power_rails_gate: Option<&'a Value>,
+    pub mcu_fleet_peers_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1048,6 +1049,39 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             out,
             "<span class=\"pill {cls}\">RAILS: {txt} ({pwr}mW, PoE {}, {faulted} faulted, {bo} bo)</span> ",
             escape_html(&crate::mcu_power_rails_gate::fmt_poe_permille_1dp(util))
+        );
+    }
+    if let Some(fp) = inputs.mcu_fleet_peers_gate {
+        let ok = fp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fp.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let online = fp
+            .get("floor_online_peers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = fp
+            .get("total_degraded_peers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let coords = fp
+            .get("coordinators_present")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let targets = fp.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let rtt_p99 = fp
+            .get("worst_rtt_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tmax = fp
+            .get("worst_temp_max_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">PEERS: {txt} ({online} online, {deg} deg, coord {coords}/{targets}, RTT p99 {}, {})</span> ",
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt_p99)),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax))
         );
     }
     out.push_str("</div></header>\n");
@@ -4800,6 +4834,94 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ah) Multi-MCU Fleet Peer Health, Coordinator & RTT Gate
+    if let Some(fp) = inputs.mcu_fleet_peers_gate {
+        let ok = fp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && fp.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let tcount = fp.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let online = fp
+            .get("floor_online_peers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = fp
+            .get("total_degraded_peers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let evict = fp
+            .get("total_stale_evicted")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let coords = fp
+            .get("coordinators_present")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rtt_p99 = fp
+            .get("worst_rtt_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rtt_max = fp
+            .get("worst_rtt_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tmax = fp
+            .get("worst_temp_max_c_x10")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n<h2>Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate (<code>gaia.mcu-fleet-peers-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> &nbsp; Fleets: <code>{tcount}</code> &nbsp; Floor Online: <code>{online}</code> &nbsp; Degraded: <code>{deg}</code> &nbsp; Evicted: <code>{evict}</code> &nbsp; Coordinators: <code>{coords}/{tcount}</code> &nbsp; Worst RTT P99 / MAX: <code>{} / {}</code> &nbsp; Max Temp: <code>{}</code></p>",
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt_p99)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt_max)),
+            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax))
+        );
+        if let Some(targets) = fp.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Fleet</th><th class=\"num\">Peer ID</th><th>Tag</th><th>IPv4</th><th>Transport</th><th>Role</th><th>Alerts</th><th class=\"num\">Temp</th><th class=\"num\">FPS</th><th class=\"num\">RTT (us)</th><th>Stale</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                if let Some(peers) = row.get("peers").and_then(Value::as_array) {
+                    for peer in peers {
+                        let pid = peer.get("peer_id").and_then(Value::as_u64).unwrap_or(0);
+                        let tag = peer.get("name_tag").and_then(Value::as_str).unwrap_or("?");
+                        let ipv4 = peer.get("ipv4").and_then(Value::as_str).unwrap_or("?");
+                        let tr = peer.get("transport").and_then(Value::as_str).unwrap_or("?");
+                        let role = peer.get("role").and_then(Value::as_str).unwrap_or("?");
+                        let mask = peer
+                            .get("alert_bitmask")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| u32::try_from(n).ok())
+                            .unwrap_or(0);
+                        let sev = peer
+                            .get("highest_severity")
+                            .and_then(Value::as_str)
+                            .unwrap_or("none");
+                        let temp = peer.get("temp_c_x10").and_then(Value::as_i64).unwrap_or(0);
+                        let fps = peer.get("fps_x10").and_then(Value::as_u64).unwrap_or(0);
+                        let rtt = peer.get("rtt_us").and_then(Value::as_u64).unwrap_or(0);
+                        let stale = peer.get("stale").and_then(Value::as_bool).unwrap_or(false);
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td class=\"num\">{pid}</td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code> ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{rtt}</td><td><code>{stale}</code></td></tr>",
+                            escape_html(label),
+                            escape_html(tag),
+                            escape_html(ipv4),
+                            escape_html(tr),
+                            escape_html(role),
+                            escape_html(&crate::mcu_alert_gate::fmt_alert_mask_hex(mask)),
+                            escape_html(sev),
+                            escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(temp)),
+                            escape_html(&crate::mcu_fleet_peers_gate::fmt_fps_x10_1dp(fps))
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4868,7 +4990,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_nvram_health_gate,
         mcu_alert_gate,
         mcu_calib_session_gate,
-        mcu_power_rails_gate
+        mcu_power_rails_gate,
+        mcu_fleet_peers_gate
     ),
     outputs(html)
 )]
@@ -4915,6 +5038,7 @@ pub fn report_release_html(
     mcu_alert_gate: Option<&Artifact>,
     mcu_calib_session_gate: Option<&Artifact>,
     mcu_power_rails_gate: Option<&Artifact>,
+    mcu_fleet_peers_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4971,6 +5095,7 @@ pub fn report_release_html(
     let alert_obj = opt_obj("mcu_alert_gate", mcu_alert_gate)?;
     let calib_session_obj = opt_obj("mcu_calib_session_gate", mcu_calib_session_gate)?;
     let power_rails_obj = opt_obj("mcu_power_rails_gate", mcu_power_rails_gate)?;
+    let fleet_peers_obj = opt_obj("mcu_fleet_peers_gate", mcu_fleet_peers_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -5089,6 +5214,9 @@ pub fn report_release_html(
     }
     if let Some(o) = power_rails_obj {
         key = key.input("mcu_power_rails_gate", o.digest);
+    }
+    if let Some(o) = fleet_peers_obj {
+        key = key.input("mcu_fleet_peers_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -5708,6 +5836,15 @@ pub fn report_release_html(
                 crate::mcu_power_rails_gate::reject_power_rails_forbidden_min_keys(pr, "")
                     .map_err(fail)?;
             }
+            let fleet_peers_val = load_checked_json(
+                "mcu_fleet_peers_gate",
+                fleet_peers_obj,
+                "gaia.mcu-fleet-peers-gate",
+            )?;
+            if let Some(ref fp) = fleet_peers_val {
+                crate::mcu_fleet_peers_gate::reject_fleet_peers_forbidden_min_keys(fp, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -5760,6 +5897,7 @@ pub fn report_release_html(
                 mcu_alert_gate: alert_val.as_ref(),
                 mcu_calib_session_gate: calib_session_val.as_ref(),
                 mcu_power_rails_gate: power_rails_val.as_ref(),
+                mcu_fleet_peers_gate: fleet_peers_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -6672,6 +6810,56 @@ mod tests {
                 )
                 .expect("power rails json"),
             ),
+            mcu_fleet_peers_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-fleet-peers-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "passed_targets": 1,
+                        "failed_targets": 0,
+                        "floor_online_peers": 3,
+                        "total_online_peers": 3,
+                        "total_degraded_peers": 0,
+                        "total_stale_evicted": 0,
+                        "coordinators_present": 1,
+                        "worst_rtt_p99_us": 3400,
+                        "worst_rtt_max_us": 3600,
+                        "worst_temp_max_c_x10": 595,
+                        "targets": [{
+                            "label": "fleet",
+                            "online_peers": 3,
+                            "degraded_peers": 0,
+                            "stale_evicted": 0,
+                            "coordinator_id": 1,
+                            "rtt_us": { "avg": 2400, "p50": 2200, "p90": 3100, "p99": 3400, "max": 3600 },
+                            "temp_c_x10": { "avg": 555, "p50": 550, "p90": 585, "p99": 595, "max": 595 },
+                            "peer_count": 1,
+                            "stale_peer_count": 0,
+                            "passed": true,
+                            "peers": [{
+                                "peer_id": 1,
+                                "name_tag": "cam-lead",
+                                "ipv4": "10.0.0.11",
+                                "transport": "ethernet",
+                                "role": "coordinator",
+                                "alert_bitmask": 0,
+                                "highest_severity": "none",
+                                "degraded": false,
+                                "temp_c_x10": 520,
+                                "fps_x10": 412,
+                                "rtt_us": 1400,
+                                "stale": false
+                            }]
+                        }]
+                    }"#,
+                )
+                .expect("fleet peers json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -6704,6 +6892,8 @@ mod tests {
         assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
         assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
         assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
+        assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
+        assert!(html.contains("Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate"));
         assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
         assert!(
             html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate")
@@ -6868,6 +7058,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

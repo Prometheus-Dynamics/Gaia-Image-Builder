@@ -5503,6 +5503,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6386,6 +6387,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7378,6 +7380,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9067,6 +9070,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11839,6 +11843,72 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("power rails json"),
     )
     .expect("w power rails");
+    std::fs::write(
+        files_dir.join("fleet-peers.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "capacity": 8,
+            "online_peers": 3,
+            "degraded_peers": 0,
+            "degraded_mask": 0,
+            "stale_evicted": 0,
+            "dropped_full": 0,
+            "coordinator_id": 1,
+            "rtt_us": { "samples": 3, "avg": 1850, "p50": 1700, "p90": 2600, "p99": 3400, "max": 4200 },
+            "temp_c_x10": { "samples": 3, "avg": 540, "p50": 535, "p90": 570, "p99": 585, "max": 595 },
+            "peers": [
+                {
+                    "slot": 0,
+                    "peer_id": 1,
+                    "name": "node-coord",
+                    "ipv4": "10.0.0.10",
+                    "transport": "ethernet",
+                    "role": "coordinator",
+                    "degraded": false,
+                    "alert_bitmask": 0,
+                    "highest_severity": 0,
+                    "temp_c_x10": 535,
+                    "fps_x10": 600,
+                    "rtt_us": 1200,
+                    "last_seen_ms": 90000,
+                    "updates": 120
+                },
+                {
+                    "slot": 1,
+                    "peer_id": 2,
+                    "name": "node-fol-1",
+                    "ipv4": "10.0.0.11",
+                    "transport": "usb_ncm",
+                    "role": "follower",
+                    "degraded": false,
+                    "alert_bitmask": 0,
+                    "highest_severity": 0,
+                    "temp_c_x10": 540,
+                    "fps_x10": 598,
+                    "rtt_us": 1700,
+                    "last_seen_ms": 90000,
+                    "updates": 118
+                },
+                {
+                    "slot": 2,
+                    "peer_id": 3,
+                    "name": "node-fol-2",
+                    "ipv4": "10.0.0.12",
+                    "transport": "wifi",
+                    "role": "follower",
+                    "degraded": false,
+                    "alert_bitmask": 0,
+                    "highest_severity": 0,
+                    "temp_c_x10": 595,
+                    "fps_x10": 595,
+                    "rtt_us": 3400,
+                    "last_seen_ms": 90000,
+                    "updates": 115
+                }
+            ]
+        }))
+        .expect("fleet peers json"),
+    )
+    .expect("w fleet peers");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12016,12 +12086,15 @@ partition_spec = '''{part_spec}'''
         "mcu.power_rails_report",
         "mcu.power_rails_summary",
         "mcu.power_rails_verify",
+        "mcu.fleet_peers_report",
+        "mcu.fleet_peers_summary",
+        "mcu.fleet_peers_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 85);
+    assert_eq!(repro_keys.len(), 88);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12033,8 +12106,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 27);
-    assert_eq!(pol.total_gates, 27);
+    assert_eq!(pol.passed_gates, 28);
+    assert_eq!(pol.total_gates, 28);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12131,7 +12204,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (27/27)"), "{html}");
+    assert!(html.contains("POLICY PASS (28/28)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12155,6 +12228,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
     assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
     assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
+    assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
+    assert!(html.contains("Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate"));
     assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
     assert!(html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate"));
     assert!(html.contains("Active Diagnostic Alert Readiness Gate"));
@@ -17557,6 +17632,303 @@ recipe = "power-rails-gate-proof"
     bad_min["targets"][0]["rails"][0]["min_mv"] = serde_json::json!(4900);
     std::fs::write(
         files_dir.join("power-rails.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_fleet_peers_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_peers = serde_json::json!({
+        "capacity": 8,
+        "online_peers": 3,
+        "degraded_peers": 0,
+        "degraded_mask": 0,
+        "stale_evicted": 0,
+        "dropped_full": 0,
+        "coordinator_id": 1,
+        "rtt_us": { "samples": 3, "avg": 1850, "p50": 1700, "p90": 2600, "p99": 3400, "max": 4200 },
+        "temp_c_x10": { "samples": 3, "avg": 540, "p50": 535, "p90": 570, "p99": 585, "max": 595 },
+        "peers": [
+            {
+                "slot": 0,
+                "peer_id": 1,
+                "name": "node-coord",
+                "ipv4": "10.0.0.10",
+                "transport": "ethernet",
+                "role": "coordinator",
+                "degraded": false,
+                "alert_bitmask": 0,
+                "highest_severity": 0,
+                "temp_c_x10": 535,
+                "fps_x10": 600,
+                "rtt_us": 1200,
+                "last_seen_ms": 90000,
+                "updates": 120
+            },
+            {
+                "slot": 1,
+                "peer_id": 2,
+                "name": "node-fol-1",
+                "ipv4": "10.0.0.11",
+                "transport": "usb_ncm",
+                "role": "follower",
+                "degraded": false,
+                "alert_bitmask": 0,
+                "highest_severity": 0,
+                "temp_c_x10": 540,
+                "fps_x10": 598,
+                "rtt_us": 1700,
+                "last_seen_ms": 90000,
+                "updates": 118
+            },
+            {
+                "slot": 2,
+                "peer_id": 3,
+                "name": "node-fol-2",
+                "ipv4": "10.0.0.12",
+                "transport": "wifi",
+                "role": "follower",
+                "degraded": false,
+                "alert_bitmask": 0,
+                "highest_severity": 0,
+                "temp_c_x10": 595,
+                "fps_x10": 595,
+                "rtt_us": 3400,
+                "last_seen_ms": 90000,
+                "updates": 115
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("fleet-peers.json"),
+        serde_json::to_vec_pretty(&good_peers).expect("peers json"),
+    )
+    .expect("w peers");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/fleet-peers-gate-proof.toml"),
+        r#"version = 1
+name = "fleet-peers-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-fleet-peers-gate"
+verify = "gaia.check.mcu-fleet-peers-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "fleet-peers.json"
+"art.kind" = "report"
+"gate.product" = "peers-demo"
+"gate.required_online_peers" = 2
+"gate.max_degraded_peers" = 0
+"gate.require_coordinator" = true
+"gate.max_rtt_p99_us" = 15000
+"gate.max_rtt_max_us" = 25000
+"gate.max_temp_c_x10" = 780
+"gate.fail_on_violation" = true
+"verify.required_online_peers" = 2
+"verify.max_degraded_peers" = 0
+"verify.require_coordinator" = true
+"verify.max_rtt_p99_us" = 15000
+"verify.max_rtt_max_us" = 25000
+"verify.max_temp_c_x10" = 780
+"policy.product" = "peers-demo"
+"policy.required_formats" = "gaia.mcu-fleet-peers-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.fleet_peers_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "fleet-peers-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "fleet-peers-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean fleet-peers gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on degraded peer, missing coordinator, low online peers, high RTT, and high temp.
+    let mut bad_pol = good_peers.clone();
+    bad_pol["online_peers"] = serde_json::json!(1);
+    bad_pol["degraded_peers"] = serde_json::json!(1);
+    bad_pol["coordinator_id"] = serde_json::Value::Null;
+    bad_pol["rtt_us"]["p99"] = serde_json::json!(19500);
+    bad_pol["rtt_us"]["max"] = serde_json::json!(29000);
+    bad_pol["temp_c_x10"]["max"] = serde_json::json!(825);
+    bad_pol["peers"] = serde_json::json!([
+        {
+            "peer_id": 2,
+            "name_tag": "node-fol-1",
+            "ipv4": "10.0.0.11",
+            "transport": "usb_ncm",
+            "role": "follower",
+            "alert_bitmask": "0x00000100",
+            "highest_severity": "warning",
+            "temp_c_x10": 825,
+            "fps_x10": 598,
+            "rtt_us": 19500,
+            "stale": false
+        }
+    ]);
+    std::fs::write(
+        files_dir.join("fleet-peers.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy violations must fail");
+    let err_pol = String::from_utf8_lossy(&res.stderr);
+    assert!(err_pol.contains("online_peers"), "{err_pol}");
+    assert!(err_pol.contains("degraded_peers"), "{err_pol}");
+    assert!(
+        err_pol.contains("has no active fleet coordinator"),
+        "{err_pol}"
+    );
+    assert!(err_pol.contains("rtt_us.p99"), "{err_pol}");
+    assert!(err_pol.contains("rtt_us.max"), "{err_pol}");
+    assert!(err_pol.contains("temp_c_x10.max"), "{err_pol}");
+
+    // 3. Fail-closed on online_peers mismatch against non-stale peers count.
+    let mut bad_cnt = good_peers.clone();
+    bad_cnt["online_peers"] = serde_json::json!(4);
+    std::fs::write(
+        files_dir.join("fleet-peers.json"),
+        serde_json::to_vec_pretty(&bad_cnt).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-cnt"));
+    assert!(!res.status.success(), "online_peers mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("online_peers (4) does not match"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on non-monotonic rtt_us window.
+    let mut bad_win = good_peers.clone();
+    bad_win["rtt_us"]["p99"] = serde_json::json!(4800);
+    std::fs::write(
+        files_dir.join("fleet-peers.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic rtt_us must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_peers;
+    bad_min["rtt_us"]["min"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("fleet-peers.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

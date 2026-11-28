@@ -70,6 +70,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-clock-sync-gate-verify",
     "gaia.mcu-fleet-manifest",
     "gaia.mcu-fleet-manifest-verify",
+    "gaia.mcu-fleet-peers-gate",
+    "gaia.mcu-fleet-peers-gate-verify",
     "gaia.mcu-frame-budget-gate",
     "gaia.mcu-frame-budget-gate-verify",
     "gaia.mcu-image-pack-verify",
@@ -2486,6 +2488,94 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                         "verified {pwr}mW, PoE {}, {faulted} faulted (mask {}), {bo} bo",
                         crate::mcu_power_rails_gate::fmt_poe_permille_1dp(util),
                         crate::mcu_power_rails_gate::fmt_rail_mask_hex(mask)
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-fleet-peers-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let online = val
+                    .get("floor_online_peers")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let deg = val
+                    .get("total_degraded_peers")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let coords = val
+                    .get("coordinators_present")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let targets = val.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+                let rtt_p99 = val
+                    .get("worst_rtt_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmax = val
+                    .get("worst_temp_max_c_x10")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "{online} online, {deg} deg, coord {coords}/{targets}, RTT p99 {}, {}",
+                        crate::mcu_link_health_gate::fmt_rtt_compact(rtt_p99),
+                        crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-fleet-peers-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let online = val
+                    .get("floor_online_peers")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let deg = val
+                    .get("total_degraded_peers")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let coords = val
+                    .get("coordinators_present")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let targets = val.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+                let rtt_p99 = val
+                    .get("worst_rtt_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tmax = val
+                    .get("worst_temp_max_c_x10")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified {online} online, {deg} deg, coord {coords}/{targets}, RTT p99 {}, {}",
+                        crate::mcu_link_health_gate::fmt_rtt_compact(rtt_p99),
+                        crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax)
                     ),
                 )
             }
