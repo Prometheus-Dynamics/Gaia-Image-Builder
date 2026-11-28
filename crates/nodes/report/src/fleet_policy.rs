@@ -59,6 +59,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.hardware-proof-verify",
     "gaia.image-compose",
     "gaia.image-inspect",
+    "gaia.mcu-alert-gate",
+    "gaia.mcu-alert-gate-verify",
     "gaia.mcu-budget-diff-verify",
     "gaia.mcu-calib-gate",
     "gaia.mcu-calib-gate-verify",
@@ -2212,6 +2214,92 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                     PolicyGateStatus::Pass,
                     format!(
                         "verified valid {valid}/{cap}, corrupt {corrupt}, wdt {wdt}, therm {crit}, rb {rb}"
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-alert-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let sev = val
+                    .get("worst_severity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let mask = val
+                    .get("combined_alert_bitmask")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0);
+                let fatal = val
+                    .get("total_fatal_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let crit = val
+                    .get("total_critical_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let warn = val
+                    .get("total_warning_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "sev={sev}, mask={}, fatal {fatal}, crit {crit}, warn {warn}",
+                        crate::mcu_alert_gate::fmt_alert_mask_hex(mask)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-alert-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let sev = val
+                    .get("worst_severity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let mask = val
+                    .get("combined_alert_bitmask")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0);
+                let fatal = val
+                    .get("total_fatal_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let crit = val
+                    .get("total_critical_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let warn = val
+                    .get("total_warning_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified sev={sev}, mask={}, fatal {fatal}, crit {crit}, warn {warn}",
+                        crate::mcu_alert_gate::fmt_alert_mask_hex(mask)
                     ),
                 )
             }

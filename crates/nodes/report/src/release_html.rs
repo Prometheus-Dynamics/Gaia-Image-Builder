@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 28;
+const RECIPE_VERSION: u32 = 29;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -223,6 +223,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_watchdog_gate: Option<&'a Value>,
     pub mcu_thermal_power_gate: Option<&'a Value>,
     pub mcu_nvram_health_gate: Option<&'a Value>,
+    pub mcu_alert_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -957,6 +958,39 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         let _ = write!(
             out,
             "<span class=\"pill {cls}\">NVRAM: {txt} ({valid}/{cap} valid, {corrupt} corrupt, {wdt} wdt, {crit} therm, {rb} rb)</span> "
+        );
+    }
+    if let Some(al) = inputs.mcu_alert_gate {
+        let ok = al.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && al.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let sev = al
+            .get("worst_severity")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let mask = al
+            .get("combined_alert_bitmask")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
+        let fatal = al
+            .get("total_fatal_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = al
+            .get("total_critical_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let warn = al
+            .get("total_warning_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">ALERTS: {txt} ({}, {}, {fatal}F/{crit}C/{warn}W)</span> ",
+            escape_html(sev),
+            escape_html(&crate::mcu_alert_gate::fmt_alert_mask_hex(mask))
         );
     }
     out.push_str("</div></header>\n");
@@ -4413,6 +4447,99 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ae) Active Diagnostic Alert Readiness Gate (gaia.mcu-alert-gate v1)
+    if let Some(al) = inputs.mcu_alert_gate {
+        let ok = al.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && al.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let passed_t = al
+            .get("passed_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let total_t = al.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let healthy_t = al
+            .get("healthy_targets")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let sev = al
+            .get("worst_severity")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let mask = al
+            .get("combined_alert_bitmask")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
+        let fatal = al
+            .get("total_fatal_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = al
+            .get("total_critical_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let warn = al
+            .get("total_warning_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active_n = al
+            .get("total_active_alerts")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n<h2>Active Diagnostic Alert Readiness Gate (<code>gaia.mcu-alert-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Targets: <code>{passed_t}/{total_t}</code> (healthy <code>{healthy_t}/{total_t}</code>) &middot; Severity: <code>{}</code> &middot; Mask: <code>{}</code> &middot; Fatal: <code>{fatal}</code> &middot; Critical: <code>{crit}</code> &middot; Warning: <code>{warn}</code> &middot; Active: <code>{active_n}</code></p>",
+            escape_html(sev),
+            escape_html(&crate::mcu_alert_gate::fmt_alert_mask_hex(mask))
+        );
+        if let Some(targets) = al.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Severity</th><th>Mask</th><th>Fatal</th><th>Critical</th><th>Warning</th><th>Healthy</th><th>Active</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("-");
+                let rsev = row
+                    .get("highest_severity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let rmask = row
+                    .get("alert_bitmask")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0);
+                let rf = row.get("fatal_count").and_then(Value::as_u64).unwrap_or(0);
+                let rc = row
+                    .get("critical_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rw = row
+                    .get("warning_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rhlth = row
+                    .get("healthy_for_production")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ract = row
+                    .get("alerts")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let rok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let rcls = if rok { "pass" } else { "fail" };
+                let rtxt = if rok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>{rf}</code></td><td><code>{rc}</code></td><td><code>{rw}</code></td><td><code>{rhlth}</code></td><td><code>{ract}</code></td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(rsev),
+                    escape_html(&crate::mcu_alert_gate::fmt_alert_mask_hex(rmask))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4478,7 +4605,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_ota_rollout_gate,
         mcu_watchdog_gate,
         mcu_thermal_power_gate,
-        mcu_nvram_health_gate
+        mcu_nvram_health_gate,
+        mcu_alert_gate
     ),
     outputs(html)
 )]
@@ -4522,6 +4650,7 @@ pub fn report_release_html(
     mcu_watchdog_gate: Option<&Artifact>,
     mcu_thermal_power_gate: Option<&Artifact>,
     mcu_nvram_health_gate: Option<&Artifact>,
+    mcu_alert_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -4575,6 +4704,7 @@ pub fn report_release_html(
     let watchdog_obj = opt_obj("mcu_watchdog_gate", mcu_watchdog_gate)?;
     let thermal_power_obj = opt_obj("mcu_thermal_power_gate", mcu_thermal_power_gate)?;
     let nvram_health_obj = opt_obj("mcu_nvram_health_gate", mcu_nvram_health_gate)?;
+    let alert_obj = opt_obj("mcu_alert_gate", mcu_alert_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -4684,6 +4814,9 @@ pub fn report_release_html(
     }
     if let Some(o) = nvram_health_obj {
         key = key.input("mcu_nvram_health_gate", o.digest);
+    }
+    if let Some(o) = alert_obj {
+        key = key.input("mcu_alert_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -5281,6 +5414,10 @@ pub fn report_release_html(
                 crate::mcu_nvram_health_gate::reject_nvram_health_forbidden_min_keys(nv, "")
                     .map_err(fail)?;
             }
+            let alert_val = load_checked_json("mcu_alert_gate", alert_obj, "gaia.mcu-alert-gate")?;
+            if let Some(ref al) = alert_val {
+                crate::mcu_alert_gate::reject_alert_forbidden_min_keys(al, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -5330,6 +5467,7 @@ pub fn report_release_html(
                 mcu_watchdog_gate: watchdog_val.as_ref(),
                 mcu_thermal_power_gate: thermal_power_val.as_ref(),
                 mcu_nvram_health_gate: nvram_health_val.as_ref(),
+                mcu_alert_gate: alert_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -6115,6 +6253,44 @@ mod tests {
                 )
                 .expect("nvram health json"),
             ),
+            mcu_alert_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-alert-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 2,
+                        "passed_targets": 2,
+                        "failed_targets": 0,
+                        "healthy_targets": 2,
+                        "unhealthy_targets": 0,
+                        "worst_severity": "warning",
+                        "combined_alert_bitmask": 2304,
+                        "total_fatal_count": 0,
+                        "total_critical_count": 0,
+                        "total_warning_count": 1,
+                        "total_active_alerts": 2,
+                        "targets": [{
+                            "label": "node-b",
+                            "highest_severity": "warning",
+                            "alert_bitmask": 2304,
+                            "fatal_count": 0,
+                            "critical_count": 0,
+                            "warning_count": 1,
+                            "healthy_for_production": true,
+                            "alerts": [
+                                { "code": "clock_unlocked", "severity": "warning", "subsystem": "clock", "value_u32": 1 },
+                                { "code": "awb_unsettled", "severity": "info", "subsystem": "awb", "value_u32": 5200 }
+                            ],
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("alert gate json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -6144,6 +6320,8 @@ mod tests {
         assert!(html.contains("WATCHDOG: PASS (2 tasks, util 65.0%, 0 starve, soak 90000ms)"));
         assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
         assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
+        assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
+        assert!(html.contains("Active Diagnostic Alert Readiness Gate"));
         assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
         assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
         assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
@@ -6303,6 +6481,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

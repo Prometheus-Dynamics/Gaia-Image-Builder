@@ -33,6 +33,7 @@ mod fleet_matrix;
 mod fleet_policy;
 mod hardware_proof;
 mod masking;
+mod mcu_alert_gate;
 mod mcu_budget_diff;
 mod mcu_calib_gate;
 mod mcu_clock_sync_gate;
@@ -137,6 +138,13 @@ pub use hardware_proof::{
     report_hardware_proof, verify_hardware_proof,
 };
 pub use masking::{MASK, is_secret_name, mask_url, mask_value};
+pub use mcu_alert_gate::{
+    AlertSeverityLevel, MCU_ALERT_GATE_FORMAT, MCU_ALERT_GATE_VERIFY_FORMAT,
+    MCU_ALERT_GATE_VERIFY_VERSION, MCU_ALERT_GATE_VERSION, McuActiveAlertEntry, McuAlertCeilings,
+    McuAlertGateReport, McuAlertGateVerifyReport, McuAlertRow, check_mcu_alert_gate,
+    evaluate_mcu_alert_gate, fmt_alert_mask_hex, reject_alert_forbidden_min_keys,
+    render_mcu_alert_gate_markdown, report_mcu_alert_gate, verify_mcu_alert_gate_bytes,
+};
 pub use mcu_budget_diff::{
     MCU_BUDGET_DIFF_FORMAT, MCU_BUDGET_DIFF_VERIFY_FORMAT, MCU_BUDGET_DIFF_VERIFY_VERSION,
     MCU_BUDGET_DIFF_VERSION, McuBudgetDiffCaps, McuBudgetDiffReport, McuBudgetDiffVerifyReport,
@@ -351,7 +359,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 60] = [
+pub const NODES: [&NodeRecord; 62] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -379,6 +387,8 @@ pub const NODES: [&NodeRecord; 60] = [
     &fleet_policy::CHECK_FLEET_POLICY_NODE,
     &hardware_proof::REPORT_HARDWARE_PROOF_NODE,
     &hardware_proof::CHECK_HARDWARE_PROOF_NODE,
+    &mcu_alert_gate::REPORT_MCU_ALERT_GATE_NODE,
+    &mcu_alert_gate::CHECK_MCU_ALERT_GATE_NODE,
     &mcu_budget_diff::REPORT_MCU_BUDGET_DIFF_NODE,
     &mcu_budget_diff::CHECK_MCU_BUDGET_DIFF_NODE,
     &mcu_calib_gate::REPORT_MCU_CALIB_GATE_NODE,

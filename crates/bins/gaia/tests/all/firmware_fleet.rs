@@ -5500,6 +5500,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6383,6 +6384,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7372,6 +7374,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9058,6 +9061,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11697,6 +11701,35 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("nvram health json"),
     )
     .expect("w nvram health");
+    std::fs::write(
+        files_dir.join("alerts.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [
+                {
+                    "label": "node-a",
+                    "healthy_for_production": true,
+                    "highest_severity": "none",
+                    "alert_bitmask": 0,
+                    "fatal_count": 0,
+                    "critical_count": 0,
+                    "warning_count": 0,
+                    "alerts": []
+                },
+                {
+                    "label": "node-b",
+                    "healthy_for_production": true,
+                    "highest_severity": "warning",
+                    "alert_bitmask": 2304,
+                    "alerts": [
+                        { "code": "clock_unlocked", "severity": "warning", "subsystem": "clock", "value": 1 },
+                        { "code": "awb_unsettled", "severity": "info", "subsystem": "awb", "value": 5200 }
+                    ]
+                }
+            ]
+        }))
+        .expect("alerts json"),
+    )
+    .expect("w alerts");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11865,12 +11898,15 @@ partition_spec = '''{part_spec}'''
         "mcu.nvram_health_report",
         "mcu.nvram_health_summary",
         "mcu.nvram_health_verify",
+        "mcu.alert_gate_report",
+        "mcu.alert_gate_summary",
+        "mcu.alert_gate_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 76);
+    assert_eq!(repro_keys.len(), 79);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11882,8 +11918,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 24);
-    assert_eq!(pol.total_gates, 24);
+    assert_eq!(pol.passed_gates, 25);
+    assert_eq!(pol.total_gates, 25);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11980,7 +12016,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (24/24)"), "{html}");
+    assert!(html.contains("POLICY PASS (25/25)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12001,6 +12037,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("WATCHDOG: PASS (4 tasks, util 65.0%, 0 starve, soak 90000ms)"));
     assert!(html.contains("THERMAL: PASS (warm, 64.5C, 3100mW, thr 2.5%, 0 crit)"));
     assert!(html.contains("NVRAM: PASS (17/64 valid, 0 corrupt, 0 wdt, 0 therm, 0 rb)"));
+    assert!(html.contains("ALERTS: PASS (warning, 0x00000900, 0F/0C/1W)"));
+    assert!(html.contains("Active Diagnostic Alert Readiness Gate"));
     assert!(html.contains("Retention-RAM / NVRAM Crash &amp; Event Ring Readiness Gate"));
     assert!(html.contains("SoC Thermal &amp; Power-Envelope Readiness Gate"));
     assert!(html.contains("Multi-Task Cooperative Watchdog &amp; Soak Readiness Gate"));
@@ -16620,6 +16658,234 @@ recipe = "nvram-health-gate-proof"
     bad_min["targets"][0]["min_slot"] = serde_json::json!(0);
     std::fs::write(
         files_dir.join("nvram-health.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_alert_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_alerts = serde_json::json!({
+        "targets": [
+            {
+                "label": "node-a",
+                "healthy_for_production": true,
+                "highest_severity": "none",
+                "alert_bitmask": 0,
+                "fatal_count": 0,
+                "critical_count": 0,
+                "warning_count": 0,
+                "alerts": []
+            },
+            {
+                "label": "node-b",
+                "healthy_for_production": true,
+                "highest_severity": "warning",
+                "alert_bitmask": 2304,
+                "alerts": [
+                    { "code": "clock_unlocked", "severity": "warning", "subsystem": "clock", "value": 1 },
+                    { "code": "awb_unsettled", "severity": "info", "subsystem": "awb", "value": 5200 }
+                ]
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("alerts.json"),
+        serde_json::to_vec_pretty(&good_alerts).expect("alerts json"),
+    )
+    .expect("w alerts");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/alert-gate-proof.toml"),
+        r#"version = 1
+name = "alert-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-alert-gate"
+verify = "gaia.check.mcu-alert-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "alerts.json"
+"art.kind" = "report"
+"gate.product" = "alert-demo"
+"gate.require_healthy_for_production" = true
+"gate.require_zero_fatal" = true
+"gate.require_zero_critical" = true
+"gate.max_warning_count" = 1
+"gate.forbidden_alert_mask" = 15
+"gate.fail_on_violation" = true
+"verify.require_healthy_for_production" = true
+"verify.require_zero_fatal" = true
+"verify.require_zero_critical" = true
+"verify.max_warning_count" = 1
+"verify.forbidden_alert_mask" = 15
+"policy.product" = "alert-demo"
+"policy.required_formats" = "gaia.mcu-alert-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.alerts_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "alert-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "alert-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean alert gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on unhealthy + fatal + critical + forbidden_alert_mask overlap.
+    let mut bad_sev = good_alerts.clone();
+    bad_sev["targets"][0]["healthy_for_production"] = serde_json::json!(false);
+    bad_sev["targets"][0]["highest_severity"] = serde_json::json!("fatal");
+    bad_sev["targets"][0]["alert_bitmask"] = serde_json::json!(9);
+    bad_sev["targets"][0]["fatal_count"] = serde_json::json!(1);
+    bad_sev["targets"][0]["critical_count"] = serde_json::json!(1);
+    std::fs::write(
+        files_dir.join("alerts.json"),
+        serde_json::to_vec_pretty(&bad_sev).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-sev"));
+    assert!(
+        !res.status.success(),
+        "fatal/critical/mask alerts must fail"
+    );
+    let err_sev = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        err_sev.contains("healthy_for_production is false"),
+        "{err_sev}"
+    );
+    assert!(err_sev.contains("fatal diagnostic alert"), "{err_sev}");
+    assert!(err_sev.contains("critical diagnostic alert"), "{err_sev}");
+    assert!(err_sev.contains("forbidden_alert_mask"), "{err_sev}");
+
+    // 3. Fail-closed on warning_count exceeding ceiling.
+    let mut bad_warn = good_alerts.clone();
+    bad_warn["targets"][0]["highest_severity"] = serde_json::json!("warning");
+    bad_warn["targets"][0]["warning_count"] = serde_json::json!(2);
+    std::fs::write(
+        files_dir.join("alerts.json"),
+        serde_json::to_vec_pretty(&bad_warn).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-warn"));
+    assert!(!res.status.success(), "excess warning_count must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("warning_count (2) exceeds ceiling (1)"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_alerts;
+    bad_min["targets"][0]["min_severity"] = serde_json::json!("info");
+    std::fs::write(
+        files_dir.join("alerts.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");
