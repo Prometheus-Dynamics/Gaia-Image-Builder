@@ -40,6 +40,7 @@ mod mcu_calib_session_gate;
 mod mcu_camera_integrity_gate;
 mod mcu_clock_sync_gate;
 mod mcu_core_balance_gate;
+mod mcu_display_health_gate;
 mod mcu_dma_contention_gate;
 mod mcu_exposure_gate;
 mod mcu_fleet_beacons_gate;
@@ -215,6 +216,15 @@ pub use mcu_core_balance_gate::{
     evaluate_mcu_core_balance_gate, fmt_core_balance_permille_pct,
     reject_core_balance_forbidden_min_keys, render_mcu_core_balance_gate_markdown,
     report_mcu_core_balance_gate, verify_mcu_core_balance_gate_bytes,
+};
+pub use mcu_display_health_gate::{
+    DisplayDistStats, DisplayHealthCounts, DisplayLastCommit, MCU_DISPLAY_HEALTH_GATE_FORMAT,
+    MCU_DISPLAY_HEALTH_GATE_VERIFY_FORMAT, MCU_DISPLAY_HEALTH_GATE_VERSION,
+    McuDisplayHealthGateReport, McuDisplayHealthGateVerifyReceipt, McuDisplayHealthPolicy,
+    McuDisplayHealthTargetReport, check_mcu_display_health_gate,
+    evaluate_mcu_display_health_payload, reject_display_health_forbidden_min_keys,
+    render_mcu_display_health_markdown, report_mcu_display_health_gate,
+    verify_mcu_display_health_gate_report,
 };
 pub use mcu_dma_contention_gate::{
     DmaBusHealthState, DmaChannelRow, DmaDistRow, MCU_DMA_CONTENTION_GATE_FORMAT,
@@ -533,7 +543,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 96] = [
+pub const NODES: [&NodeRecord; 98] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -575,6 +585,8 @@ pub const NODES: [&NodeRecord; 96] = [
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_core_balance_gate::REPORT_MCU_CORE_BALANCE_GATE_NODE,
     &mcu_core_balance_gate::CHECK_MCU_CORE_BALANCE_GATE_NODE,
+    &mcu_display_health_gate::REPORT_MCU_DISPLAY_HEALTH_GATE_NODE,
+    &mcu_display_health_gate::CHECK_MCU_DISPLAY_HEALTH_GATE_NODE,
     &mcu_dma_contention_gate::REPORT_MCU_DMA_CONTENTION_GATE_NODE,
     &mcu_dma_contention_gate::CHECK_MCU_DMA_CONTENTION_GATE_NODE,
     &mcu_exposure_gate::REPORT_MCU_EXPOSURE_GATE_NODE,

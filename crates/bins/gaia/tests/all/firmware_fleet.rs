@@ -5518,6 +5518,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6401,6 +6402,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7408,6 +7410,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9112,6 +9115,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12776,6 +12780,67 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w relay link");
+    std::fs::write(
+        files_dir.join("display-health.json"),
+        r#"{
+  "verdict": "smooth",
+  "target_period_us": 16667,
+  "fb_pixels": 384000,
+  "window_samples": 120,
+  "windows_completed": 2,
+  "frames_committed": 120,
+  "underrun_count": 0,
+  "vsync_timeout_count": 0,
+  "skipped_commits": 0,
+  "refresh_fps_x10": 600,
+  "dirty_area_permille": 350,
+  "last": {
+    "vsync_wait_us": 900,
+    "redraw_us": 4200,
+    "dirty_area_permille": 350,
+    "committed": true,
+    "underrun": false,
+    "vsync_timeout": false,
+    "skipped": false
+  },
+  "window": {
+    "events": 120,
+    "frames_committed": 120,
+    "underrun_count": 0,
+    "vsync_timeout_count": 0,
+    "skipped_commits": 0,
+    "dirty_area_permille": 350
+  },
+  "lifetime": {
+    "events": 240,
+    "frames_committed": 240,
+    "underrun_count": 0,
+    "vsync_timeout_count": 0,
+    "skipped_commits": 0,
+    "dirty_area_permille": 350
+  },
+  "vsync_wait_us": {
+    "samples": 120,
+    "avg": 950,
+    "p50": 900,
+    "p90": 1400,
+    "p99": 1800,
+    "max": 2100,
+    "lifetime_max": 2400
+  },
+  "redraw_us": {
+    "samples": 120,
+    "avg": 4500,
+    "p50": 4200,
+    "p90": 5800,
+    "p99": 6800,
+    "max": 7500,
+    "lifetime_max": 8200
+  }
+}
+"#,
+    )
+    .expect("w display health");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12998,12 +13063,15 @@ partition_spec = '''{part_spec}'''
         "mcu.relay_link_report",
         "mcu.relay_link_summary",
         "mcu.relay_link_verify",
+        "mcu.display_health_report",
+        "mcu.display_health_summary",
+        "mcu.display_health_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 130);
+    assert_eq!(repro_keys.len(), 133);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13015,8 +13083,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 42);
-    assert_eq!(pol.total_gates, 42);
+    assert_eq!(pol.passed_gates, 43);
+    assert_eq!(pol.total_gates, 43);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13113,7 +13181,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (42/42)"), "{html}");
+    assert!(html.contains("POLICY PASS (43/43)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13195,6 +13263,14 @@ partition_spec = '''{part_spec}'''
         html.contains(
             "RELAY: PASS (healthy, 2s/0 stale, crc 0.0%, drop 0.0%, txP99 1800 us, 1200 kbps)"
         ),
+        "{html}"
+    );
+    assert!(
+        html.contains("DISP: PASS (smooth, 60.0 FPS, 0 ur, 0 to, vsP99 1800 us, rdP99 6800 us)"),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU Display Pipeline Commit &amp; VSYNC Health Gate"),
         "{html}"
     );
     assert!(
@@ -23116,6 +23192,318 @@ recipe = "relay-link-proof"
     bad_min["latency_us"]["min"] = serde_json::json!(100);
     std::fs::write(
         files_dir.join("relay-link.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_display_health_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_display: serde_json::Value = serde_json::from_str(
+        r#"{
+  "verdict": "smooth",
+  "target_period_us": 16667,
+  "fb_pixels": 384000,
+  "window_samples": 120,
+  "windows_completed": 2,
+  "frames_committed": 120,
+  "underrun_count": 0,
+  "vsync_timeout_count": 0,
+  "skipped_commits": 0,
+  "refresh_fps_x10": 600,
+  "dirty_area_permille": 350,
+  "last": {
+    "vsync_wait_us": 900,
+    "redraw_us": 4200,
+    "dirty_area_permille": 350,
+    "committed": true,
+    "underrun": false,
+    "vsync_timeout": false,
+    "skipped": false
+  },
+  "window": {
+    "events": 120,
+    "frames_committed": 120,
+    "underrun_count": 0,
+    "vsync_timeout_count": 0,
+    "skipped_commits": 0,
+    "dirty_area_permille": 350
+  },
+  "lifetime": {
+    "events": 240,
+    "frames_committed": 240,
+    "underrun_count": 0,
+    "vsync_timeout_count": 0,
+    "skipped_commits": 0,
+    "dirty_area_permille": 350
+  },
+  "vsync_wait_us": {
+    "samples": 120,
+    "avg": 950,
+    "p50": 900,
+    "p90": 1400,
+    "p99": 1800,
+    "max": 2100,
+    "lifetime_max": 2400
+  },
+  "redraw_us": {
+    "samples": 120,
+    "avg": 4500,
+    "p50": 4200,
+    "p90": 5800,
+    "p99": 6800,
+    "max": 7500,
+    "lifetime_max": 8200
+  }
+}"#,
+    )
+    .expect("parse good display");
+    std::fs::write(
+        files_dir.join("display-health.json"),
+        serde_json::to_vec_pretty(&good_display).expect("ser good"),
+    )
+    .expect("w good display");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/display-health-proof.toml"),
+        r#"version = 1
+name = "display-health-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-display-health-gate"
+verify = "gaia.check.mcu-display-health-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "display-health.json"
+"art.kind" = "report"
+"gate.product" = "display-health-proof"
+"gate.max_underrun_count" = 0
+"gate.max_vsync_timeout_count" = 0
+"gate.max_vsync_wait_p99_us" = 5000
+"gate.max_redraw_p99_us" = 14000
+"gate.required_refresh_fps_x10" = 450
+"gate.require_smooth_or_tearing_risk" = true
+"gate.fail_on_violation" = true
+"verify.max_underrun_count" = 0
+"verify.max_vsync_timeout_count" = 0
+"verify.max_vsync_wait_p99_us" = 5000
+"verify.max_redraw_p99_us" = 14000
+"verify.required_refresh_fps_x10" = 450
+"verify.require_smooth_or_tearing_risk" = true
+"policy.product" = "display-health-proof"
+"policy.required_formats" = "gaia.mcu-display-health-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "display-health-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "display-health-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia build")
+    };
+
+    let parse_out = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Clean pass + cross-store byte reproducibility under PATH="".
+    let res_a = run(&root.join("store-a"));
+    assert!(
+        res_a.status.success(),
+        "clean display-health gate failed:\n{}",
+        String::from_utf8_lossy(&res_a.stderr)
+    );
+    let res_b = run(&root.join("store-b"));
+    assert!(
+        res_b.status.success(),
+        "second display-health gate failed:\n{}",
+        String::from_utf8_lossy(&res_b.stderr)
+    );
+    let out_a = parse_out(&res_a.stdout);
+    let out_b = parse_out(&res_b.stdout);
+    for key in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must reproduce byte-for-byte"
+        );
+    }
+
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.verify"]).expect("read ver"))
+            .expect("parse ver");
+    assert_eq!(ver_json["format"], "gaia.mcu-display-health-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_verdict"], "smooth");
+    assert_eq!(ver_json["floor_refresh_fps_x10"], 600);
+    assert_eq!(ver_json["worst_vsync_wait_p99_us"], 1800);
+    assert_eq!(ver_json["worst_redraw_p99_us"], 6800);
+    assert_eq!(ver_json["worst_redraw_lifetime_max_us"], 8200);
+    gaia_report::reject_display_health_forbidden_min_keys(&ver_json, "")
+        .expect("verify receipt must have zero min keys");
+
+    // 2. Fail-closed on all 6 policy breaches (underrun verdict, underrun count,
+    //    VSYNC timeout count, VSYNC wait P99, redraw P99, and refresh FPS floor).
+    let mut bad_pol = good_display.clone();
+    bad_pol["verdict"] = serde_json::json!("underrun");
+    bad_pol["underrun_count"] = serde_json::json!(2);
+    bad_pol["vsync_timeout_count"] = serde_json::json!(1);
+    bad_pol["refresh_fps_x10"] = serde_json::json!(300);
+    bad_pol["window"]["underrun_count"] = serde_json::json!(2);
+    bad_pol["window"]["vsync_timeout_count"] = serde_json::json!(1);
+    bad_pol["lifetime"]["underrun_count"] = serde_json::json!(2);
+    bad_pol["lifetime"]["vsync_timeout_count"] = serde_json::json!(1);
+    bad_pol["vsync_wait_us"]["p99"] = serde_json::json!(6500);
+    bad_pol["vsync_wait_us"]["max"] = serde_json::json!(7000);
+    bad_pol["vsync_wait_us"]["lifetime_max"] = serde_json::json!(7000);
+    bad_pol["redraw_us"]["p99"] = serde_json::json!(15500);
+    bad_pol["redraw_us"]["max"] = serde_json::json!(16200);
+    bad_pol["redraw_us"]["lifetime_max"] = serde_json::json!(16500);
+    std::fs::write(
+        files_dir.join("display-health.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy breach must fail");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    for expected in [
+        "require_smooth_or_tearing_risk",
+        "max_underrun_count",
+        "max_vsync_timeout_count",
+        "max_vsync_wait_p99_us",
+        "max_redraw_p99_us",
+        "required_refresh_fps_x10",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in {stderr}"
+        );
+    }
+
+    // 3. Fail-closed on non-monotonic redraw percentiles (`p90 > p99`).
+    let mut bad_mono = good_display.clone();
+    bad_mono["redraw_us"]["p90"] = serde_json::json!(7000);
+    bad_mono["redraw_us"]["p99"] = serde_json::json!(6800);
+    std::fs::write(
+        files_dir.join("display-health.json"),
+        serde_json::to_vec_pretty(&bad_mono).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mono"));
+    assert!(!res.status.success(), "non-monotonic redraw must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("non-monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on top-level/window parity mismatch.
+    let mut bad_par = good_display.clone();
+    bad_par["window"]["frames_committed"] = serde_json::json!(119);
+    std::fs::write(
+        files_dir.join("display-health.json"),
+        serde_json::to_vec_pretty(&bad_par).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-par"));
+    assert!(!res.status.success(), "window parity mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("frames_committed"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_display;
+    bad_min["vsync_wait_us"]["min"] = serde_json::json!(100);
+    std::fs::write(
+        files_dir.join("display-health.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

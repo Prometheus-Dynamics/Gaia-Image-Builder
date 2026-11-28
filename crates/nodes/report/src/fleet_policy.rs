@@ -72,6 +72,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-clock-sync-gate-verify",
     "gaia.mcu-core-balance-gate",
     "gaia.mcu-core-balance-gate-verify",
+    "gaia.mcu-display-health-gate",
+    "gaia.mcu-display-health-gate-verify",
     "gaia.mcu-dma-contention-gate",
     "gaia.mcu-dma-contention-gate-verify",
     "gaia.mcu-exposure-gate",
@@ -4008,6 +4010,113 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 crc_pm % 10,
                                 drop_pm / 10,
                                 drop_pm % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-display-health-gate" => {
+            if let Err(err) =
+                crate::mcu_display_health_gate::reject_display_health_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let fps = val
+                            .get("floor_refresh_fps_x10")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underrun_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let to = val
+                            .get("total_vsync_timeout_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let vs_p99 = val
+                            .get("worst_vsync_wait_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let rd_p99 = val
+                            .get("worst_redraw_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{verdict}, {}.{} FPS, {ur} ur, {to} to, vsP99 {vs_p99} us, rdP99 {rd_p99} us",
+                                fps / 10,
+                                fps % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let viols = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        (
+                            PolicyGateStatus::Fail,
+                            format!("passed=false ({viols} violation(s))"),
+                        )
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-display-health-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_display_health_gate::reject_display_health_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let verdict = val
+                            .get("worst_verdict")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let fps = val
+                            .get("floor_refresh_fps_x10")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underrun_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let to = val
+                            .get("total_vsync_timeout_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let vs_p99 = val
+                            .get("worst_vsync_wait_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let rd_p99 = val
+                            .get("worst_redraw_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {verdict}, {}.{} FPS, {ur} ur, {to} to, vsP99 {vs_p99} us, rdP99 {rd_p99} us",
+                                fps / 10,
+                                fps % 10,
                             ),
                         )
                     }

@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 46;
+const RECIPE_VERSION: u32 = 47;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -241,6 +241,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_vision_budget_gate: Option<&'a Value>,
     pub mcu_camera_integrity_gate: Option<&'a Value>,
     pub mcu_relay_link_gate: Option<&'a Value>,
+    pub mcu_display_health_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1658,6 +1659,42 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             crc_pm % 10,
             drop_pm / 10,
             drop_pm % 10,
+        );
+    }
+    if let Some(dh) = inputs.mcu_display_health_gate {
+        let ok = dh.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let verdict = dh
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let fps = dh
+            .get("floor_refresh_fps_x10")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = dh
+            .get("total_underrun_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let to = dh
+            .get("total_vsync_timeout_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let vs_p99 = dh
+            .get("worst_vsync_wait_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rd_p99 = dh
+            .get("worst_redraw_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">DISP: {txt} ({}, {}.{} FPS, {ur} ur, {to} to, vsP99 {vs_p99} us, rdP99 {rd_p99} us)</span> ",
+            escape_html(verdict),
+            fps / 10,
+            fps % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -7679,6 +7716,181 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6aw) MCU Display Pipeline Commit & VSYNC Health Gate (gaia.mcu-display-health-gate)
+    if let Some(dh) = inputs.mcu_display_health_gate {
+        let ok = dh.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let verdict = dh
+            .get("worst_verdict")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let fps = dh
+            .get("floor_refresh_fps_x10")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let committed = dh
+            .get("total_frames_committed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = dh
+            .get("total_underrun_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let to = dh
+            .get("total_vsync_timeout_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let skip = dh
+            .get("total_skipped_commits")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dirty_pm = dh
+            .get("worst_dirty_area_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let vs_p99 = dh
+            .get("worst_vsync_wait_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let vs_max = dh
+            .get("worst_vsync_wait_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let vs_life = dh
+            .get("worst_vsync_wait_lifetime_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rd_p99 = dh
+            .get("worst_redraw_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rd_max = dh
+            .get("worst_redraw_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let rd_life = dh
+            .get("worst_redraw_lifetime_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU Display Pipeline Commit &amp; VSYNC Health Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">Worst verdict: <code>{}</code> &middot; Floor refresh: <code>{}.{} FPS</code> &middot; Committed: <code>{committed}</code> &middot; Underruns: <code>{ur}</code> &middot; VSYNC timeouts: <code>{to}</code> &middot; Skipped: <code>{skip}</code> &middot; Worst dirty: <code>{}.{}%</code> &middot; VSYNC P99/MAX/Life: <code>{vs_p99}/{vs_max}/{vs_life} us</code> &middot; Redraw P99/MAX/Life: <code>{rd_p99}/{rd_max}/{rd_life} us</code></p>",
+            escape_html(verdict),
+            fps / 10,
+            fps % 10,
+            dirty_pm / 10,
+            dirty_pm % 10,
+        );
+        if let Some(targets) = dh.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Verdict</th><th>Period (us)</th><th>FPS</th><th>Committed/Events</th><th>Underruns</th><th>VSYNC TO</th><th>Skipped</th><th>Dirty %</th><th>VSYNC AVG/P50/P90/P99/MAX (Life) us</th><th>Redraw AVG/P50/P90/P99/MAX (Life) us</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tv = t.get("verdict").and_then(Value::as_str).unwrap_or("?");
+                let per = t
+                    .get("target_period_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tfps = t
+                    .get("refresh_fps_x10")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tcom = t
+                    .get("frames_committed")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tevt = t
+                    .get("window")
+                    .and_then(|w| w.get("events"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tur = t.get("underrun_count").and_then(Value::as_u64).unwrap_or(0);
+                let tto = t
+                    .get("vsync_timeout_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsk = t
+                    .get("skipped_commits")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tdpm = t
+                    .get("dirty_area_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let vs = t.get("vsync_wait_us");
+                let vs_avg = vs
+                    .and_then(|d| d.get("avg"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let vs_p50 = vs
+                    .and_then(|d| d.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let vs_p90 = vs
+                    .and_then(|d| d.get("p90"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let vs_p99 = vs
+                    .and_then(|d| d.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let vs_max = vs
+                    .and_then(|d| d.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let vs_lm = vs
+                    .and_then(|d| d.get("lifetime_max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rd = t.get("redraw_us");
+                let rd_avg = rd
+                    .and_then(|d| d.get("avg"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rd_p50 = rd
+                    .and_then(|d| d.get("p50"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rd_p90 = rd
+                    .and_then(|d| d.get("p90"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rd_p99 = rd
+                    .and_then(|d| d.get("p99"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rd_max = rd
+                    .and_then(|d| d.get("max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rd_lm = rd
+                    .and_then(|d| d.get("lifetime_max"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{per}</td><td>{}.{}</td><td>{tcom}/{tevt}</td><td>{tur}</td><td>{tto}</td><td>{tsk}</td><td>{}.{}%</td><td>{vs_avg}/{vs_p50}/{vs_p90}/{vs_p99}/{vs_max} ({vs_lm})</td><td>{rd_avg}/{rd_p50}/{rd_p90}/{rd_p99}/{rd_max} ({rd_lm})</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tv),
+                    tfps / 10,
+                    tfps % 10,
+                    tdpm / 10,
+                    tdpm % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -7762,7 +7974,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_vision_compliance_gate,
         mcu_vision_budget_gate,
         mcu_camera_integrity_gate,
-        mcu_relay_link_gate
+        mcu_relay_link_gate,
+        mcu_display_health_gate
     ),
     outputs(html)
 )]
@@ -7824,6 +8037,7 @@ pub fn report_release_html(
     mcu_vision_budget_gate: Option<&Artifact>,
     mcu_camera_integrity_gate: Option<&Artifact>,
     mcu_relay_link_gate: Option<&Artifact>,
+    mcu_display_health_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -7895,6 +8109,7 @@ pub fn report_release_html(
     let vb_obj = opt_obj("mcu_vision_budget_gate", mcu_vision_budget_gate)?;
     let ci_obj = opt_obj("mcu_camera_integrity_gate", mcu_camera_integrity_gate)?;
     let rl_obj = opt_obj("mcu_relay_link_gate", mcu_relay_link_gate)?;
+    let dh_obj = opt_obj("mcu_display_health_gate", mcu_display_health_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -8058,6 +8273,9 @@ pub fn report_release_html(
     }
     if let Some(o) = rl_obj {
         key = key.input("mcu_relay_link_gate", o.digest);
+    }
+    if let Some(o) = dh_obj {
+        key = key.input("mcu_display_health_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -8816,6 +9034,15 @@ pub fn report_release_html(
                 crate::mcu_relay_link_gate::reject_relay_link_forbidden_min_keys(rl, "")
                     .map_err(fail)?;
             }
+            let dh_val = load_checked_json(
+                "mcu_display_health_gate",
+                dh_obj,
+                "gaia.mcu-display-health-gate",
+            )?;
+            if let Some(ref dh) = dh_val {
+                crate::mcu_display_health_gate::reject_display_health_forbidden_min_keys(dh, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -8883,6 +9110,7 @@ pub fn report_release_html(
                 mcu_vision_budget_gate: vb_val.as_ref(),
                 mcu_camera_integrity_gate: ci_val.as_ref(),
                 mcu_relay_link_gate: rl_val.as_ref(),
+                mcu_display_health_gate: dh_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -10446,6 +10674,48 @@ mod tests {
                 )
                 .expect("relay link json"),
             ),
+            mcu_display_health_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-display-health-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "passed": true,
+                        "worst_verdict": "smooth",
+                        "floor_refresh_fps_x10": 600,
+                        "total_frames_committed": 120,
+                        "total_underrun_count": 0,
+                        "total_vsync_timeout_count": 0,
+                        "total_skipped_commits": 0,
+                        "worst_dirty_area_permille": 350,
+                        "worst_vsync_wait_p99_us": 1800,
+                        "worst_vsync_wait_max_us": 2100,
+                        "worst_vsync_wait_lifetime_max_us": 2400,
+                        "worst_redraw_p99_us": 6800,
+                        "worst_redraw_max_us": 7500,
+                        "worst_redraw_lifetime_max_us": 8200,
+                        "targets": [{
+                            "label": "display",
+                            "verdict": "smooth",
+                            "target_period_us": 16667,
+                            "fb_pixels": 384000,
+                            "window_samples": 120,
+                            "windows_completed": 2,
+                            "frames_committed": 120,
+                            "underrun_count": 0,
+                            "vsync_timeout_count": 0,
+                            "skipped_commits": 0,
+                            "refresh_fps_x10": 600,
+                            "dirty_area_permille": 350,
+                            "window": { "events": 120, "frames_committed": 120, "underrun_count": 0, "vsync_timeout_count": 0, "skipped_commits": 0, "dirty_area_permille": 350 },
+                            "vsync_wait_us": { "samples": 120, "avg": 950, "p50": 900, "p90": 1400, "p99": 1800, "max": 2100, "lifetime_max": 2400 },
+                            "redraw_us": { "samples": 120, "avg": 4500, "p50": 4200, "p90": 5800, "p99": 6800, "max": 7500, "lifetime_max": 8200 },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("display health json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -10515,6 +10785,12 @@ mod tests {
         assert!(html.contains(
             "RELAY: PASS (healthy, 2s/0 stale, crc 0.0%, drop 0.0%, txP99 1800 us, 1200 kbps)"
         ));
+        assert!(
+            html.contains(
+                "DISP: PASS (smooth, 60.0 FPS, 0 ur, 0 to, vsP99 1800 us, rdP99 6800 us)"
+            )
+        );
+        assert!(html.contains("MCU Display Pipeline Commit &amp; VSYNC Health Gate"));
         assert!(html.contains("MCU Multi-Sink Relay Link Health Gate"));
         assert!(html.contains("MCU Camera Frame Integrity Gate"));
         assert!(html.contains("MCU Vision Pipeline Budget Gate"));
@@ -10696,6 +10972,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
