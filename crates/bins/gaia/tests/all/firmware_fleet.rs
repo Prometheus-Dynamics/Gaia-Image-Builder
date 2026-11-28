@@ -5493,6 +5493,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6376,6 +6377,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7358,6 +7360,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9037,6 +9040,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11400,6 +11404,32 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("link json"),
     )
     .expect("w link");
+    std::fs::write(
+        files_dir.join("optics.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "targets": [{
+                "label": "cam-front",
+                "focus": {
+                    "sharpness": { "avg": 1430, "p50": 1420, "p90": 1540, "p99": 1610, "max": 1680 },
+                    "peaked": true
+                },
+                "ae": {
+                    "exposure_us": 3800,
+                    "gain_q8": 288,
+                    "anti_flicker_hz": 60,
+                    "motion_blur_capped": true,
+                    "clipped_highlight_permille": 12
+                },
+                "awb": {
+                    "gains_q8": [332, 256, 308],
+                    "cct_kelvin_est": 5400,
+                    "settled": true
+                }
+            }]
+        }))
+        .expect("optics json"),
+    )
+    .expect("w optics");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -11547,12 +11577,15 @@ partition_spec = '''{part_spec}'''
         "mcu.link_health_report",
         "mcu.link_health_summary",
         "mcu.link_health_verify",
+        "mcu.optics_gate_report",
+        "mcu.optics_gate_summary",
+        "mcu.optics_gate_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 55);
+    assert_eq!(repro_keys.len(), 58);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -11564,8 +11597,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 17);
-    assert_eq!(pol.total_gates, 17);
+    assert_eq!(pol.passed_gates, 18);
+    assert_eq!(pol.total_gates, 18);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -11662,7 +11695,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (17/17)"), "{html}");
+    assert!(html.contains("POLICY PASS (18/18)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -11676,6 +11709,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
     assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
     assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
+    assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
+    assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
     assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
     assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
     assert!(html.contains("Quad Corner-Stability &amp; 3D Pose-Flip Quality Gate"));
@@ -14504,6 +14539,262 @@ recipe = "link-gate-proof"
     bad_min["targets"][0]["rtt_us"]["min"] = serde_json::json!(900);
     std::fs::write(
         files_dir.join("link-health.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_optics_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_optics = serde_json::json!({
+        "targets": [
+            {
+                "label": "cam-front",
+                "focus": {
+                    "sharpness": { "avg": 1430, "p50": 1420, "p90": 1540, "p99": 1610, "max": 1680 },
+                    "peaked": true
+                },
+                "ae": {
+                    "exposure_us": 3800,
+                    "gain_q8": 288,
+                    "anti_flicker_hz": 60,
+                    "motion_blur_capped": true,
+                    "clipped_highlight_permille": 12
+                },
+                "awb": {
+                    "gains_q8": [332, 256, 308],
+                    "cct_kelvin_est": 5400,
+                    "settled": true
+                }
+            },
+            {
+                "label": "cam-rear",
+                "focus": {
+                    "sharpness": { "avg": 1510, "p50": 1500, "p90": 1620, "p99": 1700, "max": 1750 },
+                    "peaked": true
+                },
+                "ae": {
+                    "exposure_us": 4000,
+                    "gain_q8": 320,
+                    "anti_flicker_hz": 50,
+                    "motion_blur_capped": true,
+                    "clipped_highlight_permille": 8
+                },
+                "awb": {
+                    "gains_q8": [328, 256, 312],
+                    "cct_kelvin_est": 5300,
+                    "settled": true
+                }
+            }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("optics.json"),
+        serde_json::to_vec_pretty(&good_optics).expect("optics json"),
+    )
+    .expect("w optics");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/optics-gate-proof.toml"),
+        r#"version = 1
+name = "optics-gate-proof"
+description = "Standalone factory optics & AE/AWB gate proof."
+
+[stages]
+pick_optics = "gaia.tree.pick"
+art_optics = "gaia.tree.artifact"
+gate = "gaia.report.mcu-optics-gate"
+verify = "gaia.check.mcu-optics-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick_optics.path" = "optics.json"
+"art_optics.kind" = "report"
+"gate.product" = "optics-gate-proof"
+"gate.sharpness_floor_x100" = 600
+"gate.max_highlight_clip_permille" = 30
+"gate.awb_gain_floor_q8" = 160
+"gate.awb_gain_ceiling_q8" = 768
+"gate.require_peaked" = true
+"gate.require_awb_settled" = true
+"gate.fail_on_violation" = true
+"verify.sharpness_floor_x100" = 600
+"verify.max_highlight_clip_permille" = 30
+"verify.awb_gain_floor_q8" = 160
+"verify.awb_gain_ceiling_q8" = 768
+"verify.require_peaked" = true
+"verify.require_awb_settled" = true
+"policy.product" = "optics-gate-proof"
+"policy.required_formats" = "gaia.mcu-optics-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick_optics.tree"
+to = "art_optics.tree"
+
+[[connects]]
+from = "art_optics.artifact"
+to = "gate.optics_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick_optics.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "optics-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "optics-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean optics gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on defocused lens (sharpness below floor).
+    let mut bad_focus = good_optics.clone();
+    bad_focus["targets"][0]["focus"]["sharpness"] =
+        serde_json::json!({ "avg": 320, "p50": 310, "p90": 380, "p99": 410, "max": 440 });
+    std::fs::write(
+        files_dir.join("optics.json"),
+        serde_json::to_vec_pretty(&bad_focus).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-defocus"));
+    assert!(!res.status.success(), "defocused lens must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("below floor 6.00"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 3. Fail-closed on excessive highlight clipping.
+    let mut bad_clip = good_optics.clone();
+    bad_clip["targets"][1]["ae"]["clipped_highlight_permille"] = serde_json::json!(85);
+    std::fs::write(
+        files_dir.join("optics.json"),
+        serde_json::to_vec_pretty(&bad_clip).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-clip"));
+    assert!(!res.status.success(), "excess highlight clipping must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr)
+            .contains("clipped_highlight_permille 85 exceeds ceiling 30"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on out-of-bounds AWB gain.
+    let mut bad_awb = good_optics.clone();
+    bad_awb["targets"][0]["awb"]["gains_q8"] = serde_json::json!([912, 256, 308]);
+    std::fs::write(
+        files_dir.join("optics.json"),
+        serde_json::to_vec_pretty(&bad_awb).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-awb"));
+    assert!(!res.status.success(), "out-of-bounds AWB gain must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("awb.gains_q8[R] 912 outside 160..=768"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_optics;
+    bad_min["targets"][0]["focus"]["sharpness"]["min"] = serde_json::json!(900);
+    std::fs::write(
+        files_dir.join("optics.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

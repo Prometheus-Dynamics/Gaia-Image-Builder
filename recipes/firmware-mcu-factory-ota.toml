@@ -2,9 +2,9 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# `quad-stability.json`, `link-health.json`, and `web/` static UI assets) plus declarative
+# `quad-stability.json`, `link-health.json`, `optics.json`, and `web/` static UI assets) plus declarative
 # partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
-# quad stability, link health, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
+# quad stability, link health, optics/AE/AWB, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -44,21 +44,25 @@
 # 16. `gaia.report.mcu-link-health-gate` + `gaia.check.mcu-link-health-gate`
 #     (multi-transport network RTT/CRC/loss & browser-smoke readiness gate;
 #      strictly rejects `min` keys)
-# 17. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+# 17. `gaia.report.mcu-optics-gate` + `gaia.check.mcu-optics-gate`
+#     (factory focus-peaking, anti-flicker AE, and Q8.8 AWB readiness gate;
+#      strictly rejects `min` keys)
+# 18. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
 #     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
-# 18. `gaia.check.fleet-policy` (unified 17-gate compliance scorecard)
-# 19. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+# 19. `gaia.check.fleet-policy` (unified 18-gate compliance scorecard)
+# 20. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
 #     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
 #     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
 #     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
 #     64 B DMBH v1 factory A/B boot-health card, ESP-IDF NVS v2 provisioning partition
 #     card, multi-arch MCU fleet release matrix, SHA-256 Merkle release bundle seal,
-#     quad corner-stability & pose-flip card, and multi-transport link & browser-smoke card)
+#     quad corner-stability & pose-flip card, multi-transport link & browser-smoke card,
+#     and factory optics & AE/AWB readiness card)
 #
 # Reproduces byte-for-byte across fresh stores under `PATH=""`.
 version = 1
 name = "firmware-mcu-factory-ota"
-description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 17 verifiers, fleet-policy, and dark-mode release-html."
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 18 verifiers, fleet-policy, and dark-mode release-html."
 
 [stages]
 size = "gaia.size.elf"
@@ -82,6 +86,8 @@ pick_quad = "gaia.tree.pick"
 art_quad = "gaia.tree.artifact"
 pick_link = "gaia.tree.pick"
 art_link = "gaia.tree.artifact"
+pick_optics = "gaia.tree.pick"
+art_optics = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -113,6 +119,8 @@ mcu_quad_gate = "gaia.report.mcu-quad-stability-gate"
 mcu_quad_verify = "gaia.check.mcu-quad-stability-gate"
 mcu_link_gate = "gaia.report.mcu-link-health-gate"
 mcu_link_verify = "gaia.check.mcu-link-health-gate"
+mcu_optics_gate = "gaia.report.mcu-optics-gate"
+mcu_optics_verify = "gaia.check.mcu-optics-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -132,6 +140,7 @@ release_html = "gaia.report.release-html"
 "art_nvs_kv.kind" = "report"
 "art_quad.kind" = "report"
 "art_link.kind" = "report"
+"art_optics.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -183,6 +192,10 @@ to = "art_quad.tree"
 [[connects]]
 from = "pick_link.tree"
 to = "art_link.tree"
+
+[[connects]]
+from = "pick_optics.tree"
+to = "art_optics.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -585,6 +598,18 @@ from = "mcu_link_verify.report"
 to = "policy.gates16"
 
 [[connects]]
+from = "art_optics.artifact"
+to = "mcu_optics_gate.optics_json"
+
+[[connects]]
+from = "mcu_optics_gate.report"
+to = "mcu_optics_verify.receipt"
+
+[[connects]]
+from = "mcu_optics_verify.report"
+to = "policy.gates17"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -648,8 +673,12 @@ to = "release_html.boot_health_pack"
 from = "mcu_link_gate.report"
 to = "release_html.mcu_link_health_gate"
 
+[[connects]]
+from = "mcu_optics_gate.report"
+to = "release_html.mcu_optics_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -705,6 +734,9 @@ quad_stability_verify = "mcu_quad_verify.report"
 link_health_report = "mcu_link_gate.report"
 link_health_summary = "mcu_link_gate.summary"
 link_health_verify = "mcu_link_verify.report"
+optics_gate_report = "mcu_optics_gate.report"
+optics_gate_summary = "mcu_optics_gate.summary"
+optics_gate_verify = "mcu_optics_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -714,8 +746,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -1112,9 +1144,57 @@ default = true
 description = "When true, any RTT, loss, CRC, API smoke, or concurrent-burst violation fails gaia.report.mcu-link-health-gate."
 sets = ["mcu_link_gate.fail_on_violation"]
 
+[parameters.optics_path]
+type = "string"
+default = "optics.json"
+description = "Relative path to the factory optics, focus-peaking, AE, and AWB JSON inside the device component."
+sets = ["pick_optics.path"]
+
+[parameters.optics_sharpness_floor_x100]
+type = "int"
+default = 600
+description = "Required median (p50) focus sharpness in x100 units (600 = 6.00; 0 disables)."
+sets = ["mcu_optics_gate.sharpness_floor_x100", "mcu_optics_verify.sharpness_floor_x100"]
+
+[parameters.optics_max_highlight_clip_permille]
+type = "int"
+default = 30
+description = "Maximum allowed highlight-clipped pixel fraction in permille (0..=1000; default 30 = 3.0%)."
+sets = ["mcu_optics_gate.max_highlight_clip_permille", "mcu_optics_verify.max_highlight_clip_permille"]
+
+[parameters.optics_awb_gain_floor_q8]
+type = "int"
+default = 160
+description = "Lower bound on each Q8.8 AWB channel gain (1..=4095; default 160)."
+sets = ["mcu_optics_gate.awb_gain_floor_q8", "mcu_optics_verify.awb_gain_floor_q8"]
+
+[parameters.optics_awb_gain_ceiling_q8]
+type = "int"
+default = 768
+description = "Upper bound on each Q8.8 AWB channel gain (awb_gain_floor_q8..=4095; default 768)."
+sets = ["mcu_optics_gate.awb_gain_ceiling_q8", "mcu_optics_verify.awb_gain_ceiling_q8"]
+
+[parameters.optics_require_peaked]
+type = "bool"
+default = true
+description = "When true, focus.peaked must be true for every optical target."
+sets = ["mcu_optics_gate.require_peaked", "mcu_optics_verify.require_peaked"]
+
+[parameters.optics_require_awb_settled]
+type = "bool"
+default = true
+description = "When true, awb.settled must be true for every optical target."
+sets = ["mcu_optics_gate.require_awb_settled", "mcu_optics_verify.require_awb_settled"]
+
+[parameters.fail_on_optics_violation]
+type = "bool"
+default = true
+description = "When true, any focus sharpness, highlight clipping, or AWB violation fails gaia.report.mcu-optics-gate."
+sets = ["mcu_optics_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

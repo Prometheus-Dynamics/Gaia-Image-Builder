@@ -69,6 +69,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-latency-gate-verify",
     "gaia.mcu-link-health-gate",
     "gaia.mcu-link-health-gate-verify",
+    "gaia.mcu-optics-gate",
+    "gaia.mcu-optics-gate-verify",
     "gaia.mcu-quad-stability-gate",
     "gaia.mcu-quad-stability-gate-verify",
     "gaia.memory-budget",
@@ -1654,6 +1656,76 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                     format!(
                         "{tr} verified, RTT {}, {crc} CRC, {loss} permille loss",
                         crate::mcu_link_health_gate::fmt_rtt_compact(rtt)
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-optics-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let sharp = val
+                    .get("floor_sharpness_p50_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let clip = val
+                    .get("worst_highlight_clip_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cct = val
+                    .get("representative_cct_kelvin")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "sharp {}, clip {}, AWB {cct}K",
+                        crate::mcu_optics_gate::fmt_x100_2dp(sharp),
+                        crate::mcu_optics_gate::fmt_permille_1dp(clip)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-optics-gate-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let sharp = val
+                    .get("floor_sharpness_p50_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let clip = val
+                    .get("worst_highlight_clip_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cct = val
+                    .get("representative_cct_kelvin")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "verified sharp {}, clip {}, AWB {cct}K",
+                        crate::mcu_optics_gate::fmt_x100_2dp(sharp),
+                        crate::mcu_optics_gate::fmt_permille_1dp(clip)
                     ),
                 )
             }

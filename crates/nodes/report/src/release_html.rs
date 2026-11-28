@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 21;
+const RECIPE_VERSION: u32 = 22;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -216,6 +216,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_quad_stability_gate: Option<&'a Value>,
     pub boot_health_pack: Option<&'a Value>,
     pub mcu_link_health_gate: Option<&'a Value>,
+    pub mcu_optics_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -730,6 +731,33 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">LINK: {txt} ({}, RTT {}, {crc} CRC)</span> ",
             escape_html(tr),
             escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt))
+        );
+    }
+    if let Some(opt) = inputs.mcu_optics_gate {
+        let ok = opt.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && opt
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let sharp = opt
+            .get("floor_sharpness_p50_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let clip = opt
+            .get("worst_highlight_clip_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cct = opt
+            .get("representative_cct_kelvin")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">OPTICS: {txt} (sharp {}, clip {}, AWB {cct}K)</span> ",
+            escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(sharp)),
+            escape_html(&crate::mcu_optics_gate::fmt_permille_1dp(clip))
         );
     }
     out.push_str("</div></header>\n");
@@ -3298,6 +3326,149 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6x) Factory Optics & AE/AWB Readiness Gate (`gaia.mcu-optics-gate` v1)
+    if let Some(opt) = inputs.mcu_optics_gate {
+        let ok = opt.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && opt
+                .get("verified")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let (cls, txt) = if ok {
+            ("pass", "PASS")
+        } else {
+            ("fail", "FAIL")
+        };
+        let sharp = opt
+            .get("floor_sharpness_p50_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let peak = opt
+            .get("peak_sharpness_max_x100")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let peaked = opt
+            .get("all_focus_peaked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exp = opt
+            .get("worst_exposure_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let gain = opt
+            .get("worst_ae_gain_q8")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u16;
+        let clip = opt
+            .get("worst_highlight_clip_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let settled = opt
+            .get("all_awb_settled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let cct = opt
+            .get("representative_cct_kelvin")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "<section class=\"card\">\n<h2>Factory Optics &amp; AE/AWB Readiness Gate (<code>gaia.mcu-optics-gate</code> v1) <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"note\">Focus P50 Floor: {} (Peak MAX {}, peaked={}) | AE Worst Exposure: {exp} us, Gain: {}, Highlight Clip: {} | AWB Settled: {}, CCT: {cct} K</p>",
+            escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(sharp)),
+            escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(peak)),
+            if peaked { "yes" } else { "no" },
+            escape_html(&crate::mcu_optics_gate::fmt_gain_q8_2dp(gain)),
+            escape_html(&crate::mcu_optics_gate::fmt_permille_1dp(clip)),
+            if settled { "yes" } else { "no" }
+        );
+        if let Some(rows) = opt.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Sharpness P50 / P90 / MAX</th><th>Peaked</th><th class=\"num\">Exposure (us)</th><th>AE Gain</th><th class=\"num\">Flicker</th><th>Blur Cap</th><th class=\"num\">Clip</th><th>AWB Gains (Q8)</th><th class=\"num\">CCT (K)</th><th>Settled</th><th>Status</th></tr></thead><tbody>\n");
+            for t in rows {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("-");
+                let sp50 = t
+                    .pointer("/focus/sharpness/p50_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let sp90 = t
+                    .pointer("/focus/sharpness/p90_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let smax = t
+                    .pointer("/focus/sharpness/max_x100")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tpeak = t
+                    .pointer("/focus/peaked")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let texp = t
+                    .pointer("/ae/exposure_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tgain = t
+                    .pointer("/ae/gain_q8")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u16;
+                let thz = t
+                    .pointer("/ae/anti_flicker_hz")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tblur = t
+                    .pointer("/ae/motion_blur_capped")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let tclip = t
+                    .pointer("/ae/clipped_highlight_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let gr = t
+                    .pointer("/awb/gains_q8/0")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let gg = t
+                    .pointer("/awb/gains_q8/1")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let gb = t
+                    .pointer("/awb/gains_q8/2")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tcct = t
+                    .pointer("/awb/cct_kelvin_est")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tset = t
+                    .pointer("/awb/settled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let tp = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let (rcls, rtxt) = if tp {
+                    ("pass", "PASS")
+                } else {
+                    ("fail", "FAIL")
+                };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td>{} / {} / {}</td><td>{}</td><td class=\"num\">{texp}</td><td>{}</td><td class=\"num\">{thz} Hz</td><td>{}</td><td class=\"num\">{}</td><td><code>[{gr},{gg},{gb}]</code></td><td class=\"num\">{tcct}</td><td>{}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(sp50)),
+                    escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(sp90)),
+                    escape_html(&crate::mcu_optics_gate::fmt_x100_2dp(smax)),
+                    if tpeak { "yes" } else { "no" },
+                    escape_html(&crate::mcu_optics_gate::fmt_gain_q8_2dp(tgain)),
+                    if tblur { "yes" } else { "no" },
+                    escape_html(&crate::mcu_optics_gate::fmt_permille_1dp(tclip)),
+                    if tset { "yes" } else { "no" }
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -3356,7 +3527,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         release_merkle_seal,
         mcu_quad_stability_gate,
         boot_health_pack,
-        mcu_link_health_gate
+        mcu_link_health_gate,
+        mcu_optics_gate
     ),
     outputs(html)
 )]
@@ -3393,6 +3565,7 @@ pub fn report_release_html(
     mcu_quad_stability_gate: Option<&Artifact>,
     boot_health_pack: Option<&Artifact>,
     mcu_link_health_gate: Option<&Artifact>,
+    mcu_optics_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -3439,6 +3612,7 @@ pub fn report_release_html(
     let quad_stab_obj = opt_obj("mcu_quad_stability_gate", mcu_quad_stability_gate)?;
     let boot_health_obj = opt_obj("boot_health_pack", boot_health_pack)?;
     let link_health_obj = opt_obj("mcu_link_health_gate", mcu_link_health_gate)?;
+    let optics_obj = opt_obj("mcu_optics_gate", mcu_optics_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -3527,6 +3701,9 @@ pub fn report_release_html(
     }
     if let Some(o) = link_health_obj {
         key = key.input("mcu_link_health_gate", o.digest);
+    }
+    if let Some(o) = optics_obj {
+        key = key.input("mcu_optics_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -4065,6 +4242,11 @@ pub fn report_release_html(
                 crate::mcu_link_health_gate::reject_link_forbidden_min_keys(lh, "")
                     .map_err(fail)?;
             }
+            let optics_val =
+                load_checked_json("mcu_optics_gate", optics_obj, "gaia.mcu-optics-gate")?;
+            if let Some(ref opt) = optics_val {
+                crate::mcu_optics_gate::reject_optics_forbidden_min_keys(opt, "").map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -4107,6 +4289,7 @@ pub fn report_release_html(
                 mcu_quad_stability_gate: quad_stab_val.as_ref(),
                 boot_health_pack: boot_health_val.as_ref(),
                 mcu_link_health_gate: link_health_val.as_ref(),
+                mcu_optics_gate: optics_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -4619,6 +4802,46 @@ mod tests {
                     "passed": true
                 }]
             })),
+            mcu_optics_gate: Some(&json!({
+                "format": "gaia.mcu-optics-gate",
+                "version": 1,
+                "product": "demo",
+                "pass": true,
+                "passed": true,
+                "verified": true,
+                "target_count": 1,
+                "passed_targets": 1,
+                "failed_targets": 0,
+                "floor_sharpness_p50_x100": 1420,
+                "peak_sharpness_max_x100": 1680,
+                "all_focus_peaked": true,
+                "worst_exposure_us": 3800,
+                "worst_ae_gain_q8": 288,
+                "worst_highlight_clip_permille": 12,
+                "all_motion_blur_capped": true,
+                "all_awb_settled": true,
+                "representative_cct_kelvin": 5400,
+                "targets": [{
+                    "label": "cam-front",
+                    "focus": {
+                        "sharpness": { "avg_x100": 1430, "p50_x100": 1420, "p90_x100": 1540, "p99_x100": 1610, "max_x100": 1680 },
+                        "peaked": true
+                    },
+                    "ae": {
+                        "exposure_us": 3800,
+                        "gain_q8": 288,
+                        "anti_flicker_hz": 60,
+                        "motion_blur_capped": true,
+                        "clipped_highlight_permille": 12
+                    },
+                    "awb": {
+                        "gains_q8": [332, 256, 308],
+                        "cct_kelvin_est": 5400,
+                        "settled": true
+                    },
+                    "passed": true
+                }]
+            })),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -4641,6 +4864,8 @@ mod tests {
         assert!(html.contains("QUAD: PASS (jitter 1.42px, skew 4.90%, 0 flips)"));
         assert!(html.contains("BOOT: PASS (slot A, 64 B DMBH)"));
         assert!(html.contains("LINK: PASS (usb_ncm, RTT 9.7ms, 0 CRC)"));
+        assert!(html.contains("OPTICS: PASS (sharp 14.20, clip 1.2%, AWB 5400K)"));
+        assert!(html.contains("Factory Optics &amp; AE/AWB Readiness Gate"));
         assert!(html.contains("Multi-Transport Link &amp; Browser-Smoke Readiness Gate"));
         assert!(html.contains("Factory A/B OTA Boot-Health Blob"));
         assert!(html.contains("89abcdef"));
@@ -4793,6 +5018,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
