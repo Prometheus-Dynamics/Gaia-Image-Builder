@@ -97,6 +97,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-link-health-gate-verify",
     "gaia.mcu-max-latency-sla-gate",
     "gaia.mcu-max-latency-sla-gate-verify",
+    "gaia.mcu-media-receipt-gate",
+    "gaia.mcu-media-receipt-gate-verify",
     "gaia.mcu-memory-headroom-gate",
     "gaia.mcu-memory-headroom-gate-verify",
     "gaia.mcu-nvram-health-gate",
@@ -4117,6 +4119,120 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 "verified {verdict}, {}.{} FPS, {ur} ur, {to} to, vsP99 {vs_p99} us, rdP99 {rd_p99} us",
                                 fps / 10,
                                 fps % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-media-receipt-gate" => {
+            if let Err(err) =
+                crate::mcu_media_receipt_gate::reject_media_receipt_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_media_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_stages")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask = val
+                            .get("common_active_stage_mask")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max_us = val
+                            .get("worst_total_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crc = val
+                            .get("total_crc_errors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underruns")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {active}/4 0x{mask:02x}, max {max_us} us, {crc} crc, {ur} ur",
+                                score / 10,
+                                score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .and_then(|arr| arr.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or("passed=false");
+                        (PolicyGateStatus::Fail, detail.to_string())
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-media-receipt-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_media_receipt_gate::reject_media_receipt_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_media_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_stages")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let mask = val
+                            .get("common_active_stage_mask")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let max_us = val
+                            .get("worst_total_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let crc = val
+                            .get("total_crc_errors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underruns")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {active}/4 0x{mask:02x}, max {max_us} us, {crc} crc, {ur} ur",
+                                score / 10,
+                                score % 10,
                             ),
                         )
                     }

@@ -5519,6 +5519,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6402,6 +6403,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7410,6 +7412,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9115,6 +9118,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -12841,6 +12845,29 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w display health");
+    std::fs::write(
+        files_dir.join("media-receipt.json"),
+        r#"{
+  "overall": "nominal",
+  "worst_stage": "none",
+  "active_stage_mask": 15,
+  "nominal_count": 4,
+  "degraded_count": 0,
+  "critical_count": 0,
+  "media_score_permille": 1000,
+  "worst_total_max_us": 12800,
+  "total_crc_errors": 0,
+  "total_underruns": 0,
+  "stages": {
+    "vision": { "present": true, "verdict": "nominal", "detail": 12800 },
+    "camera": { "present": true, "verdict": "nominal", "detail": 0 },
+    "relay": { "present": true, "verdict": "nominal", "detail": 0 },
+    "display": { "present": true, "verdict": "nominal", "detail": 7500 }
+  }
+}
+"#,
+    )
+    .expect("w media receipt");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13066,12 +13093,15 @@ partition_spec = '''{part_spec}'''
         "mcu.display_health_report",
         "mcu.display_health_summary",
         "mcu.display_health_verify",
+        "mcu.media_receipt_report",
+        "mcu.media_receipt_summary",
+        "mcu.media_receipt_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 133);
+    assert_eq!(repro_keys.len(), 136);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13083,8 +13113,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 43);
-    assert_eq!(pol.total_gates, 43);
+    assert_eq!(pol.passed_gates, 44);
+    assert_eq!(pol.total_gates, 44);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13181,7 +13211,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (43/43)"), "{html}");
+    assert!(html.contains("POLICY PASS (44/44)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13267,6 +13297,16 @@ partition_spec = '''{part_spec}'''
     );
     assert!(
         html.contains("DISP: PASS (smooth, 60.0 FPS, 0 ur, 0 to, vsP99 1800 us, rdP99 6800 us)"),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "MEDIA: PASS (nominal, score 100.0%, 4/4 0x0f, 4N/0D/0C, max 12800 us, 0 crc, 0 ur)"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU 4-Stage Media Pipeline Receipt Gate"),
         "{html}"
     );
     assert!(
@@ -23504,6 +23544,283 @@ recipe = "display-health-proof"
     bad_min["vsync_wait_us"]["min"] = serde_json::json!(100);
     std::fs::write(
         files_dir.join("display-health.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_media_receipt_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_media: serde_json::Value = serde_json::from_str(
+        r#"{
+  "overall": "nominal",
+  "worst_stage": "none",
+  "active_stage_mask": 15,
+  "nominal_count": 4,
+  "degraded_count": 0,
+  "critical_count": 0,
+  "media_score_permille": 1000,
+  "worst_total_max_us": 12800,
+  "total_crc_errors": 0,
+  "total_underruns": 0,
+  "stages": {
+    "vision": { "present": true, "verdict": "nominal", "detail": 12800 },
+    "camera": { "present": true, "verdict": "nominal", "detail": 0 },
+    "relay": { "present": true, "verdict": "nominal", "detail": 0 },
+    "display": { "present": true, "verdict": "nominal", "detail": 7500 }
+  }
+}"#,
+    )
+    .expect("parse good media");
+    std::fs::write(
+        files_dir.join("media-receipt.json"),
+        serde_json::to_vec_pretty(&good_media).expect("ser good"),
+    )
+    .expect("w good media");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/media-receipt-proof.toml"),
+        r#"version = 1
+name = "media-receipt-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-media-receipt-gate"
+verify = "gaia.check.mcu-media-receipt-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "media-receipt.json"
+"art.kind" = "report"
+"gate.product" = "media-receipt-proof"
+"gate.required_media_score_permille" = 900
+"gate.required_active_stages" = 4
+"gate.max_degraded_count" = 0
+"gate.require_zero_critical_count" = true
+"gate.max_worst_total_max_us" = 20000
+"gate.max_total_crc_errors" = 0
+"gate.max_total_underruns" = 0
+"gate.fail_on_violation" = true
+"verify.required_media_score_permille" = 900
+"verify.required_active_stages" = 4
+"verify.max_degraded_count" = 0
+"verify.require_zero_critical_count" = true
+"verify.max_worst_total_max_us" = 20000
+"verify.max_total_crc_errors" = 0
+"verify.max_total_underruns" = 0
+"policy.product" = "media-receipt-proof"
+"policy.required_formats" = "gaia.mcu-media-receipt-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.telemetry"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "media-receipt-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "media-receipt-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia build")
+    };
+
+    let parse_out = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Clean pass + cross-store byte reproducibility under PATH="".
+    let res_a = run(&root.join("store-a"));
+    assert!(
+        res_a.status.success(),
+        "clean media-receipt gate failed:\n{}",
+        String::from_utf8_lossy(&res_a.stderr)
+    );
+    let res_b = run(&root.join("store-b"));
+    assert!(
+        res_b.status.success(),
+        "second media-receipt gate failed:\n{}",
+        String::from_utf8_lossy(&res_b.stderr)
+    );
+    let out_a = parse_out(&res_a.stdout);
+    let out_b = parse_out(&res_b.stdout);
+    for key in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must reproduce byte-for-byte"
+        );
+    }
+
+    let ver_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.verify"]).expect("read ver"))
+            .expect("parse ver");
+    assert_eq!(ver_json["format"], "gaia.mcu-media-receipt-gate-verify");
+    assert_eq!(ver_json["verified"], true);
+    assert_eq!(ver_json["worst_overall"], "nominal");
+    assert_eq!(ver_json["worst_stage"], "none");
+    assert_eq!(ver_json["floor_media_score_permille"], 1000);
+    assert_eq!(ver_json["floor_active_stages"], 4);
+    assert_eq!(ver_json["common_active_stage_mask"], 15);
+    assert_eq!(ver_json["worst_total_max_us"], 12800);
+    gaia_report::reject_media_receipt_forbidden_min_keys(&ver_json, "")
+        .expect("verify receipt must have zero min keys");
+
+    // 2. Fail-closed on all 7 policy breaches simultaneously.
+    let mut bad_pol = good_media.clone();
+    bad_pol["overall"] = serde_json::json!("critical");
+    bad_pol["worst_stage"] = serde_json::json!("relay");
+    bad_pol["active_stage_mask"] = serde_json::json!(7);
+    bad_pol["nominal_count"] = serde_json::json!(1);
+    bad_pol["degraded_count"] = serde_json::json!(1);
+    bad_pol["critical_count"] = serde_json::json!(1);
+    bad_pol["media_score_permille"] = serde_json::json!(450);
+    bad_pol["worst_total_max_us"] = serde_json::json!(24500);
+    bad_pol["total_crc_errors"] = serde_json::json!(3);
+    bad_pol["total_underruns"] = serde_json::json!(2);
+    bad_pol["stages"]["camera"]["verdict"] = serde_json::json!("degraded");
+    bad_pol["stages"]["relay"]["verdict"] = serde_json::json!("critical");
+    bad_pol["stages"]["display"]["present"] = serde_json::json!(false);
+    bad_pol["stages"]["display"]["verdict"] = serde_json::json!("nominal");
+    bad_pol["stages"]["display"]["detail"] = serde_json::json!(0);
+    std::fs::write(
+        files_dir.join("media-receipt.json"),
+        serde_json::to_vec_pretty(&bad_pol).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-pol"));
+    assert!(!res.status.success(), "policy breach must fail");
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    for expected in [
+        "required_media_score_permille",
+        "required_active_stages",
+        "max_degraded_count",
+        "require_zero_critical_count",
+        "max_worst_total_max_us",
+        "max_total_crc_errors",
+        "max_total_underruns",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in {stderr}"
+        );
+    }
+
+    // 3. Fail-closed on active_stage_mask > 0x0F.
+    let mut bad_mask = good_media.clone();
+    bad_mask["active_stage_mask"] = serde_json::json!(0x1F);
+    std::fs::write(
+        files_dir.join("media-receipt.json"),
+        serde_json::to_vec_pretty(&bad_mask).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-mask"));
+    assert!(!res.status.success(), "mask > 0x0F must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("exceeds 0x0F"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on nominal + degraded + critical != active_stage_mask.count_ones().
+    let mut bad_sum = good_media.clone();
+    bad_sum["nominal_count"] = serde_json::json!(3);
+    std::fs::write(
+        files_dir.join("media-receipt.json"),
+        serde_json::to_vec_pretty(&bad_sum).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-sum"));
+    assert!(!res.status.success(), "count sum mismatch must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("active_stage_mask.count_ones()"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 5. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_media;
+    bad_min["stages"]["vision"]["min_us"] = serde_json::json!(100);
+    std::fs::write(
+        files_dir.join("media-receipt.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

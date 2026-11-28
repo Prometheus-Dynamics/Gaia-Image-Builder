@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 47;
+const RECIPE_VERSION: u32 = 48;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -242,6 +242,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_camera_integrity_gate: Option<&'a Value>,
     pub mcu_relay_link_gate: Option<&'a Value>,
     pub mcu_display_health_gate: Option<&'a Value>,
+    pub mcu_media_receipt_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1695,6 +1696,58 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(verdict),
             fps / 10,
             fps % 10,
+        );
+    }
+    if let Some(mr) = inputs.mcu_media_receipt_gate {
+        let ok = mr.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = mr
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = mr
+            .get("floor_media_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = mr
+            .get("floor_active_stages")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = mr
+            .get("common_active_stage_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = mr
+            .get("total_nominal_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = mr
+            .get("total_degraded_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = mr
+            .get("total_critical_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max_us = mr
+            .get("worst_total_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc = mr
+            .get("total_crc_errors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = mr
+            .get("total_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">MEDIA: {txt} ({}, score {}.{}%, {active}/4 0x{mask:02x}, {nom}N/{deg}D/{crit}C, max {max_us} us, {crc} crc, {ur} ur)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -7891,6 +7944,136 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ax) MCU 4-Stage Media Pipeline Receipt Gate (gaia.mcu-media-receipt-gate)
+    if let Some(mr) = inputs.mcu_media_receipt_gate {
+        let ok = mr.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = mr
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let worst_stage = mr
+            .get("worst_stage")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let score = mr
+            .get("floor_media_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = mr
+            .get("floor_active_stages")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mask = mr
+            .get("common_active_stage_mask")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let nom = mr
+            .get("total_nominal_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let deg = mr
+            .get("total_degraded_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crit = mr
+            .get("total_critical_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max_us = mr
+            .get("worst_total_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let crc = mr
+            .get("total_crc_errors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = mr
+            .get("total_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU 4-Stage Media Pipeline Receipt Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<p class=\"muted\">Worst overall: <code>{}</code> &middot; Worst stage: <code>{}</code> &middot; Floor score: <code>{}.{}%</code> &middot; Active: <code>{active}/4 (0x{mask:02x})</code> &middot; Tallies: <code>{nom}N/{deg}D/{crit}C</code> &middot; Worst MAX: <code>{max_us} us</code> &middot; CRC errs: <code>{crc}</code> &middot; Underruns: <code>{ur}</code></p>",
+            escape_html(overall),
+            escape_html(worst_stage),
+            score / 10,
+            score % 10,
+        );
+        if let Some(targets) = mr.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Worst Stage</th><th>Mask (Active)</th><th>Score</th><th>N/D/C</th><th>Worst MAX (us)</th><th>CRC</th><th>Underruns</th><th>Stages (V/C/R/D)</th><th>Status</th></tr></thead><tbody>\n");
+            let code = |st: Option<&Value>| -> &'static str {
+                let Some(s) = st else { return "?" };
+                if !s.get("present").and_then(Value::as_bool).unwrap_or(false) {
+                    return "-";
+                }
+                match s.get("verdict").and_then(Value::as_str).unwrap_or("?") {
+                    "nominal" => "N",
+                    "degraded" => "D",
+                    "critical" => "C",
+                    _ => "?",
+                }
+            };
+            for t in targets {
+                let lbl = t.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tws = t
+                    .get("worst_stage")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let tmask = t
+                    .get("active_stage_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t.get("active_stages").and_then(Value::as_u64).unwrap_or(0);
+                let tsc = t
+                    .get("media_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tn = t.get("nominal_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tc = t.get("critical_count").and_then(Value::as_u64).unwrap_or(0);
+                let tmax = t
+                    .get("worst_total_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tcrc = t
+                    .get("total_crc_errors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tur = t
+                    .get("total_underruns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let stages = t.get("stages");
+                let sv = code(stages.and_then(|s| s.get("vision")));
+                let sc = code(stages.and_then(|s| s.get("camera")));
+                let sr = code(stages.and_then(|s| s.get("relay")));
+                let sd = code(stages.and_then(|s| s.get("display")));
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code></td><td><code>0x{tmask:02x}</code> ({tact}/4)</td><td>{}.{}%</td><td>{tn}/{td}/{tc}</td><td>{tmax}</td><td>{tcrc}</td><td>{tur}</td><td><code>{sv}/{sc}/{sr}/{sd}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    escape_html(tws),
+                    tsc / 10,
+                    tsc % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -7975,7 +8158,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_vision_budget_gate,
         mcu_camera_integrity_gate,
         mcu_relay_link_gate,
-        mcu_display_health_gate
+        mcu_display_health_gate,
+        mcu_media_receipt_gate
     ),
     outputs(html)
 )]
@@ -8038,6 +8222,7 @@ pub fn report_release_html(
     mcu_camera_integrity_gate: Option<&Artifact>,
     mcu_relay_link_gate: Option<&Artifact>,
     mcu_display_health_gate: Option<&Artifact>,
+    mcu_media_receipt_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -8110,6 +8295,7 @@ pub fn report_release_html(
     let ci_obj = opt_obj("mcu_camera_integrity_gate", mcu_camera_integrity_gate)?;
     let rl_obj = opt_obj("mcu_relay_link_gate", mcu_relay_link_gate)?;
     let dh_obj = opt_obj("mcu_display_health_gate", mcu_display_health_gate)?;
+    let mr_obj = opt_obj("mcu_media_receipt_gate", mcu_media_receipt_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -8276,6 +8462,9 @@ pub fn report_release_html(
     }
     if let Some(o) = dh_obj {
         key = key.input("mcu_display_health_gate", o.digest);
+    }
+    if let Some(o) = mr_obj {
+        key = key.input("mcu_media_receipt_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -9043,6 +9232,15 @@ pub fn report_release_html(
                 crate::mcu_display_health_gate::reject_display_health_forbidden_min_keys(dh, "")
                     .map_err(fail)?;
             }
+            let mr_val = load_checked_json(
+                "mcu_media_receipt_gate",
+                mr_obj,
+                "gaia.mcu-media-receipt-gate",
+            )?;
+            if let Some(ref mr) = mr_val {
+                crate::mcu_media_receipt_gate::reject_media_receipt_forbidden_min_keys(mr, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -9111,6 +9309,7 @@ pub fn report_release_html(
                 mcu_camera_integrity_gate: ci_val.as_ref(),
                 mcu_relay_link_gate: rl_val.as_ref(),
                 mcu_display_health_gate: dh_val.as_ref(),
+                mcu_media_receipt_gate: mr_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -10716,6 +10915,49 @@ mod tests {
                 )
                 .expect("display health json"),
             ),
+            mcu_media_receipt_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-media-receipt-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "passed": true,
+                        "worst_overall": "nominal",
+                        "worst_stage": "none",
+                        "floor_media_score_permille": 1000,
+                        "floor_active_stages": 4,
+                        "common_active_stage_mask": 15,
+                        "total_nominal_count": 4,
+                        "total_degraded_count": 0,
+                        "total_critical_count": 0,
+                        "worst_total_max_us": 12800,
+                        "total_crc_errors": 0,
+                        "total_underruns": 0,
+                        "targets": [{
+                            "label": "media",
+                            "overall": "nominal",
+                            "worst_stage": "none",
+                            "active_stage_mask": 15,
+                            "active_stages": 4,
+                            "nominal_count": 4,
+                            "degraded_count": 0,
+                            "critical_count": 0,
+                            "media_score_permille": 1000,
+                            "worst_total_max_us": 12800,
+                            "total_crc_errors": 0,
+                            "total_underruns": 0,
+                            "stages": {
+                                "vision": { "present": true, "verdict": "nominal", "detail": 12800 },
+                                "camera": { "present": true, "verdict": "nominal", "detail": 0 },
+                                "relay": { "present": true, "verdict": "nominal", "detail": 0 },
+                                "display": { "present": true, "verdict": "nominal", "detail": 7500 }
+                            },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("media receipt json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -10790,6 +11032,10 @@ mod tests {
                 "DISP: PASS (smooth, 60.0 FPS, 0 ur, 0 to, vsP99 1800 us, rdP99 6800 us)"
             )
         );
+        assert!(html.contains(
+            "MEDIA: PASS (nominal, score 100.0%, 4/4 0x0f, 4N/0D/0C, max 12800 us, 0 crc, 0 ur)"
+        ));
+        assert!(html.contains("MCU 4-Stage Media Pipeline Receipt Gate"));
         assert!(html.contains("MCU Display Pipeline Commit &amp; VSYNC Health Gate"));
         assert!(html.contains("MCU Multi-Sink Relay Link Health Gate"));
         assert!(html.contains("MCU Camera Frame Integrity Gate"));
@@ -10972,6 +11218,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
