@@ -16,6 +16,7 @@ pub mod ota;
 pub mod ota_delta;
 pub mod ota_verify_chain;
 pub mod partition_plan;
+pub mod partition_table;
 pub mod verify;
 
 pub use convert::{
@@ -74,6 +75,12 @@ pub use partition_plan::{
     parse_and_verify_partition_bin, parse_flash_u64, parse_partition_kind, parse_partition_specs,
     parse_partition_subtype, render_partition_csv, verify_partition_plan_dir,
 };
+pub use partition_table::{
+    PARTITION_TABLE_FORMAT, PARTITION_TABLE_VERIFY_FORMAT, PARTITION_TABLE_VERIFY_VERSION,
+    PARTITION_TABLE_VERSION, PartitionTableManifest, PartitionTableVerifyReport,
+    check_partition_table, compile_partition_table, firmware_partition_table,
+    render_partition_table_markdown, verify_partition_table_bin, verify_partition_table_dir,
+};
 pub use verify::{
     EspAppDescriptor, IMAGE_VERIFY_FORMAT, IMAGE_VERIFY_VERSION, ImageVerifyReport,
     PartitionVerifyEntry, check_firmware_image, detect_format, md5_digest, parse_esp_app_desc,
@@ -94,7 +101,7 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 15] = [
+pub const NODES: [&NodeRecord; 17] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
@@ -110,6 +117,8 @@ pub const NODES: [&NodeRecord; 15] = [
     &ota_verify_chain::CHECK_OTA_VERIFY_CHAIN_NODE,
     &partition_plan::FIRMWARE_PARTITION_PLAN_NODE,
     &partition_plan::CHECK_PARTITION_PLAN_NODE,
+    &partition_table::FIRMWARE_PARTITION_TABLE_NODE,
+    &partition_table::CHECK_PARTITION_TABLE_NODE,
 ];
 
 fn plain_relative(rel: &str) -> Result<PathBuf, String> {

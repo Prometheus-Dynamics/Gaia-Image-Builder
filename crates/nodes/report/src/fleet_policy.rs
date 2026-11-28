@@ -63,6 +63,7 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.ota-manifest-verify",
     "gaia.ota-verify-chain",
     "gaia.partition-plan-verify",
+    "gaia.partition-table-verify",
     "gaia.release-verify",
     "gaia.sbom",
     "gaia.sbom-verify",
@@ -1012,6 +1013,34 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
             None => (
                 PolicyGateStatus::Fail,
                 "missing boolean `passed` field".into(),
+            ),
+        },
+        "gaia.partition-table-verify" => match val.get("verified").and_then(Value::as_bool) {
+            Some(true) => {
+                let profile = val.get("profile").and_then(Value::as_str).unwrap_or("?");
+                let count = val
+                    .get("partition_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ota = val
+                    .get("ota_slot_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let md5 = val
+                    .get("md5_verified")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "profile={profile}, {count} partitions, {ota} OTA slots, md5_verified={md5}"
+                    ),
+                )
+            }
+            Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+            None => (
+                PolicyGateStatus::Fail,
+                "missing boolean `verified` field".into(),
             ),
         },
         "gaia.mcu-image-pack-verify" => match val.get("verified").and_then(Value::as_bool) {

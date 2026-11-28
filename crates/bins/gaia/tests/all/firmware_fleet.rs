@@ -16,11 +16,13 @@ use gaia_firmware_elf::{
     OTA_DELTA_VERIFY_VERSION, OTA_DELTA_VERSION, OTA_VERIFY_FORMAT, OTA_VERIFY_VERSION,
     Ofw1Location, OtaDeltaManifest, OtaDeltaVerifyReport, OtaManifest, OtaVerifyReport,
     PARTITION_PLAN_FORMAT, PARTITION_PLAN_VERIFY_FORMAT, PARTITION_PLAN_VERIFY_VERSION,
-    PARTITION_PLAN_VERSION, PartitionPlanManifest, PartitionPlanVerifyReport, SectionReproStatus,
+    PARTITION_PLAN_VERSION, PARTITION_TABLE_BIN_BYTES, PARTITION_TABLE_FORMAT,
+    PARTITION_TABLE_VERIFY_FORMAT, PartitionPlanManifest, PartitionPlanVerifyReport,
+    PartitionTableManifest, PartitionTableVerifyReport, SectionReproStatus,
     apply_and_verify_ota_delta_dir, check_elf_repro, check_esp_merged, check_firmware_image,
     check_ota_bundle, check_ota_delta, check_partition_plan, compose_image_artifacts, crc32c,
     firmware_ota_bundle, firmware_ota_delta, firmware_ota_header, firmware_partition_plan,
-    md5_digest, verify_ota_bundle_dir,
+    md5_digest, verify_ota_bundle_dir, verify_partition_table_bin,
 };
 use gaia_report::{
     BUNDLE_FORMAT, BUNDLE_VERIFY_FORMAT, BUNDLE_VERIFY_VERSION, BUNDLE_VERSION, BoardChangeKind,
@@ -10178,5 +10180,213 @@ recipe = "mcu-pack-proof"
     assert!(
         stderr.contains("__adddf3"),
         "expected __adddf3 in failure output:\n{stderr}"
+    );
+}
+
+#[test]
+fn partition_table_4m_16m_32m_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::create_dir_all(root.join("local-recipes")).expect("mkdir recipes");
+    std::fs::write(
+        root.join("local-recipes/mcu-part-table.toml"),
+        r#"version = 1
+name = "mcu-part-table"
+description = "Zero-external-tool MCU partition-table -> verify -> fleet-policy pipeline."
+
+[stages]
+pt = "gaia.firmware.partition-table"
+verify = "gaia.check.partition-table"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pt.table_offset" = 32768
+"verify.require_ab_ota" = true
+"policy.product" = "mcu-part-table-proof"
+"policy.required_formats" = "gaia.partition-table-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pt.bundle"
+to = "verify.bundle"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[outputs]
+partitions_bin = "pt.bin"
+partitions_json = "pt.manifest"
+partitions_md = "pt.summary"
+verify_report = "verify.report"
+policy_report = "policy.report"
+
+[parameters.profile]
+type = "string"
+default = "flash-4m"
+sets = ["pt.profile"]
+
+[parameters.spec]
+type = "string"
+default = ""
+sets = ["pt.spec"]
+
+[parameters.flash_size_bytes]
+type = "int"
+default = 4194304
+sets = ["pt.flash_size_bytes", "verify.expected_flash_size_bytes"]
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    let profiles: &[(&str, u64, &str)] = &[
+        (
+            "flash-4m-core",
+            4 * 1024 * 1024,
+            r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"1536K"},{"name":"ota_1","type":"app","subtype":"ota_1","size":"1536K"},{"name":"web_ui","type":"data","subtype":"0x40","size":"768K","flags":["readonly"]}]"#,
+        ),
+        (
+            "flash-16m-full",
+            16 * 1024 * 1024,
+            r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"4M"},{"name":"ota_1","type":"app","subtype":"ota_1","size":"4M"},{"name":"web_ui","type":"data","subtype":"0x40","size":"2M","flags":["readonly"]}]"#,
+        ),
+        (
+            "flash-32m-full",
+            32 * 1024 * 1024,
+            r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"64K"},{"name":"otadata","type":"data","subtype":"ota","size":"8K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"8M"},{"name":"ota_1","type":"app","subtype":"ota_1","size":"8M"},{"name":"web_ui","type":"data","subtype":"0x40","size":"4M","flags":["readonly"]}]"#,
+        ),
+    ];
+
+    for &(profile, flash_sz, spec) in profiles {
+        let product_toml = format!(
+            "version = 1\nname = \"part-table-{profile}\"\n\n[[images]]\nname = \"pt\"\nboard = \"boards/mcu/board.toml\"\nrecipe = \"mcu-part-table\"\n\n[images.settings]\nprofile = \"{profile}\"\nflash_size_bytes = {flash_sz}\nspec = '''{spec}'''\n"
+        );
+        std::fs::write(root.join("product.toml"), product_toml).expect("w product");
+
+        let run_build = |store_dir: &Path| -> BTreeMap<String, PathBuf> {
+            let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+                .current_dir(root)
+                .env("GAIA_STORE", store_dir)
+                .env("PATH", "")
+                .args([
+                    "build",
+                    "product.toml",
+                    "--recipes",
+                    &root.join("local-recipes").display().to_string(),
+                ])
+                .output()
+                .expect("run gaia build");
+            assert!(
+                out.status.success(),
+                "gaia build failed for {profile} under PATH=\"\":\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let mut map = BTreeMap::new();
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                    && port.contains('.')
+                {
+                    map.insert(port.to_string(), PathBuf::from(path));
+                }
+            }
+            map
+        };
+
+        let out_a = run_build(&root.join(format!("store-a-{profile}")));
+        let out_b = run_build(&root.join(format!("store-b-{profile}")));
+        for key in [
+            "pt.partitions_bin",
+            "pt.partitions_json",
+            "pt.partitions_md",
+            "pt.verify_report",
+            "pt.policy_report",
+        ] {
+            let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
+            let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
+            assert_eq!(
+                a, b,
+                "{profile} {key} must reproduce byte-for-byte under PATH=\"\""
+            );
+        }
+
+        let bin = std::fs::read(&out_a["pt.partitions_bin"]).expect("read bin");
+        assert_eq!(bin.len(), PARTITION_TABLE_BIN_BYTES);
+        let (decoded, _) =
+            verify_partition_table_bin(&bin, flash_sz, 0x8000, true).expect("verify raw bin");
+        assert_eq!(decoded.len(), 5);
+
+        // Flip 1 bit in entry label -> fail-closed MD5 mismatch.
+        let mut flipped_md5 = bin.clone();
+        flipped_md5[12] ^= 0x01;
+        let err_md5 = verify_partition_table_bin(&flipped_md5, flash_sz, 0x8000, true)
+            .expect_err("flipped label byte in partitions.bin must fail MD5");
+        assert!(err_md5.contains("MD5 mismatch"), "{err_md5}");
+
+        // Flip 1 bit in trailing 0xFF padding -> fail-closed padding check.
+        let mut flipped_pad = bin.clone();
+        flipped_pad[5 * 32 + 40] ^= 0x01;
+        let err_pad = verify_partition_table_bin(&flipped_pad, flash_sz, 0x8000, true)
+            .expect_err("flipped padding byte in partitions.bin must fail");
+        assert!(err_pad.contains("non-0xFF trailing bytes"), "{err_pad}");
+
+        let man: PartitionTableManifest =
+            serde_json::from_slice(&std::fs::read(&out_a["pt.partitions_json"]).expect("read man"))
+                .expect("parse man");
+        assert_eq!(man.format, PARTITION_TABLE_FORMAT);
+        assert_eq!(man.flash_size_bytes, flash_sz);
+        assert!(man.ab_ota_enabled);
+        assert!(man.has_otadata);
+
+        let ver: PartitionTableVerifyReport =
+            serde_json::from_slice(&std::fs::read(&out_a["pt.verify_report"]).expect("read ver"))
+                .expect("parse ver");
+        assert_eq!(ver.format, PARTITION_TABLE_VERIFY_FORMAT);
+        assert!(ver.verified);
+        assert!(ver.md5_verified);
+
+        let pol: FleetPolicyReport = serde_json::from_slice(
+            &std::fs::read(&out_a["pt.policy_report"]).expect("read policy"),
+        )
+        .expect("parse policy");
+        assert!(pol.passed);
+        assert_eq!(pol.passed_gates, 1);
+    }
+
+    // Fail-closed CLI check: A/B OTA slots without `otadata` MUST fail `gaia build`.
+    let bad_spec = r#"[{"name":"nvs","type":"data","subtype":"nvs","offset":"0x9000","size":"24K"},{"name":"ota_0","type":"app","subtype":"ota_0","size":"1536K"},{"name":"ota_1","type":"app","subtype":"ota_1","size":"1536K"}]"#;
+    let bad_product = format!(
+        "version = 1\nname = \"part-table-bad\"\n\n[[images]]\nname = \"pt\"\nboard = \"boards/mcu/board.toml\"\nrecipe = \"mcu-part-table\"\n\n[images.settings]\nprofile = \"missing-otadata\"\nflash_size_bytes = 4194304\nspec = '''{bad_spec}'''\n"
+    );
+    std::fs::write(root.join("product.toml"), bad_product).expect("w bad product");
+    let bad = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store-bad-ota"))
+        .env("PATH", "")
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &root.join("local-recipes").display().to_string(),
+        ])
+        .output()
+        .expect("run bad build");
+    assert!(
+        !bad.status.success(),
+        "A/B OTA without otadata must fail closed"
+    );
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("mandatory 8 KiB `data/ota` (`otadata`)"),
+        "expected otadata error, got:\n{stderr}"
     );
 }
