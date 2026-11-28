@@ -5504,6 +5504,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6387,6 +6388,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7380,6 +7382,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9070,6 +9073,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -11909,6 +11913,58 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
         .expect("fleet peers json"),
     )
     .expect("w fleet peers");
+    std::fs::write(
+        files_dir.join("stage-profiler.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "frames": 120,
+            "window_samples": 120,
+            "windows_completed": 1,
+            "spike_threshold_us": 40000,
+            "spike_count": 0,
+            "lifetime_spike_count": 0,
+            "total": {
+                "samples": 120,
+                "avg_us": 17400,
+                "p50_us": 17100,
+                "p90_us": 18000,
+                "p99_us": 18500,
+                "max_us": 21200,
+                "lifetime_max_us": 22400
+            },
+            "worst_frame": {
+                "valid": true,
+                "frame_idx": 84,
+                "total_us": 21200,
+                "dominant_stage_idx": 2,
+                "dominant_stage": "det",
+                "dominant_stage_us": 13000,
+                "dominant_share_permille": 613,
+                "unaccounted_us": 600,
+                "stages": [
+                    { "idx": 0, "name": "wait", "us": 2200 },
+                    { "idx": 1, "name": "ppa", "us": 1100 },
+                    { "idx": 2, "name": "det", "us": 13000 },
+                    { "idx": 3, "name": "ovl", "us": 700 },
+                    { "idx": 4, "name": "jpeg", "us": 2100 },
+                    { "idx": 5, "name": "eth", "us": 900 },
+                    { "idx": 6, "name": "com", "us": 350 },
+                    { "idx": 7, "name": "vs", "us": 250 }
+                ]
+            },
+            "stages": [
+                { "idx": 0, "name": "wait", "samples": 120, "avg_us": 1400, "p50_us": 1300, "p90_us": 1800, "p99_us": 2000, "max_us": 2400, "lifetime_max_us": 2600 },
+                { "idx": 1, "name": "ppa", "samples": 120, "avg_us": 900, "p50_us": 900, "p90_us": 1000, "p99_us": 1050, "max_us": 1200, "lifetime_max_us": 1250 },
+                { "idx": 2, "name": "det", "samples": 120, "avg_us": 11200, "p50_us": 11000, "p90_us": 12100, "p99_us": 12600, "max_us": 13200, "lifetime_max_us": 13800 },
+                { "idx": 3, "name": "ovl", "samples": 120, "avg_us": 550, "p50_us": 540, "p90_us": 620, "p99_us": 680, "max_us": 750, "lifetime_max_us": 800 },
+                { "idx": 4, "name": "jpeg", "samples": 120, "avg_us": 1800, "p50_us": 1750, "p90_us": 1950, "p99_us": 2050, "max_us": 2200, "lifetime_max_us": 2300 },
+                { "idx": 5, "name": "eth", "samples": 120, "avg_us": 720, "p50_us": 700, "p90_us": 820, "p99_us": 880, "max_us": 950, "lifetime_max_us": 1000 },
+                { "idx": 6, "name": "com", "samples": 120, "avg_us": 280, "p50_us": 270, "p90_us": 310, "p99_us": 340, "max_us": 380, "lifetime_max_us": 400 },
+                { "idx": 7, "name": "vs", "samples": 120, "avg_us": 190, "p50_us": 185, "p90_us": 220, "p99_us": 240, "max_us": 260, "lifetime_max_us": 290 }
+            ]
+        }))
+        .expect("stage profiler json"),
+    )
+    .expect("w stage profiler");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -12089,12 +12145,15 @@ partition_spec = '''{part_spec}'''
         "mcu.fleet_peers_report",
         "mcu.fleet_peers_summary",
         "mcu.fleet_peers_verify",
+        "mcu.stage_profiler_report",
+        "mcu.stage_profiler_summary",
+        "mcu.stage_profiler_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 88);
+    assert_eq!(repro_keys.len(), 91);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -12106,8 +12165,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 28);
-    assert_eq!(pol.total_gates, 28);
+    assert_eq!(pol.passed_gates, 29);
+    assert_eq!(pol.total_gates, 29);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -12204,7 +12263,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (28/28)"), "{html}");
+    assert!(html.contains("POLICY PASS (29/29)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -12229,6 +12288,8 @@ partition_spec = '''{part_spec}'''
     assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
     assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
     assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
+    assert!(html.contains("STAGES: PASS (p99 18.5ms, max 21.2ms, dom det 61.3%, 0 spikes)"));
+    assert!(html.contains("Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate"));
     assert!(html.contains("Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate"));
     assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
     assert!(html.contains("Factory Camera Calibration Coverage &amp; Reprojection Readiness Gate"));
@@ -17929,6 +17990,274 @@ recipe = "fleet-peers-gate-proof"
     bad_min["rtt_us"]["min"] = serde_json::json!(900);
     std::fs::write(
         files_dir.join("fleet-peers.json"),
+        serde_json::to_vec_pretty(&bad_min).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-min"));
+    assert!(!res.status.success(), "min key must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("forbidden `min`"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+}
+
+#[test]
+fn mcu_stage_profiler_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_prof = serde_json::json!({
+        "frames": 120,
+        "window_samples": 120,
+        "windows_completed": 1,
+        "spike_threshold_us": 40000,
+        "spike_count": 0,
+        "lifetime_spike_count": 0,
+        "total": {
+            "samples": 120,
+            "avg_us": 17400,
+            "p50_us": 17100,
+            "p90_us": 18000,
+            "p99_us": 18500,
+            "max_us": 21200,
+            "lifetime_max_us": 22400
+        },
+        "worst_frame": {
+            "valid": true,
+            "frame_idx": 84,
+            "total_us": 21200,
+            "dominant_stage_idx": 2,
+            "dominant_stage": "det",
+            "dominant_stage_us": 13000,
+            "dominant_share_permille": 613,
+            "unaccounted_us": 600,
+            "stages": [
+                { "idx": 0, "name": "wait", "us": 2200 },
+                { "idx": 1, "name": "ppa", "us": 1100 },
+                { "idx": 2, "name": "det", "us": 13000 },
+                { "idx": 3, "name": "ovl", "us": 700 },
+                { "idx": 4, "name": "jpeg", "us": 2100 },
+                { "idx": 5, "name": "eth", "us": 900 },
+                { "idx": 6, "name": "com", "us": 350 },
+                { "idx": 7, "name": "vs", "us": 250 }
+            ]
+        },
+        "stages": [
+            { "idx": 0, "name": "wait", "samples": 120, "avg_us": 1400, "p50_us": 1300, "p90_us": 1800, "p99_us": 2000, "max_us": 2400, "lifetime_max_us": 2600 },
+            { "idx": 1, "name": "ppa", "samples": 120, "avg_us": 900, "p50_us": 900, "p90_us": 1000, "p99_us": 1050, "max_us": 1200, "lifetime_max_us": 1250 },
+            { "idx": 2, "name": "det", "samples": 120, "avg_us": 11200, "p50_us": 11000, "p90_us": 12100, "p99_us": 12600, "max_us": 13200, "lifetime_max_us": 13800 },
+            { "idx": 3, "name": "ovl", "samples": 120, "avg_us": 550, "p50_us": 540, "p90_us": 620, "p99_us": 680, "max_us": 750, "lifetime_max_us": 800 },
+            { "idx": 4, "name": "jpeg", "samples": 120, "avg_us": 1800, "p50_us": 1750, "p90_us": 1950, "p99_us": 2050, "max_us": 2200, "lifetime_max_us": 2300 },
+            { "idx": 5, "name": "eth", "samples": 120, "avg_us": 720, "p50_us": 700, "p90_us": 820, "p99_us": 880, "max_us": 950, "lifetime_max_us": 1000 },
+            { "idx": 6, "name": "com", "samples": 120, "avg_us": 280, "p50_us": 270, "p90_us": 310, "p99_us": 340, "max_us": 380, "lifetime_max_us": 400 },
+            { "idx": 7, "name": "vs", "samples": 120, "avg_us": 190, "p50_us": 185, "p90_us": 220, "p99_us": 240, "max_us": 260, "lifetime_max_us": 290 }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("stage-profiler.json"),
+        serde_json::to_vec_pretty(&good_prof).expect("prof json"),
+    )
+    .expect("w prof");
+
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w component");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+
+    std::fs::write(
+        root.join("recipes/stage-profiler-gate-proof.toml"),
+        r#"version = 1
+name = "stage-profiler-gate-proof"
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-stage-profiler-gate"
+verify = "gaia.check.mcu-stage-profiler-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "stage-profiler.json"
+"art.kind" = "report"
+"gate.product" = "stages-demo"
+"gate.max_total_p99_us" = 28000
+"gate.max_total_max_us" = 33333
+"gate.max_spike_count" = 0
+"gate.max_unaccounted_us" = 2000
+"gate.fail_on_violation" = true
+"verify.max_total_p99_us" = 28000
+"verify.max_total_max_us" = 33333
+"verify.max_spike_count" = 0
+"verify.max_unaccounted_us" = 2000
+"policy.product" = "stages-demo"
+"policy.required_formats" = "gaia.mcu-stage-profiler-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.stage_profiler_json"
+
+[[connects]]
+from = "gate.report"
+to = "verify.receipt"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+report = "gate.report"
+summary = "gate.summary"
+verify = "verify.report"
+policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "stage-profiler-gate-proof"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "stage-profiler-gate-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store_dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("GAIA_STORE", store_dir)
+            .env("PATH", "")
+            .args(["build", "product.toml", "--recipes", "recipes"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_map = |stdout: &[u8]| -> BTreeMap<String, PathBuf> {
+        let mut m = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(k), Some(v)) = (parts.next(), parts.next())
+                && k.contains('.')
+            {
+                m.insert(k.to_string(), PathBuf::from(v));
+            }
+        }
+        m
+    };
+
+    // 1. Clean cross-store byte reproducibility under PATH="".
+    let out_a = run(&root.join("store-a"));
+    let out_b = run(&root.join("store-b"));
+    assert!(
+        out_a.status.success(),
+        "clean stage-profiler gate failed:\n{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    assert!(out_b.status.success());
+    let ma = parse_map(&out_a.stdout);
+    let mb = parse_map(&out_b.stdout);
+    for k in ["mcu.report", "mcu.summary", "mcu.verify", "mcu.policy"] {
+        assert_eq!(
+            std::fs::read(&ma[k]).expect("a"),
+            std::fs::read(&mb[k]).expect("b"),
+            "{k} must reproduce byte-for-byte"
+        );
+    }
+
+    // 2. Fail-closed on hidden `wait` stall spike (p99, max, spike_count, unaccounted_us).
+    let mut bad_spike = good_prof.clone();
+    bad_spike["spike_count"] = serde_json::json!(1);
+    bad_spike["total"]["p99_us"] = serde_json::json!(35000);
+    bad_spike["total"]["max_us"] = serde_json::json!(150000);
+    bad_spike["total"]["lifetime_max_us"] = serde_json::json!(150000);
+    bad_spike["stages"][0]["max_us"] = serde_json::json!(124000);
+    bad_spike["stages"][0]["lifetime_max_us"] = serde_json::json!(124000);
+    bad_spike["stages"][2]["max_us"] = serde_json::json!(20000);
+    bad_spike["stages"][2]["lifetime_max_us"] = serde_json::json!(20000);
+    bad_spike["worst_frame"] = serde_json::json!({
+        "valid": true,
+        "frame_idx": 5,
+        "total_us": 150000,
+        "dominant_stage_idx": 0,
+        "dominant_stage": "wait",
+        "dominant_stage_us": 124000,
+        "dominant_share_permille": 826,
+        "unaccounted_us": 2500,
+        "stages": [
+            { "idx": 0, "name": "wait", "us": 124000 },
+            { "idx": 1, "name": "ppa", "us": 1000 },
+            { "idx": 2, "name": "det", "us": 19500 },
+            { "idx": 3, "name": "ovl", "us": 500 },
+            { "idx": 4, "name": "jpeg", "us": 1200 },
+            { "idx": 5, "name": "eth", "us": 700 },
+            { "idx": 6, "name": "com", "us": 350 },
+            { "idx": 7, "name": "vs", "us": 250 }
+        ]
+    });
+    std::fs::write(
+        files_dir.join("stage-profiler.json"),
+        serde_json::to_vec_pretty(&bad_spike).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-spike"));
+    assert!(!res.status.success(), "spike violations must fail");
+    let err_spike = String::from_utf8_lossy(&res.stderr);
+    assert!(err_spike.contains("total.p99_us"), "{err_spike}");
+    assert!(err_spike.contains("dominant `wait`"), "{err_spike}");
+    assert!(err_spike.contains("spike_count"), "{err_spike}");
+    assert!(
+        err_spike.contains("worst_frame.unaccounted_us"),
+        "{err_spike}"
+    );
+
+    // 3. Fail-closed on non-monotonic latency window.
+    let mut bad_win = good_prof.clone();
+    bad_win["total"]["p99_us"] = serde_json::json!(25000);
+    std::fs::write(
+        files_dir.join("stage-profiler.json"),
+        serde_json::to_vec_pretty(&bad_win).expect("s"),
+    )
+    .expect("w");
+    let res = run(&root.join("store-win"));
+    assert!(!res.status.success(), "non-monotonic window must fail");
+    assert!(
+        String::from_utf8_lossy(&res.stderr).contains("not monotonic"),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    // 4. Fail-closed on forbidden `min` key.
+    let mut bad_min = good_prof;
+    bad_min["total"]["min_us"] = serde_json::json!(9000);
+    std::fs::write(
+        files_dir.join("stage-profiler.json"),
         serde_json::to_vec_pretty(&bad_min).expect("s"),
     )
     .expect("w");

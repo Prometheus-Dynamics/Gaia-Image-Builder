@@ -89,6 +89,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-power-rails-gate-verify",
     "gaia.mcu-quad-stability-gate",
     "gaia.mcu-quad-stability-gate-verify",
+    "gaia.mcu-stage-profiler-gate",
+    "gaia.mcu-stage-profiler-gate-verify",
     "gaia.mcu-thermal-power-gate",
     "gaia.mcu-thermal-power-gate-verify",
     "gaia.mcu-watchdog-gate",
@@ -2585,6 +2587,98 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                 "missing boolean `verified` field".into(),
             ),
         },
+        "gaia.mcu-stage-profiler-gate" => match (
+            val.get("pass").and_then(Value::as_bool),
+            val.get("verified").and_then(Value::as_bool),
+        ) {
+            (Some(true), Some(true)) => {
+                let p99 = val
+                    .get("worst_total_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let max = val
+                    .get("worst_total_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let spikes = val
+                    .get("total_spike_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let dom = val
+                    .get("worst_dominant_stage")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("none");
+                let share = val
+                    .get("worst_dominant_share_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    PolicyGateStatus::Pass,
+                    format!(
+                        "p99 {}, max {}, dom {dom} {}, {spikes} spikes",
+                        crate::mcu_link_health_gate::fmt_rtt_compact(p99),
+                        crate::mcu_link_health_gate::fmt_rtt_compact(max),
+                        crate::mcu_stage_profiler_gate::fmt_share_permille_pct(share)
+                    ),
+                )
+            }
+            (Some(false), _) | (_, Some(false)) => {
+                let viols = val
+                    .get("violations")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (
+                    PolicyGateStatus::Fail,
+                    format!("pass/verified=false ({viols} violation(s))"),
+                )
+            }
+            _ => (
+                PolicyGateStatus::Fail,
+                "missing boolean `pass` / `verified` field".into(),
+            ),
+        },
+        "gaia.mcu-stage-profiler-gate-verify" => {
+            match val.get("verified").and_then(Value::as_bool) {
+                Some(true) => {
+                    let p99 = val
+                        .get("worst_total_p99_us")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let max = val
+                        .get("worst_total_max_us")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let spikes = val
+                        .get("total_spike_count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let dom = val
+                        .get("worst_dominant_stage")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("none");
+                    let share = val
+                        .get("worst_dominant_share_permille")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    (
+                        PolicyGateStatus::Pass,
+                        format!(
+                            "verified p99 {}, max {}, dom {dom} {}, {spikes} spikes",
+                            crate::mcu_link_health_gate::fmt_rtt_compact(p99),
+                            crate::mcu_link_health_gate::fmt_rtt_compact(max),
+                            crate::mcu_stage_profiler_gate::fmt_share_permille_pct(share)
+                        ),
+                    )
+                }
+                Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                None => (
+                    PolicyGateStatus::Fail,
+                    "missing boolean `verified` field".into(),
+                ),
+            }
+        }
         "gaia.boot-health-pack" => match (
             val.get("pass").and_then(Value::as_bool),
             val.get("verified").and_then(Value::as_bool),

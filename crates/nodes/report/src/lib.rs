@@ -49,6 +49,7 @@ mod mcu_optics_gate;
 mod mcu_ota_rollout_gate;
 mod mcu_power_rails_gate;
 mod mcu_quad_stability_gate;
+mod mcu_stage_profiler_gate;
 mod mcu_thermal_power_gate;
 mod mcu_watchdog_gate;
 mod model;
@@ -278,6 +279,15 @@ pub use mcu_quad_stability_gate::{
     reject_quad_forbidden_min_keys, render_mcu_quad_stability_gate_markdown,
     report_mcu_quad_stability_gate, verify_mcu_quad_stability_gate_bytes,
 };
+pub use mcu_stage_profiler_gate::{
+    MCU_STAGE_PROFILER_GATE_FORMAT, MCU_STAGE_PROFILER_GATE_VERIFY_FORMAT,
+    MCU_STAGE_PROFILER_GATE_VERIFY_VERSION, MCU_STAGE_PROFILER_GATE_VERSION, McuStageProfileEntry,
+    McuStageProfilerCeilings, McuStageProfilerGateReport, McuStageProfilerGateVerifyReport,
+    McuStageProfilerRow, McuWorstFrameProfile, StageProfilerWindowUs, WorstFrameStageSample,
+    check_mcu_stage_profiler_gate, evaluate_mcu_stage_profiler_gate, fmt_share_permille_pct,
+    reject_stage_profiler_forbidden_min_keys, render_mcu_stage_profiler_gate_markdown,
+    report_mcu_stage_profiler_gate, verify_mcu_stage_profiler_gate_bytes,
+};
 pub use mcu_thermal_power_gate::{
     MCU_THERMAL_POWER_GATE_FORMAT, MCU_THERMAL_POWER_GATE_VERIFY_FORMAT,
     MCU_THERMAL_POWER_GATE_VERIFY_VERSION, MCU_THERMAL_POWER_GATE_VERSION, McuThermalPowerCeilings,
@@ -390,7 +400,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 68] = [
+pub const NODES: [&NodeRecord; 70] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -450,6 +460,8 @@ pub const NODES: [&NodeRecord; 68] = [
     &mcu_power_rails_gate::CHECK_MCU_POWER_RAILS_GATE_NODE,
     &mcu_quad_stability_gate::REPORT_MCU_QUAD_STABILITY_GATE_NODE,
     &mcu_quad_stability_gate::CHECK_MCU_QUAD_STABILITY_GATE_NODE,
+    &mcu_stage_profiler_gate::REPORT_MCU_STAGE_PROFILER_GATE_NODE,
+    &mcu_stage_profiler_gate::CHECK_MCU_STAGE_PROFILER_GATE_NODE,
     &mcu_thermal_power_gate::REPORT_MCU_THERMAL_POWER_GATE_NODE,
     &mcu_thermal_power_gate::CHECK_MCU_THERMAL_POWER_GATE_NODE,
     &mcu_watchdog_gate::REPORT_MCU_WATCHDOG_GATE_NODE,

@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 32;
+const RECIPE_VERSION: u32 = 33;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -227,6 +227,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_calib_session_gate: Option<&'a Value>,
     pub mcu_power_rails_gate: Option<&'a Value>,
     pub mcu_fleet_peers_gate: Option<&'a Value>,
+    pub mcu_stage_profiler_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -1082,6 +1083,43 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">PEERS: {txt} ({online} online, {deg} deg, coord {coords}/{targets}, RTT p99 {}, {})</span> ",
             escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(rtt_p99)),
             escape_html(&crate::mcu_thermal_power_gate::fmt_temp_c_x10_1dp(tmax))
+        );
+    }
+    if let Some(sp) = inputs.mcu_stage_profiler_gate {
+        let ok = sp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && sp.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let p99 = sp
+            .get("worst_total_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max = sp
+            .get("worst_total_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spikes = sp
+            .get("total_spike_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dom = sp
+            .get("worst_dominant_stage")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("none");
+        let share = sp
+            .get("worst_dominant_share_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">STAGES: {txt} (p99 {}, max {}, dom {} {}, {spikes} spikes)</span> ",
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(p99)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(max)),
+            escape_html(dom),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                share
+            ))
         );
     }
     out.push_str("</div></header>\n");
@@ -4922,6 +4960,177 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6ai) Multi-Stage Pipeline Latency Profiler & Spike Attribution Gate
+    if let Some(sp) = inputs.mcu_stage_profiler_gate {
+        let ok = sp.get("pass").and_then(Value::as_bool).unwrap_or(false)
+            && sp.get("verified").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let tcount = sp.get("target_count").and_then(Value::as_u64).unwrap_or(0);
+        let p99 = sp
+            .get("worst_total_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let max = sp
+            .get("worst_total_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let lt_max = sp
+            .get("worst_lifetime_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spikes = sp
+            .get("total_spike_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let unacc = sp
+            .get("worst_unaccounted_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dom = sp
+            .get("worst_dominant_stage")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("none");
+        let dom_us = sp
+            .get("worst_dominant_stage_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let dom_share = sp
+            .get("worst_dominant_share_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n<h2>Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate (<code>gaia.mcu-stage-profiler-gate</code> v1)</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> &nbsp; Targets: <code>{tcount}</code> &nbsp; Worst P99 / MAX / Lifetime MAX: <code>{} / {} / {}</code> &nbsp; Worst-Frame Dominant Stage: <code>{}</code> (<code>{}</code>, {}) &nbsp; Spikes: <code>{spikes}</code> &nbsp; Unaccounted: <code>{}</code></p>",
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(p99)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(max)),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(lt_max)),
+            escape_html(dom),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(dom_us)),
+            escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                dom_share
+            )),
+            escape_html(&crate::mcu_link_health_gate::fmt_rtt_compact(unacc))
+        );
+        if let Some(targets) = sp.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th class=\"num\">Total AVG / P50 / P90 / P99 / MAX (us)</th><th class=\"num\">Lifetime MAX</th><th class=\"num\">Spikes (Thresh)</th><th>Worst Frame</th><th>Dominant Stage</th><th class=\"num\">Unaccounted (us)</th><th>Status</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let tot = row.get("total");
+                let avg = tot
+                    .and_then(|t| t.get("avg_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rp50 = tot
+                    .and_then(|t| t.get("p50_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rp90 = tot
+                    .and_then(|t| t.get("p90_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rp99 = tot
+                    .and_then(|t| t.get("p99_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rmax = tot
+                    .and_then(|t| t.get("max_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rlt = tot
+                    .and_then(|t| t.get("lifetime_max_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(rmax);
+                let rspikes = row.get("spike_count").and_then(Value::as_u64).unwrap_or(0);
+                let rthresh = row
+                    .get("spike_threshold_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let wf = row.get("worst_frame");
+                let wf_idx = wf
+                    .and_then(|w| w.get("frame_idx"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let wf_tot = wf
+                    .and_then(|w| w.get("total_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rdom = wf
+                    .and_then(|w| w.get("dominant_stage"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("none");
+                let rdom_us = wf
+                    .and_then(|w| w.get("dominant_stage_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rdom_share = wf
+                    .and_then(|w| w.get("dominant_share_permille"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let runacc = wf
+                    .and_then(|w| w.get("unaccounted_us"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let rok = row.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let rcls = if rok { "pass" } else { "fail" };
+                let rtxt = if rok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td class=\"num\">{avg} / {rp50} / {rp90} / {rp99} / {rmax}</td><td class=\"num\">{rlt}</td><td class=\"num\">{rspikes} ({rthresh} us)</td><td>#{wf_idx} ({wf_tot} us)</td><td><code>{}</code> ({rdom_us} us, {})</td><td class=\"num\">{runacc}</td><td><span class=\"pill {rcls}\">{rtxt}</span></td></tr>",
+                    escape_html(label),
+                    escape_html(rdom),
+                    escape_html(&crate::mcu_stage_profiler_gate::fmt_share_permille_pct(
+                        rdom_share
+                    ))
+                );
+            }
+            out.push_str("</tbody></table>\n");
+
+            out.push_str("<table><thead><tr><th>Target</th><th>Stage</th><th class=\"num\">AVG (us)</th><th class=\"num\">P50 (us)</th><th class=\"num\">P90 (us)</th><th class=\"num\">P99 (us)</th><th class=\"num\">MAX (us)</th><th class=\"num\">Lifetime MAX (us)</th><th class=\"num\">Worst Frame (us)</th></tr></thead><tbody>\n");
+            for row in targets {
+                let label = row.get("label").and_then(Value::as_str).unwrap_or("?");
+                let mut wf_by_tag: BTreeMap<&str, u64> = BTreeMap::new();
+                if let Some(wf_stages) = row
+                    .get("worst_frame")
+                    .and_then(|w| w.get("stage_us"))
+                    .and_then(Value::as_array)
+                {
+                    for s in wf_stages {
+                        if let Some(tag) = s.get("tag").and_then(Value::as_str) {
+                            wf_by_tag.insert(tag, s.get("us").and_then(Value::as_u64).unwrap_or(0));
+                        }
+                    }
+                }
+                if let Some(stages) = row.get("stages").and_then(Value::as_array) {
+                    for st in stages {
+                        let tag = st.get("tag").and_then(Value::as_str).unwrap_or("?");
+                        let savg = st.get("avg_us").and_then(Value::as_u64).unwrap_or(0);
+                        let sp50 = st.get("p50_us").and_then(Value::as_u64).unwrap_or(0);
+                        let sp90 = st.get("p90_us").and_then(Value::as_u64).unwrap_or(0);
+                        let sp99 = st.get("p99_us").and_then(Value::as_u64).unwrap_or(0);
+                        let smax = st.get("max_us").and_then(Value::as_u64).unwrap_or(0);
+                        let slt = st
+                            .get("lifetime_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(smax);
+                        let swf = wf_by_tag.get(tag).copied().unwrap_or(0);
+                        let _ = writeln!(
+                            out,
+                            "<tr><td><code>{}</code></td><td><code>{}</code></td><td class=\"num\">{savg}</td><td class=\"num\">{sp50}</td><td class=\"num\">{sp90}</td><td class=\"num\">{sp99}</td><td class=\"num\">{smax}</td><td class=\"num\">{slt}</td><td class=\"num\">{swf}</td></tr>",
+                            escape_html(label),
+                            escape_html(tag)
+                        );
+                    }
+                }
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -4991,7 +5200,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_alert_gate,
         mcu_calib_session_gate,
         mcu_power_rails_gate,
-        mcu_fleet_peers_gate
+        mcu_fleet_peers_gate,
+        mcu_stage_profiler_gate
     ),
     outputs(html)
 )]
@@ -5039,6 +5249,7 @@ pub fn report_release_html(
     mcu_calib_session_gate: Option<&Artifact>,
     mcu_power_rails_gate: Option<&Artifact>,
     mcu_fleet_peers_gate: Option<&Artifact>,
+    mcu_stage_profiler_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -5096,6 +5307,7 @@ pub fn report_release_html(
     let calib_session_obj = opt_obj("mcu_calib_session_gate", mcu_calib_session_gate)?;
     let power_rails_obj = opt_obj("mcu_power_rails_gate", mcu_power_rails_gate)?;
     let fleet_peers_obj = opt_obj("mcu_fleet_peers_gate", mcu_fleet_peers_gate)?;
+    let stage_prof_obj = opt_obj("mcu_stage_profiler_gate", mcu_stage_profiler_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -5217,6 +5429,9 @@ pub fn report_release_html(
     }
     if let Some(o) = fleet_peers_obj {
         key = key.input("mcu_fleet_peers_gate", o.digest);
+    }
+    if let Some(o) = stage_prof_obj {
+        key = key.input("mcu_stage_profiler_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -5845,6 +6060,15 @@ pub fn report_release_html(
                 crate::mcu_fleet_peers_gate::reject_fleet_peers_forbidden_min_keys(fp, "")
                     .map_err(fail)?;
             }
+            let stage_prof_val = load_checked_json(
+                "mcu_stage_profiler_gate",
+                stage_prof_obj,
+                "gaia.mcu-stage-profiler-gate",
+            )?;
+            if let Some(ref sp) = stage_prof_val {
+                crate::mcu_stage_profiler_gate::reject_stage_profiler_forbidden_min_keys(sp, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -5898,6 +6122,7 @@ pub fn report_release_html(
                 mcu_calib_session_gate: calib_session_val.as_ref(),
                 mcu_power_rails_gate: power_rails_val.as_ref(),
                 mcu_fleet_peers_gate: fleet_peers_val.as_ref(),
+                mcu_stage_profiler_gate: stage_prof_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -6860,6 +7085,54 @@ mod tests {
                 )
                 .expect("fleet peers json"),
             ),
+            mcu_stage_profiler_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-stage-profiler-gate",
+                        "version": 1,
+                        "product": "demo",
+                        "pass": true,
+                        "passed": true,
+                        "verified": true,
+                        "target_count": 1,
+                        "passed_targets": 1,
+                        "failed_targets": 0,
+                        "worst_total_p99_us": 18500,
+                        "worst_total_max_us": 21200,
+                        "worst_lifetime_max_us": 22400,
+                        "total_spike_count": 0,
+                        "worst_unaccounted_us": 600,
+                        "worst_dominant_stage": "det",
+                        "worst_dominant_stage_us": 13000,
+                        "worst_dominant_share_permille": 613,
+                        "targets": [{
+                            "label": "pipeline",
+                            "total": { "avg_us": 17400, "p50_us": 17100, "p90_us": 18000, "p99_us": 18500, "max_us": 21200, "lifetime_max_us": 22400 },
+                            "spike_threshold_us": 40000,
+                            "spike_count": 0,
+                            "stage_count": 2,
+                            "stages": [
+                                { "tag": "wait", "avg_us": 1400, "p50_us": 1300, "p90_us": 1800, "p99_us": 2000, "max_us": 2400, "lifetime_max_us": 2600 },
+                                { "tag": "det", "avg_us": 11200, "p50_us": 11000, "p90_us": 12100, "p99_us": 12600, "max_us": 13200, "lifetime_max_us": 13800 }
+                            ],
+                            "worst_frame": {
+                                "frame_idx": 84,
+                                "total_us": 21200,
+                                "dominant_stage": "det",
+                                "dominant_stage_us": 13000,
+                                "dominant_share_permille": 613,
+                                "unaccounted_us": 600,
+                                "stage_us": [
+                                    { "tag": "wait", "us": 2200 },
+                                    { "tag": "det", "us": 13000 }
+                                ]
+                            },
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("stage profiler json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -6893,6 +7166,10 @@ mod tests {
         assert!(html.contains("CALIB-SES: PASS (32/48 cells, 30 shots, RMS 0.210px, MAX 0.540px)"));
         assert!(html.contains("RAILS: PASS (4120mW, PoE 31.8%, 0 faulted, 0 bo)"));
         assert!(html.contains("PEERS: PASS (3 online, 0 deg, coord 1/1, RTT p99 3.4ms, 59.5C)"));
+        assert!(html.contains("STAGES: PASS (p99 18.5ms, max 21.2ms, dom det 61.3%, 0 spikes)"));
+        assert!(
+            html.contains("Multi-Stage Pipeline Latency Profiler &amp; Spike Attribution Gate")
+        );
         assert!(html.contains("Multi-MCU Fleet Peer Health, Coordinator &amp; RTT Gate"));
         assert!(html.contains("Multi-Rail Power, Brownout &amp; PoE Budget Readiness Gate"));
         assert!(
@@ -7058,6 +7335,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
