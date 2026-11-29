@@ -192,7 +192,9 @@ impl Subdir {
 /// `targets`). The lock pins
 /// the repository's commit; `subdir` is not in the lock. An `image` may name
 /// its digest as `reference@sha256:<64 hex>`, which the lock then records
-/// without asking the registry.
+/// without asking the registry. An `image` may instead be built from a
+/// Dockerfile in the description's repository, `image = { dockerfile,
+/// context, args }`: see [`Source::Dockerfile`].
 ///
 /// A `rust` source is a Rust toolchain release, `rust = "1.99.0"`, with the
 /// target triples whose standard library a build needs, `targets =
@@ -214,6 +216,18 @@ pub enum Source {
     Image {
         reference: String,
         platform: ImagePlatform,
+    },
+    /// An image built from a Dockerfile, for the machine running the build:
+    /// `image = { dockerfile = "docker/build/Dockerfile", context =
+    /// "docker/build" }` (the context defaults to the Dockerfile's
+    /// directory), with optional `args`. The lock records `digest`, the
+    /// digest of its build inputs, taken when its file is read; see the
+    /// module `dockerfile`'s rules.
+    Dockerfile {
+        dockerfile: RelPath,
+        context: RelPath,
+        args: BTreeMap<String, String>,
+        digest: String,
     },
     Path {
         path: RelPath,
@@ -317,7 +331,7 @@ struct SourceText {
     reference: Option<String>,
     download: Option<String>,
     #[serde(default, deserialize_with = "image_text")]
-    image: Option<String>,
+    image: Option<ImageText>,
     platform: Option<ImagePlatform>,
     path: Option<RelPath>,
     subdir: Option<Subdir>,
@@ -325,26 +339,44 @@ struct SourceText {
     targets: Option<Vec<String>>,
 }
 
+/// An `image` as written: a reference, or a Dockerfile to build.
+enum ImageText {
+    Reference(String),
+    Build(crate::dockerfile::BuildText),
+}
+
 /// An image written as `reference`, or `reference@sha256:<64 lowercase hex>`
 /// to name its manifest digest. Anything after `@` must be that digest, so
-/// a malformed one is refused at `sources.<name>.image`.
-fn image_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    let Some(text) = Option::<String>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-    if let Some((_, digest)) = text.split_once('@') {
-        let hex = digest.strip_prefix("sha256:").unwrap_or_default();
-        let valid = hex.len() == 64
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if !valid {
-            return Err(de::Error::custom(format!(
-                "`{digest}` is not a digest; write `@sha256:` and 64 lowercase hex digits, or leave the `@` part out"
-            )));
+/// a malformed one is refused at `sources.<name>.image`. A table is a
+/// Dockerfile to build.
+fn image_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ImageText>, D::Error> {
+    struct Visit;
+    impl<'de> de::Visitor<'de> for Visit {
+        type Value = ImageText;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an image reference, or a table `{ dockerfile = \"…\", context = \"…\" }`")
+        }
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<ImageText, E> {
+            if let Some((_, digest)) = text.split_once('@') {
+                let hex = digest.strip_prefix("sha256:").unwrap_or_default();
+                let valid = hex.len() == 64
+                    && hex
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !valid {
+                    return Err(E::custom(format!(
+                        "`{digest}` is not a digest; write `@sha256:` and 64 lowercase hex digits, or leave the `@` part out"
+                    )));
+                }
+            }
+            Ok(ImageText::Reference(text.to_string()))
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<ImageText, A::Error> {
+            Deserialize::deserialize(de::value::MapAccessDeserializer::new(map))
+                .map(ImageText::Build)
         }
     }
-    Ok(Some(text))
+    deserializer.deserialize_any(Visit).map(Some)
 }
 
 impl TryFrom<SourceText> for Source {
@@ -389,10 +421,16 @@ impl TryFrom<SourceText> for Source {
                 subdir: text.subdir,
             },
             (None, Some(url), None, None) => Self::Download { url },
-            (None, None, Some(reference), None) => Self::Image {
+            (None, None, Some(ImageText::Reference(reference)), None) => Self::Image {
                 reference,
                 platform: text.platform.unwrap_or_default(),
             },
+            (None, None, Some(ImageText::Build(build)), None) => {
+                if text.platform == Some(ImagePlatform::Target) {
+                    return Err("an image built from a Dockerfile is built for the machine running the build: write `platform = \"host\"`, or leave it out".into());
+                }
+                build.into_source()
+            }
             (None, None, None, Some(path)) => Self::Path { path },
             (None, None, None, None) => {
                 return Err(
@@ -404,7 +442,7 @@ impl TryFrom<SourceText> for Source {
         if has_ref && !matches!(source, Self::Git { .. }) {
             return Err("only a git source has a `ref`".into());
         }
-        if has_platform && !matches!(source, Self::Image { .. }) {
+        if has_platform && !matches!(source, Self::Image { .. } | Self::Dockerfile { .. }) {
             return Err("only an image source has a `platform`".into());
         }
         if has_subdir && !matches!(source, Self::Git { .. }) {
@@ -445,6 +483,12 @@ impl Source {
             Self::Image { reference, .. } => Want::Image {
                 reference: reference.clone(),
             },
+            Self::Dockerfile {
+                dockerfile, digest, ..
+            } => Want::Dockerfile {
+                path: dockerfile.path().display().to_string(),
+                digest: digest.clone(),
+            },
             Self::Path { path } => Want::Tree {
                 path: path.0.display().to_string(),
             },
@@ -453,8 +497,17 @@ impl Source {
     }
 
     pub(crate) fn resolve(&mut self, dir: &Path) {
-        if let Self::Path { path } = self {
-            path.resolve(dir);
+        match self {
+            Self::Path { path } => path.resolve(dir),
+            Self::Dockerfile {
+                dockerfile,
+                context,
+                ..
+            } => {
+                dockerfile.resolve(dir);
+                context.resolve(dir);
+            }
+            _ => {}
         }
     }
 }

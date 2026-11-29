@@ -57,6 +57,10 @@ pub enum Entry {
     /// A product file another product extends, by the digest of its
     /// description files (see `gaia_describe::Base`).
     Product { path: String, digest: String },
+    /// A container image built from a Dockerfile, by the digest of its
+    /// build inputs (see `gaia_describe::Source::Dockerfile`): the path is
+    /// the Dockerfile's.
+    Dockerfile { path: String, digest: String },
 }
 
 impl Entry {
@@ -67,6 +71,7 @@ impl Entry {
             Self::Image { .. } => "image",
             Self::Tree { .. } => "tree",
             Self::Product { .. } => "product",
+            Self::Dockerfile { .. } => "dockerfile",
         }
     }
 
@@ -77,7 +82,8 @@ impl Entry {
             Self::Download { digest, .. }
             | Self::Image { digest, .. }
             | Self::Tree { digest, .. }
-            | Self::Product { digest, .. } => digest,
+            | Self::Product { digest, .. }
+            | Self::Dockerfile { digest, .. } => digest,
         }
     }
 }

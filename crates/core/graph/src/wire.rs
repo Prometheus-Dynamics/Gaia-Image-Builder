@@ -1078,6 +1078,45 @@ fn source_node(
             g.set(node, "credentials", s(""));
             node
         }
+        Source::Dockerfile {
+            dockerfile,
+            context,
+            args,
+            digest,
+        } => {
+            let Entry::Dockerfile { digest: locked, .. } = pinned()? else {
+                return Err(Error::at(
+                    file,
+                    key,
+                    format!("the lock has {lock_name} as another kind"),
+                ));
+            };
+            // The description's inputs are hashed as it is read; the lock
+            // must be for those inputs, not ones since changed.
+            if locked != digest {
+                return Err(Error::at(
+                    file,
+                    format!("{key}.image"),
+                    format!(
+                        "{lock_name}: the lock records build inputs {locked}, and they are now {digest}; run `gaia lock`"
+                    ),
+                ));
+            }
+            let node = g.add("gaia.source.dockerfile", label, file, &key)?;
+            g.set(
+                node,
+                "dockerfile",
+                s(&dockerfile.path().display().to_string()),
+            );
+            g.set(node, "context", s(&context.path().display().to_string()));
+            g.set(
+                node,
+                "args",
+                s(&serde_json::to_string(args).unwrap_or_default()),
+            );
+            g.set(node, "digest", s(digest));
+            node
+        }
         Source::Path { path } => {
             let node = g.add("gaia.source.path", label, file, &key)?;
             g.set(node, "path", s(&path.path().display().to_string()));

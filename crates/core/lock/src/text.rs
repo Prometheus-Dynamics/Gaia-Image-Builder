@@ -40,6 +40,10 @@ enum Raw {
         path: String,
         digest: String,
     },
+    Dockerfile {
+        path: String,
+        digest: String,
+    },
 }
 
 pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
@@ -66,6 +70,7 @@ pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
             Raw::Image { reference, digest } => Entry::Image { reference, digest },
             Raw::Tree { path, digest } => Entry::Tree { path, digest },
             Raw::Product { path, digest } => Entry::Product { path, digest },
+            Raw::Dockerfile { path, digest } => Entry::Dockerfile { path, digest },
         };
         check_resolved(&name, &entry)?;
         lock.entries.insert(name, entry);
@@ -114,9 +119,9 @@ pub(crate) fn render(lock: &Lock) -> String {
             Entry::Image { reference, digest } => {
                 [("reference", reference), ("digest", digest), ("", "")]
             }
-            Entry::Tree { path, digest } | Entry::Product { path, digest } => {
-                [("path", path), ("digest", digest), ("", "")]
-            }
+            Entry::Tree { path, digest }
+            | Entry::Product { path, digest }
+            | Entry::Dockerfile { path, digest } => [("path", path), ("digest", digest), ("", "")],
         };
         for (key, value) in fields.iter().filter(|(key, _)| !key.is_empty()) {
             let _ = writeln!(out, "{key} = {}", quoted(value));

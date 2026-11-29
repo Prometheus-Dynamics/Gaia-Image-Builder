@@ -25,6 +25,7 @@
 mod board;
 mod common;
 mod component;
+mod dockerfile;
 mod error;
 mod product;
 mod read;

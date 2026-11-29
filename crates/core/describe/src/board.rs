@@ -454,6 +454,7 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
         extends.resolve(dir);
     }
     resolve_sources(&mut file.sources, dir);
+    crate::dockerfile::check(path, &mut file.sources)?;
     if let Some(kernel) = &mut file.kernel {
         each(&mut kernel.fragments);
         if let Some(config) = &mut kernel.config {

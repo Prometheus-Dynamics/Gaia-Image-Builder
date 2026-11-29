@@ -26,6 +26,12 @@ pub enum Want {
         path: String,
         digest: String,
     },
+    /// An image built from a Dockerfile: the Dockerfile's path and the
+    /// digest of its build inputs, both known from the descriptions.
+    Dockerfile {
+        path: String,
+        digest: String,
+    },
 }
 
 impl Want {
@@ -43,7 +49,8 @@ impl Want {
             (Self::Download { url }, Entry::Download { url: u, .. }) => redact(url) == *u,
             (Self::Image { reference }, Entry::Image { reference: r, .. }) => reference == r,
             (Self::Tree { path }, Entry::Tree { path: p, .. }) => path == p,
-            (Self::Product { path, digest }, Entry::Product { path: p, digest: d }) => {
+            (Self::Product { path, digest }, Entry::Product { path: p, digest: d })
+            | (Self::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
                 path == p && digest == d
             }
             _ => false,

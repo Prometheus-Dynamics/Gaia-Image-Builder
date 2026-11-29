@@ -20,6 +20,7 @@ const PATH_TOOLS: &[(&str, &str)] = &[
     ("mformat", "mformat"),
     ("mcopy", "mcopy"),
     ("patch", "patch"),
+    ("podman", "podman"),
 ];
 
 pub struct Project {

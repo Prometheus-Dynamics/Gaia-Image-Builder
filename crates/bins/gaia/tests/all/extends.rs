@@ -6,13 +6,13 @@ use crate::recipes::{COMMIT, IMAGE, IMAGE_DIGEST, TOOLS, URL, repo};
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn write(path: &Path, text: &str) {
+pub(crate) fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     std::fs::write(path, text).expect("write");
 }
 
 /// The lock entries of a copy of the test component named `name`.
-fn component_lock(name: &str) -> String {
+pub(crate) fn component_lock(name: &str) -> String {
     let mut lock = format!(
         "[source.\"{name}.src\"]\nkind = \"git\"\nurl = \"{URL}\"\nref = \"master\"\ncommit = \"{COMMIT}\"\n[source.\"{name}.root\"]\nkind = \"image\"\nreference = \"{IMAGE}\"\ndigest = \"{IMAGE_DIGEST}\"\n"
     );
@@ -124,7 +124,7 @@ fn fixture(root: &Path) {
     );
 }
 
-fn gaia(dir: &Path, args: &[&str]) -> Output {
+pub(crate) fn gaia(dir: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_gaia"));
     command
         .args(args)

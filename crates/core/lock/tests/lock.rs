@@ -286,3 +286,39 @@ fn a_base_product_round_trips_and_its_digest_is_checked() {
     let error = check(&read, &want("00")).expect_err("another content");
     assert!(error.to_string().contains("extends.board-base"), "{error}");
 }
+
+/// An image built from a Dockerfile: its Dockerfile's path and the digest
+/// of its build inputs, written and read back the same, and checked.
+#[test]
+fn a_dockerfile_image_round_trips_and_its_digest_is_checked() {
+    let mut lock = Lock::default();
+    let path = "components/app/docker/build/Dockerfile";
+    lock.insert(
+        "app.root",
+        Entry::Dockerfile {
+            path: path.into(),
+            digest: digest("12"),
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"dockerfile\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+    let want = |byte: &str| {
+        vec![(
+            "app.root",
+            Want::Dockerfile {
+                path: path.into(),
+                digest: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("12")).expect("the same inputs");
+    let error = check(&read, &want("34")).expect_err("other inputs");
+    assert!(error.to_string().contains("app.root"), "{error}");
+    assert!(
+        Lock::parse(&text.replace(&digest("12"), "sha256:12")).is_err(),
+        "a digest out of form"
+    );
+}

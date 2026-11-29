@@ -42,6 +42,11 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
             path: path.clone(),
             digest: digest.clone(),
         }),
+        // So is a Dockerfile image's: its build inputs are files here.
+        Want::Dockerfile { path, digest } => Ok(Entry::Dockerfile {
+            path: path.clone(),
+            digest: digest.clone(),
+        }),
     }
 }
 

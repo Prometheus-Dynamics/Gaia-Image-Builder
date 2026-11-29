@@ -12,6 +12,10 @@
 //!   as `extends.<its name>`: its path relative to the product and the
 //!   digest of its description files, so a change to the base is a change
 //!   to the lock.
+//! - An image built from a Dockerfile (`image = { dockerfile, context }`)
+//!   is recorded as kind `dockerfile`: the Dockerfile's path relative to
+//!   the product and the digest of its build inputs. Nothing is asked of a
+//!   registry; a change to an input is a change to the lock.
 //! - Entries no description uses are dropped.
 //!
 //! A git ref resolves to its commit (an annotated tag to the commit it
@@ -85,6 +89,13 @@ pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
             Want::Product { path, digest } => (
                 name,
                 Want::Product {
+                    path: relative(Path::new(&path), base),
+                    digest,
+                },
+            ),
+            Want::Dockerfile { path, digest } => (
+                name,
+                Want::Dockerfile {
                     path: relative(Path::new(&path), base),
                     digest,
                 },
@@ -176,7 +187,8 @@ fn locked_for(entry: &Entry, want: &Want) -> bool {
         (Want::Download { url }, Entry::Download { url: u, .. }) => redact(url) == *u,
         (Want::Image { reference }, Entry::Image { reference: r, .. }) => reference == r,
         (Want::Tree { path }, Entry::Tree { path: p, .. }) => path == p,
-        (Want::Product { path, digest }, Entry::Product { path: p, digest: d }) => {
+        (Want::Product { path, digest }, Entry::Product { path: p, digest: d })
+        | (Want::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
             path == p && digest == d
         }
         _ => false,

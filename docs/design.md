@@ -51,7 +51,9 @@ Four parts. Only the first two are Gaia code.
   service it enables, the users and groups it needs. A library ships nothing
   Gaia-specific (no Gaia files in Lemnos or Orion); its component file lives
   with whoever owns the build config. For the Raze OS that is Atlas: board,
-  components and product together.
+  components and product together. A build's root image is pulled by digest,
+  or built from a Dockerfile in the same repository
+  ([`docs/dockerfile-images.md`](dockerfile-images.md)).
 - **Product file.** Which components go on which boards, which recipe lays out
   the image, and the size budget. It lives in the product's repo. An app
   product extends a board product and writes only what it adds

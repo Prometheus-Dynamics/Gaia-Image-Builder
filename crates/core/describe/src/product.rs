@@ -24,6 +24,7 @@
 use crate::common::{
     RelPath, SizeText, Source, check_rust_sources, check_source, relative, resolve_sources,
 };
+use crate::dockerfile::hex;
 use crate::{Board, Component, Error, read};
 use gaia_lock::Want;
 use serde::{Deserialize, Serialize};
@@ -492,6 +493,7 @@ fn read_chain(path: &Path, chain: &mut Vec<PathBuf>) -> Result<Product, Error> {
     let mut product: Product = read::parse(path, &text)?;
     product.file = path.to_path_buf();
     product.resolve(path.parent().unwrap_or(Path::new("")));
+    crate::dockerfile::check(path, &mut product.sources)?;
     product.check()?;
     Ok(product)
 }
@@ -641,6 +643,7 @@ fn read_extending(path: &Path, text: &str, chain: &mut Vec<PathBuf>) -> Result<P
     }
 
     resolve_sources(&mut file.sources, dir);
+    crate::dockerfile::check(path, &mut file.sources)?;
     for (name, source) in file.sources {
         add_name(&mut product.origins, path, "sources", &name)?;
         product.sources.insert(name, source);
@@ -828,10 +831,6 @@ fn content_digest(base: &Product) -> Result<String, Error> {
     }
     lines.sort();
     Ok(format!("sha256:{}", hex(&Sha256::digest(lines.concat()))))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Each fragment a component of an image gives is a part of a file the

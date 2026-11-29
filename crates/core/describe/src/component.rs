@@ -363,6 +363,7 @@ impl Component {
         component.file = path.to_path_buf();
         let dir = path.parent().unwrap_or(Path::new(""));
         resolve_sources(&mut component.sources, dir);
+        crate::dockerfile::check(path, &mut component.sources)?;
         check_rust_sources(path, &component.sources, true)?;
         if let Some(build) = &component.build {
             check_source(
