@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # shipped-paths-check.sh WORK: builds the release gaia, as shipped
 # (scripts/shipped-flags.sh, --locked), from two cargo homes at two paths,
-# and fails unless the two binaries are the same bytes and neither holds
-# its home's path. WORK is a directory of the caller's own: it holds the
-# homes (the second a copy of the first, reflinked where the disk can) and
-# one target directory, emptied between the builds so that only the home
-# differs. Each build is a whole release build, so this runs by hand, not
-# in the gate.
+# and fails unless the two binaries are the same bytes and neither holds a
+# path of this machine (scripts/shipped-paths-scan.sh, with its home). WORK
+# is a directory of the caller's own: it holds the homes (the second a copy
+# of the first, reflinked where the disk can) and one target directory,
+# emptied between the builds so that only the home differs. Each build is
+# a whole release build, so this runs by hand, not in the gate.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 work=${1:?usage: shipped-paths-check.sh WORK}
@@ -34,9 +34,8 @@ rc=0
 for side in a b; do
   home=$a
   [[ $side == a ]] || home=$b
-  n=$(grep -c -F -- "$home" "$work/gaia-$side" || true)
-  echo "gaia-$side: $n lines with its home's path"
-  [[ $n == 0 ]] || rc=1
+  echo "gaia-$side:"
+  CARGO_HOME=$home CARGO_TARGET_DIR=$target scripts/shipped-paths-scan.sh "$work/gaia-$side" | sed 's/^/  /' || rc=1
 done
 if cmp "$work/gaia-a" "$work/gaia-b"; then
   echo "the two builds are the same bytes"

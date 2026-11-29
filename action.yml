@@ -108,13 +108,18 @@ runs:
       run: |
         set -euo pipefail
         # The committed Cargo.lock, never a fresh resolve (--locked), and no
-        # path of the runner's cargo home in the binary (shipped-flags.sh).
-        CARGO_ENCODED_RUSTFLAGS=$("$ACTION_PATH/scripts/shipped-flags.sh")
-        export CARGO_ENCODED_RUSTFLAGS
+        # path of the runner's cargo home or toolchain in the binary
+        # (shipped-flags.sh, asked where each build runs: its rustc is the
+        # one whose sources are mapped).
+        flags="$ACTION_PATH/scripts/shipped-flags.sh"
+        # Assigned on its own, so a failure of the script stops the step.
         if [[ -n "$GAIA_REF" ]]; then
-          cargo install --locked --git https://github.com/Prometheus-Dynamics/Gaia-Image-Builder --rev "$GAIA_REF" gaia
+          encoded=$("$flags")
+          CARGO_ENCODED_RUSTFLAGS=$encoded \
+            cargo install --locked --git https://github.com/Prometheus-Dynamics/Gaia-Image-Builder --rev "$GAIA_REF" gaia
         else
-          (cd "$ACTION_PATH" && rustup show active-toolchain >/dev/null && cargo install --locked --path crates/bins/gaia)
+          (cd "$ACTION_PATH" && rustup show active-toolchain >/dev/null && encoded=$("$flags") &&
+            CARGO_ENCODED_RUSTFLAGS=$encoded cargo install --locked --path crates/bins/gaia)
         fi
 
     - name: Restore the content store
