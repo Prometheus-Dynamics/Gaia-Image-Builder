@@ -171,8 +171,9 @@ fn podman() -> Option<&'static str> {
 
 /// A checkout under `root`: an app product in `products/app` extending
 /// `products/base`, whose component `c` (in `components/c`) has its root
-/// built from `docker/build/Dockerfile` with the context `docker/build`,
-/// both relative to the component's file.
+/// built from the checkout's `docker/build/Dockerfile` with the context
+/// `docker/build`, both written relative to the component's file
+/// (`../../docker/build`).
 fn nested(root: &Path) {
     std::fs::create_dir_all(root.join(".git")).expect("mkdir");
     write(
@@ -181,14 +182,14 @@ fn nested(root: &Path) {
     );
     write(
         &root.join("components/c/component.toml"),
-        "version = 1\nname = \"c\"\n[sources.src]\npath = \"src\"\n[sources.root]\nimage = { dockerfile = \"docker/build/Dockerfile\", context = \"docker/build\" }\n[build]\nbuilder = \"make\"\nsource = \"src\"\n",
+        "version = 1\nname = \"c\"\n[sources.src]\npath = \"src\"\n[sources.root]\nimage = { dockerfile = \"../../docker/build/Dockerfile\", context = \"../../docker/build\" }\n[build]\nbuilder = \"make\"\nsource = \"src\"\n",
     );
     write(&root.join("components/c/src/Makefile"), "all:\n");
     write(
-        &root.join("components/c/docker/build/Dockerfile"),
+        &root.join("docker/build/Dockerfile"),
         "FROM scratch\nCOPY hello /etc/hello\n",
     );
-    write(&root.join("components/c/docker/build/hello"), "hello\n");
+    write(&root.join("docker/build/hello"), "hello\n");
     write(
         &root.join("recipes/tarball.toml"),
         "version = 1\nname = \"tarball\"\n[stages]\ntar = \"gaia.compress.tar\"\n[inputs]\nbuild = [\"tar.tree\"]\n[outputs]\ntar = \"tar.archive\"\n",
@@ -217,8 +218,9 @@ fn a_relative_context_is_found_from_its_file_through_extends() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("checkout");
     nested(&root);
-    let product = "products/app/product.toml";
-    let out = gaia(&root, &["lock", product]);
+    // Run from the checkout's parent, the product named through it.
+    let product = "checkout/products/app/product.toml";
+    let out = gaia(dir.path(), &["lock", product]);
     assert!(
         out.status.success(),
         "{}",
@@ -226,7 +228,7 @@ fn a_relative_context_is_found_from_its_file_through_extends() {
     );
     let lock = std::fs::read_to_string(root.join("products/app/gaia.lock")).expect("lock");
     assert!(
-        lock.contains("path = \"../../components/c/docker/build/Dockerfile\""),
+        lock.contains("path = \"../../docker/build/Dockerfile\""),
         "relative to the lock: {lock}"
     );
     assert!(
@@ -234,14 +236,13 @@ fn a_relative_context_is_found_from_its_file_through_extends() {
         "no machine path: {lock}"
     );
 
-    // Built from the checkout's top, the product named relative to it.
     let out = gaia(
-        &root,
+        dir.path(),
         &[
             "build",
             product,
             "--recipes",
-            "recipes",
+            "checkout/recipes",
             "--until",
             "c.root",
         ],
@@ -256,6 +257,7 @@ fn a_relative_context_is_found_from_its_file_through_extends() {
     let moved = dir.path().join("elsewhere/deeper/checkout");
     std::fs::create_dir_all(moved.parent().expect("parent")).expect("mkdir");
     std::fs::rename(&root, &moved).expect("move");
+    let product = "products/app/product.toml";
     let out = gaia(&moved, &["lock", product, "--check"]);
     assert!(
         out.status.success(),
