@@ -216,6 +216,10 @@ pub enum Source {
         url: String,
         reference: String,
         subdir: Option<Subdir>,
+        /// `objects = true`: a make build also gets the commit's objects, a
+        /// bare repository at `$(DEPS)/<name>.git`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        objects: bool,
     },
     Download {
         url: String,
@@ -342,6 +346,7 @@ struct SourceText {
     platform: Option<ImagePlatform>,
     path: Option<RelPath>,
     subdir: Option<Subdir>,
+    objects: Option<bool>,
     rust: Option<String>,
     targets: Option<Vec<String>>,
 }
@@ -394,6 +399,7 @@ impl TryFrom<SourceText> for Source {
         let has_platform = text.platform.is_some();
         let has_subdir = text.subdir.is_some();
         let has_targets = text.targets.is_some();
+        let has_objects = text.objects.is_some();
         if let Some(version) = text.rust {
             if text.git.is_some()
                 || text.download.is_some()
@@ -402,7 +408,7 @@ impl TryFrom<SourceText> for Source {
             {
                 return Err("only one of `git`, `download`, `image`, `path` and `rust`".into());
             }
-            if has_ref || has_platform || has_subdir {
+            if has_ref || has_platform || has_subdir || has_objects {
                 return Err("a rust source has only `rust` and `targets`".into());
             }
             rust_version(&version)?;
@@ -426,6 +432,7 @@ impl TryFrom<SourceText> for Source {
                     .reference
                     .ok_or("a git source needs `ref`: the tag or branch")?,
                 subdir: text.subdir,
+                objects: text.objects.unwrap_or(false),
             },
             (None, Some(url), None, None) => Self::Download { url },
             (None, None, Some(ImageText::Reference(reference)), None) => Self::Image {
@@ -454,6 +461,9 @@ impl TryFrom<SourceText> for Source {
         }
         if has_subdir && !matches!(source, Self::Git { .. }) {
             return Err("only a git source has a `subdir`".into());
+        }
+        if has_objects && !matches!(source, Self::Git { .. }) {
+            return Err("only a git source has `objects`".into());
         }
         Ok(source)
     }

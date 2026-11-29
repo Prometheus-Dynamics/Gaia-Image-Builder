@@ -903,6 +903,15 @@ fn component_build(
                 dep_names.push(name.clone());
             }
         }
+        // A git source with `objects`: also its commit's objects, a bare
+        // repository at /deps/<name>.git.
+        for (name, source) in &component.sources {
+            if let Source::Git { objects: true, .. } = source {
+                let repo = objects_node(g, component, name, source, lock)?;
+                g.edge((repo, "repo"), (node, &format!("deps{}", dep_names.len())));
+                dep_names.push(format!("{name}.git"));
+            }
+        }
         // The component's prefetch, at /deps/prefetch: its own make step,
         // the one on the network; this build stays offline.
         if word == "build"
@@ -923,6 +932,19 @@ fn component_build(
             dep_names.push("prefetch".into());
         }
         g.set(node, "dep_names", Lit::Str(dep_names.join(" ")));
+    } else if let Some((name, _)) = component
+        .sources
+        .iter()
+        .find(|(_, source)| matches!(source, Source::Git { objects: true, .. }))
+    {
+        return Err(Error::at(
+            file,
+            format!("sources.{name}.objects"),
+            format!(
+                "only a make build reads a source's objects; {} is built by `{}`",
+                component.name, build.builder
+            ),
+        ));
     }
     let mut built_from = None;
     for (source_name, port) in wanted {
@@ -1132,6 +1154,49 @@ fn component_source(
 ) -> Result<u32, Error> {
     let lock_name = format!("{}.{name}", component.name);
     source_node(g, &component.file, name, &lock_name, source, lock, board)
+}
+
+/// A node that gives a git source's commit with everything reachable from
+/// it, as a bare repository: `sources.<name>` with `objects = true`.
+fn objects_node(
+    g: &mut Graph<'_>,
+    component: &Component,
+    name: &str,
+    source: &Source,
+    lock: &Lock,
+) -> Result<u32, Error> {
+    let file = &component.file;
+    let key = format!("sources.{name}");
+    let lock_name = format!("{}.{name}", component.name);
+    let Source::Git { url: described, .. } = source else {
+        return Err(Error::at(file, key, "only a git source has objects"));
+    };
+    let Some(Entry::Git { url, commit, .. }) = lock.get(&lock_name) else {
+        return Err(Error::at(
+            file,
+            key,
+            format!("{lock_name} is not in the lock as a git source; lock it first"),
+        ));
+    };
+    let node = g.add(
+        "gaia.source.git-objects",
+        format!("{lock_name}.objects"),
+        file,
+        &key,
+    )?;
+    let s = |v: &str| Lit::Str(v.to_string());
+    // Fetched from where the checkout is: see `source_node`.
+    if gaia_describe::local_git(described).is_some() {
+        g.set(node, "url", s(described));
+    } else {
+        g.set(node, "url", s(url));
+        if let Some(local) = g.git_local.get(url).filter(|l| !l.is_empty()) {
+            let local: Vec<String> = local.iter().map(|p| p.display().to_string()).collect();
+            g.set(node, "local", s(&local.join("\n")));
+        }
+    }
+    g.set(node, "commit", s(commit));
+    Ok(node)
 }
 
 /// A node that gives one source, written in `file` under `sources.<name>`,

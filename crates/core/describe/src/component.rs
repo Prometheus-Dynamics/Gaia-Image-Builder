@@ -710,6 +710,7 @@ impl Component {
                     url,
                     reference,
                     subdir,
+                    objects,
                 } => {
                     // A repository on this machine by its place relative to
                     // this file, as a path source: the digest holds no path
@@ -719,9 +720,12 @@ impl Component {
                     } else {
                         url.clone()
                     };
+                    // `objects` only when set: a lock taken before it existed
+                    // still matches a source without it.
                     format!(
-                        "git\0{url}\0{reference}\0{}",
-                        subdir.as_ref().map_or("", |s| s.as_str())
+                        "git\0{url}\0{reference}\0{}{}",
+                        subdir.as_ref().map_or("", |s| s.as_str()),
+                        if *objects { "\0objects" } else { "" }
                     )
                 }
                 Source::Download { url } => format!("download\0{url}"),

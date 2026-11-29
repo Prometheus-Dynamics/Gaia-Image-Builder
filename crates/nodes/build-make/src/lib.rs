@@ -10,7 +10,8 @@
 //!   its `make`, compiler and libraries are the ones used, and nothing of
 //!   this machine. No network.
 //! - **The sources:** the build source (with the Makefile) at `/src`, each
-//!   other source at `/deps/<name>`, read-only.
+//!   other source at `/deps/<name>`, read-only. A name may end in `.git`:
+//!   a git source's objects, beside its tree.
 //! - **The Makefile is run** as `make -f /src/Makefile [targets]` in a
 //!   writable, empty `/work/build`. Its environment starts from the image's
 //!   own (`config`, the image's OCI config: its `Env`, pinned by the
@@ -112,8 +113,10 @@ pub fn build_make(
         )));
     }
     for name in &names {
-        let plain = !name.is_empty()
-            && name
+        // A source's objects are bound beside its tree, as `<name>.git`.
+        let base = name.strip_suffix(".git").unwrap_or(name);
+        let plain = !base.is_empty()
+            && base
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
         if !plain {

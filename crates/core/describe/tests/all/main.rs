@@ -8,6 +8,7 @@ mod extends;
 mod flash;
 mod fragments;
 mod inputs;
+mod objects;
 mod patches;
 mod prefetch;
 mod rust_source;

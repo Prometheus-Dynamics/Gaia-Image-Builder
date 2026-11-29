@@ -61,3 +61,54 @@ from any of the 2 places asked:
   /src/photonvision: <what git said>
   https://github.com/org/photonvision.git: <what git said>
 ```
+
+## A source's objects: a repository for the build
+
+A build gets a git source as a tree, with no `.git`. A build that fetches
+the commit itself needs its objects instead. Cargo is one: a git
+dependency in `Cargo.lock`. `objects = true` gives a make build both:
+
+```toml
+[sources.eidos]
+git = "https://github.com/org/eidos.git"
+ref = "main"
+objects = true
+```
+
+- The tree is at `$(DEPS)/eidos` as before. Beside it, at
+  `$(DEPS)/eidos.git` (`/deps/eidos.git`), is a bare repository, read-only.
+  The build source's objects are there too, under its own name.
+- The repository holds the locked commit and everything reachable from it.
+  It has one ref, `refs/heads/locked`, at the commit, and `HEAD` names that
+  ref. It has no tags, no other refs, no hooks, and no objects the commit
+  does not reach. `git fetch file:///deps/eidos.git <commit>` works, and so
+  does a fetch of `HEAD` or of the branches, which is what Cargo asks.
+- It is made fresh for each commit, as one pack, from a cache of whole
+  histories per URL beside the store (`git/<hash>.full.git`). It is never
+  that cache itself, so its content follows from the commit alone. Its key
+  is the commit. Local clones are asked first, as for the tree. A shallow
+  clone has no history to give, and the next place is asked.
+- Only a component's make build (and its prefetch) reads objects. On a
+  board's source, or for another builder, `objects` is refused at
+  `sources.<name>.objects`. Without `objects`, nothing changes: no
+  repository, and the same lock and keys as before.
+
+Cargo's git dependencies, with no network, no credentials and `Cargo.lock`
+unchanged: git's `insteadOf` sends the URL that `Cargo.lock` names to the
+repository.
+
+```make
+FETCH = GIT_CONFIG_COUNT=1 \
+	GIT_CONFIG_KEY_0=url.file://$(DEPS)/eidos.git.insteadOf \
+	GIT_CONFIG_VALUE_0=https://github.com/org/eidos.git \
+	CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_HOME=/work/build/cargo
+
+all:
+	$(FETCH) cargo build --locked --release
+```
+
+Each git dependency is a source with `objects = true` and its own `KEY_n`
+and `VALUE_n`, with `GIT_CONFIG_COUNT` set to how many there are. The
+image needs `git` (Cargo runs it with `CARGO_NET_GIT_FETCH_WITH_CLI`).
+`[patch]` is not needed: it would make the dependencies path packages and
+change the lock.

@@ -455,6 +455,19 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
     }
     resolve_sources(&mut file.sources, dir);
     crate::dockerfile::check(path, &mut file.sources)?;
+    // A source's objects are for a component's make build; a board's
+    // sources are read by Gaia's own steps, as trees.
+    if let Some((name, _)) = file
+        .sources
+        .iter()
+        .find(|(_, source)| matches!(source, Source::Git { objects: true, .. }))
+    {
+        return Err(Error::new(
+            path,
+            format!("sources.{name}.objects"),
+            "only a component's source has `objects`, for its make build",
+        ));
+    }
     if let Some(kernel) = &mut file.kernel {
         each(&mut kernel.fragments);
         if let Some(config) = &mut kernel.config {

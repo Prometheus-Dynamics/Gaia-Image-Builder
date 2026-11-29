@@ -20,6 +20,9 @@ outputs = ["bin/app", "share/app"]
 
 - The source is at `$(SRC)`, every other source of the component (not `root`)
   at `$(DEPS)/<name>`, and the build writes to `$(OUT)`.
+- A git source with `objects = true` is also at `$(DEPS)/<name>.git`, a
+  bare repository of its commit and history, for a build that fetches it
+  itself, such as Cargo (see [git sources](git-sources.md)).
 - The build's environment starts from the root image's own: the `Env` of
   its config, which the image's digest pins (a pulled image's, or one built
   from a Dockerfile, `ENV` lines included). `PATH` is the image's, or

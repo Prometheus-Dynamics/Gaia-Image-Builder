@@ -25,6 +25,9 @@
 //!   left empty, as git leaves it before `submodule update`. A submodule is
 //!   its own source in a description, checked out by its own node and put
 //!   in place by a file tree step.
+//! - **Objects:** [`objects`] (`gaia.source.git-objects`) gives the
+//!   commit with its history instead, as a bare repository with one ref,
+//!   for a build that fetches the commit itself.
 //! - **Modes:** files are `0644`, or `0755` when git marks them executable;
 //!   directories `0755`. The tree's digest does not depend on the umask.
 
@@ -104,7 +107,7 @@ pub fn source(
         .look_up_or_make(
         &[("tree", Path::new("tree"))],
         |work| {
-            fetch(work, git, url, &local, commit, &cache)?;
+            fetch(work, git, url, &local, commit, &cache, true)?;
             // What the tree is read from: the commit's root, or a directory of
             // it. Checked here, where the commit is in the cache.
             let from = match &subdir {
@@ -175,6 +178,7 @@ fn fetch(
     local: &[&str],
     commit: &str,
     cache: &Path,
+    shallow: bool,
 ) -> Result<(), StepError> {
     fs::create_dir_all(cache).map_err(|e| StepError::body(NAME, e))?;
     // One fetch into a cache repository at a time: git's shallow file takes
@@ -214,17 +218,18 @@ fn fetch(
     let mut last_log = None;
     for from in local.iter().copied().chain([url]) {
         let before = git_locks(cache);
-        let fetched = work.run(&git_in(&[
+        let mut args = vec![
             "fetch",
             "--quiet",
             "--no-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
-            "--depth",
-            "1",
-            from,
-            commit,
-        ]));
+        ];
+        if shallow {
+            args.extend(["--depth", "1"]);
+        }
+        args.extend([from, commit]);
+        let fetched = work.run(&git_in(&args));
         match fetched {
             Err(error) => {
                 for lock in git_locks(cache).difference(&before) {
@@ -247,7 +252,11 @@ fn fetch(
                 if there {
                     return Ok(());
                 }
-                tried.push(format!("{from}: the fetch did not bring the commit"));
+                tried.push(if shallow {
+                    format!("{from}: the fetch did not bring the commit")
+                } else {
+                    format!("{from}: the fetch did not bring the commit with its history (a shallow clone has no history to give)")
+                });
             }
         }
     }
@@ -294,6 +303,115 @@ fn git_locks(cache: &Path) -> std::collections::BTreeSet<PathBuf> {
     walk(&cache.join("refs"), true, &mut found);
     found
 }
+
+/// The shared cache of whole histories for `url`, next to its shallow one:
+/// a repository only ever fetched in full, so a commit in it has
+/// everything reachable from it.
+pub fn full_cache_repository(cache: &Path, url: &str) -> PathBuf {
+    cache_repository(cache, url).with_extension("full.git")
+}
+
+/// The ref the objects repository has, the only one: the locked commit.
+pub const LOCKED_REF: &str = "refs/heads/locked";
+
+/// A bare repository of `commit` of `url` and everything reachable from it,
+/// for a build that fetches the commit itself (Cargo's git dependencies).
+///
+/// - **Key:** the commit alone. The repository is made fresh from the
+///   shared cache of whole histories, not that cache itself: its content
+///   follows from the commit, whatever else the cache holds.
+/// - **One ref:** `refs/heads/locked`, which `HEAD` names, at the commit.
+///   No tags, no other refs, no objects the commit does not reach. The
+///   commit can be fetched by its id or by the ref.
+/// - **Local clones first**, as for the checkout. A shallow clone has no
+///   history to give, and is passed over.
+#[node(
+    id = "gaia.source.git-objects",
+    inputs(store, git, url, commit, local),
+    outputs(repo)
+)]
+pub fn objects(
+    store: &str,
+    git: &str,
+    url: &str,
+    commit: &str,
+    local: Option<&String>,
+    cx: &Ctx,
+) -> Result<Tree, StepError> {
+    let local: Vec<&str> = local
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let store = Store::open(store).map_err(StepError::store(OBJECTS))?;
+    let commit = commit.trim();
+    if !is_commit(commit) {
+        return Err(StepError::body(
+            OBJECTS,
+            format!("{url}: `{commit}` is not a full commit id; the lock gives one"),
+        ));
+    }
+    let key = KeyBuilder::new(OBJECTS, 1)
+        .config("commit", commit)
+        .finish();
+    let full = full_cache_repository(&cache_dir(&store), url);
+    let made = Step::new(&store, cx, OBJECTS, key).look_up_or_make(
+        &[("repo", Path::new("repo"))],
+        |work| {
+            fetch(work, git, url, &local, commit, &full, false)?;
+            let repo = work.dir().join("repo");
+            let format = if commit.len() == 64 { "sha256" } else { "sha1" };
+            let plain = |tool: Tool| {
+                tool.env("PATH", "/usr/bin:/bin")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+            };
+            // No template: no hooks, no description, nothing but a repository.
+            work.run(&plain(
+                Tool::new(git)
+                    // Loose refs, a file each, whatever git's own default.
+                    .args(["-c", "init.defaultRefFormat=files"])
+                    .args(["init", "--quiet", "--bare", "--template="])
+                    .arg(format!("--object-format={format}"))
+                    .arg("--initial-branch=locked")
+                    .arg(&repo),
+            ))?;
+            // The commit's closure, one pack, made on one thread so the same
+            // commit gives the same pack.
+            work.run(&plain(
+                Tool::new(git)
+                    .arg("--git-dir")
+                    .arg(&repo)
+                    .args([
+                        "-c",
+                        "pack.threads=1",
+                        "-c",
+                        "transfer.unpackLimit=1",
+                        "fetch",
+                        "--quiet",
+                        "--no-tags",
+                        "--no-write-fetch-head",
+                        "--no-recurse-submodules",
+                    ])
+                    .arg(&full)
+                    .arg(format!("{commit}:{LOCKED_REF}"))
+                    .env("HOME", work_home(&full)),
+            ))?;
+            normalize_modes(&repo).map_err(|e| StepError::body(OBJECTS, e))
+        },
+    )?;
+    Ok(Tree {
+        object: made.outputs["repo"].into(),
+        entries: Vec::new(),
+    })
+}
+
+/// The objects node's id.
+pub const OBJECTS: &str = "gaia.source.git-objects";
 
 /// A read-only git query on the cache: its stdout, or `None` when git fails.
 fn query(git: &str, cache: &Path, args: &[&str]) -> Option<String> {
@@ -365,4 +483,4 @@ fn normalize_modes(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The node, for a registry.
-pub const NODES: [&NodeRecord; 1] = [&SOURCE_NODE];
+pub const NODES: [&NodeRecord; 2] = [&SOURCE_NODE, &OBJECTS_NODE];
