@@ -152,3 +152,124 @@ fn a_dockerfile_root_is_locked_by_its_inputs_and_planned_as_a_build() {
         "{said}"
     );
 }
+
+/// podman, or `None` (a skip) where it is not installed and
+/// `GAIA_REQUIRE_TOOLS` is not set.
+fn podman() -> Option<&'static str> {
+    let found = ["/usr/bin/podman", "/usr/local/bin/podman"]
+        .into_iter()
+        .find(|p| Path::new(p).exists());
+    if found.is_none() {
+        assert!(
+            std::env::var_os("GAIA_REQUIRE_TOOLS").is_none(),
+            "GAIA_REQUIRE_TOOLS is set, and podman is missing"
+        );
+        println!("SKIPPED: podman is not installed");
+    }
+    found
+}
+
+/// A checkout under `root`: an app product in `products/app` extending
+/// `products/base`, whose component `c` (in `components/c`) has its root
+/// built from `docker/build/Dockerfile` with the context `docker/build`,
+/// both relative to the component's file.
+fn nested(root: &Path) {
+    std::fs::create_dir_all(root.join(".git")).expect("mkdir");
+    write(
+        &root.join("boards/pc/board.toml"),
+        "version = 1\nname = \"pc\"\n[target]\narch = \"x86_64\"\nos = \"linux\"\n",
+    );
+    write(
+        &root.join("components/c/component.toml"),
+        "version = 1\nname = \"c\"\n[sources.src]\npath = \"src\"\n[sources.root]\nimage = { dockerfile = \"docker/build/Dockerfile\", context = \"docker/build\" }\n[build]\nbuilder = \"make\"\nsource = \"src\"\n",
+    );
+    write(&root.join("components/c/src/Makefile"), "all:\n");
+    write(
+        &root.join("components/c/docker/build/Dockerfile"),
+        "FROM scratch\nCOPY hello /etc/hello\n",
+    );
+    write(&root.join("components/c/docker/build/hello"), "hello\n");
+    write(
+        &root.join("recipes/tarball.toml"),
+        "version = 1\nname = \"tarball\"\n[stages]\ntar = \"gaia.compress.tar\"\n[inputs]\nbuild = [\"tar.tree\"]\n[outputs]\ntar = \"tar.archive\"\n",
+    );
+    write(
+        &root.join("products/base/product.toml"),
+        "version = 1\nname = \"base\"\n[components]\nc = \"../../components/c/component.toml\"\n[[images]]\nname = \"a\"\nboard = \"../../boards/pc/board.toml\"\ncomponents = [\"c\"]\nrecipe = \"tarball\"\n",
+    );
+    write(
+        &root.join("products/app/product.toml"),
+        "version = 1\nextends = \"../base/product.toml\"\nname = \"app\"\n",
+    );
+    write(&root.join("products/app/gaia.lock"), "version = 1\n");
+}
+
+/// A relative context and Dockerfile resolve from the file that writes
+/// them, wherever gaia runs and through `extends`: podman is given them
+/// where they are (it runs in the step's own directory), the lock records
+/// them relative to the lock, and the inputs' digest is the same from a
+/// checkout somewhere else.
+#[test]
+fn a_relative_context_is_found_from_its_file_through_extends() {
+    let Some(_) = podman() else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("checkout");
+    nested(&root);
+    let product = "products/app/product.toml";
+    let out = gaia(&root, &["lock", product]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lock = std::fs::read_to_string(root.join("products/app/gaia.lock")).expect("lock");
+    assert!(
+        lock.contains("path = \"../../components/c/docker/build/Dockerfile\""),
+        "relative to the lock: {lock}"
+    );
+    assert!(
+        !lock.contains(&root.display().to_string()),
+        "no machine path: {lock}"
+    );
+
+    // Built from the checkout's top, the product named relative to it.
+    let out = gaia(
+        &root,
+        &[
+            "build",
+            product,
+            "--recipes",
+            "recipes",
+            "--until",
+            "c.root",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The same checkout elsewhere: the same lock.
+    let moved = dir.path().join("elsewhere/deeper/checkout");
+    std::fs::create_dir_all(moved.parent().expect("parent")).expect("mkdir");
+    std::fs::rename(&root, &moved).expect("move");
+    let out = gaia(&moved, &["lock", product, "--check"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = gaia(&moved, &["lock", product]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(moved.join("products/app/gaia.lock")).expect("lock"),
+        lock
+    );
+}

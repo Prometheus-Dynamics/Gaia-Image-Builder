@@ -36,6 +36,13 @@ impl RelPath {
         self.0 = normalize(&dir.join(&self.0));
     }
 
+    /// [`RelPath::resolve`], and absolute: for a path a tool reads from
+    /// its own working directory.
+    pub(crate) fn resolve_absolute(&mut self, dir: &Path) {
+        let path = dir.join(&self.0);
+        self.0 = normalize(&std::path::absolute(&path).unwrap_or(path));
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -513,8 +520,11 @@ impl Source {
                 context,
                 ..
             } => {
-                dockerfile.resolve(dir);
-                context.resolve(dir);
+                // Absolute: podman runs in the step's own directory, so a
+                // path relative to where gaia runs would be read from there.
+                // Digests and the lock take them relative again.
+                dockerfile.resolve_absolute(dir);
+                context.resolve_absolute(dir);
             }
             _ => {}
         }
