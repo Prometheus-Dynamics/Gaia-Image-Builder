@@ -88,6 +88,9 @@ objects = true
   that cache itself, so its content follows from the commit alone. Its key
   is the commit. Local clones are asked first, as for the tree. A shallow
   clone has no history to give, and the next place is asked.
+- Gaia's git runs no automatic maintenance or gc (`maintenance.auto`,
+  `gc.auto`), detached or not, in a repository it stores or in a cache:
+  nothing writes there once a step's git has ended.
 - Only a component's make build (and its prefetch) reads objects. On a
   board's source, or for another builder, `objects` is refused at
   `sources.<name>.objects`. Without `objects`, nothing changes: no

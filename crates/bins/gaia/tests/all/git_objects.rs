@@ -337,21 +337,90 @@ fn the_repository_holds_the_locked_commit_its_history_and_one_ref() {
     assert!(!read("objects").contains(&other), "not the other branch");
 
     // In the store: no tag, no hooks, no other ref, nothing but the pack.
-    let repo = made(dir, "gaia.source.git-objects", "repo");
+    assert_only_the_repository(&made(dir, "gaia.source.git-objects", "repo"));
+}
+
+/// The stored repository holds `HEAD`, `config`, the one ref and the
+/// pack: no lock file, no commit-graph, nothing maintenance writes.
+fn assert_only_the_repository(repo: &Path) {
     let mut files: Vec<String> = Vec::new();
-    let mut stack = vec![repo.clone()];
+    let mut stack = vec![repo.to_path_buf()];
     while let Some(at) = stack.pop() {
         for entry in std::fs::read_dir(&at).expect("read") {
             let path = entry.expect("entry").path();
             if path.is_dir() {
                 stack.push(path);
             } else {
-                let name = path.strip_prefix(&repo).expect("inside");
+                let name = path.strip_prefix(repo).expect("inside");
                 files.push(name.display().to_string());
             }
         }
     }
-    files.retain(|f| !f.starts_with("objects/pack/pack-"));
-    files.sort();
-    assert_eq!(files, ["HEAD", "config", "refs/heads/locked"], "{files:?}");
+    assert!(
+        files.iter().all(|f| !f.ends_with(".lock")),
+        "no lock files: {files:?}"
+    );
+    let (packs, mut rest): (Vec<String>, Vec<String>) = files
+        .into_iter()
+        .partition(|f| f.starts_with("objects/pack/pack-"));
+    rest.sort();
+    assert_eq!(rest, ["HEAD", "config", "refs/heads/locked"], "{rest:?}");
+    assert!(
+        packs.iter().any(|f| f.ends_with(".pack")) && packs.iter().any(|f| f.ends_with(".idx")),
+        "one pack: {packs:?}"
+    );
+}
+
+/// git configured, through its environment, to run maintenance after a
+/// fetch in the foreground and always to write a commit-graph: what a
+/// detached `git maintenance run --auto` may do while the store reads the
+/// repository, here every time and before the step ends. The node's git
+/// runs none of it.
+#[test]
+fn the_nodes_git_runs_no_maintenance_in_the_repository_it_stores() {
+    if !available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = dir.path();
+    let (commit, _) = dep_repo(dir);
+    product(
+        dir,
+        &commit,
+        true,
+        "all:\n\tmkdir -p $(OUT)\n\tcat $(DEPS)/dep.git/HEAD > $(OUT)/head\n",
+    );
+    root(&dir.join("components/app/root"), false);
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("sh")
+            .stdout,
+    )
+    .expect("utf-8");
+    let wrapper = dir.join("git-with-maintenance");
+    write(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nexport GIT_CONFIG_COUNT=3\nexport GIT_CONFIG_KEY_0=maintenance.autoDetach GIT_CONFIG_VALUE_0=false\nexport GIT_CONFIG_KEY_1=maintenance.commit-graph.enabled GIT_CONFIG_VALUE_1=true\nexport GIT_CONFIG_KEY_2=maintenance.commit-graph.auto GIT_CONFIG_VALUE_2=-1\nexec {} \"$@\"\n",
+            real.trim()
+        ),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let tool = format!("git={}", wrapper.display());
+    ok(&gaia(dir, &["lock", "product.toml", "--tool", &tool]));
+    ok(&gaia(
+        dir,
+        &[
+            "build",
+            "product.toml",
+            "--until",
+            "app.build",
+            "--tool",
+            &tool,
+        ],
+    ));
+    assert_only_the_repository(&made(dir, "gaia.source.git-objects", "repo"));
 }

@@ -145,7 +145,7 @@ pub fn source(
             fs::create_dir(&tree).map_err(|e| StepError::body(NAME, e))?;
             let index = work.dir().join("index");
             let in_cache = |args: &[&str]| {
-                Tool::new(git)
+                git_tool(git)
                     .arg("--git-dir")
                     .arg(&cache)
                     .arg("--work-tree")
@@ -187,7 +187,7 @@ fn fetch(
         fs::File::create(cache.with_extension("lock")).map_err(|e| StepError::body(NAME, e))?;
     lock.lock().map_err(|e| StepError::body(NAME, e))?;
     let git_in = |args: &[&str]| {
-        Tool::new(git)
+        git_tool(git)
             .arg("--git-dir")
             .arg(cache)
             .args(args)
@@ -372,7 +372,7 @@ pub fn objects(
             };
             // No template: no hooks, no description, nothing but a repository.
             work.run(&plain(
-                Tool::new(git)
+                git_tool(git)
                     // Loose refs, a file each, whatever git's own default.
                     .args(["-c", "init.defaultRefFormat=files"])
                     .args(["init", "--quiet", "--bare", "--template="])
@@ -383,7 +383,7 @@ pub fn objects(
             // The commit's closure, one pack, made on one thread so the same
             // commit gives the same pack.
             work.run(&plain(
-                Tool::new(git)
+                git_tool(git)
                     .arg("--git-dir")
                     .arg(&repo)
                     .args([
@@ -413,9 +413,34 @@ pub fn objects(
 /// The objects node's id.
 pub const OBJECTS: &str = "gaia.source.git-objects";
 
+/// What every git this node runs is given first: no automatic
+/// maintenance or gc, in the foreground or detached. After a fetch, git
+/// runs `git maintenance run --auto --detach`, which outlives the fetch
+/// and takes `objects/maintenance.lock` (and may write commit-graphs or
+/// repack) in the repository while the store reads it, or while another
+/// step fetches from a cache. With these, a step's git leaves no process
+/// behind, and what it stores is what it fetched. Given as `-c`, they win
+/// over any git configuration the environment carries.
+const NO_BACKGROUND: [&str; 8] = [
+    "-c",
+    "maintenance.auto=false",
+    "-c",
+    "maintenance.autoDetach=false",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "gc.autoDetach=false",
+];
+
+/// `git` with [`NO_BACKGROUND`].
+fn git_tool(git: &str) -> Tool {
+    Tool::new(git).args(NO_BACKGROUND)
+}
+
 /// A read-only git query on the cache: its stdout, or `None` when git fails.
 fn query(git: &str, cache: &Path, args: &[&str]) -> Option<String> {
     let output = std::process::Command::new(git)
+        .args(NO_BACKGROUND)
         .arg("--git-dir")
         .arg(cache)
         .args(args)
