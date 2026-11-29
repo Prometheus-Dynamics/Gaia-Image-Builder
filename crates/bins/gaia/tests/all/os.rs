@@ -1435,7 +1435,7 @@ sets = ["bundle.key_id"]
 "#,
     )
     .expect("recipe");
-    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"@out@\"]\noutputs = [\"overlay.dts\"]\n\n[generate.bundle]\nargs = [\"bundle\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--medium\", \"@medium@\", \"--out\", \"@out@\"]\nkey_args = [\"--key-file\", \"@key@\"]\nverify = [\"bundle\", \"--verify\", \"@out@\"]\n\n[generate.data]\nargs = [\"data-partition\", \"--install\", \"@bundle@\", \"--out\", \"@out@\"]\nverify = [\"data-partition\", \"--verify\", \"@out@\"]\n";
+    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"@out@\"]\noutputs = [\"overlay.dts\"]\n\n[generate.bundle]\nargs = [\"bundle\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--medium\", \"@medium@\", \"--out\", \"@out@\"]\nsignature = \"lemnos-slot-bundle\"\nverify = [\"bundle\", \"--verify\", \"@out@\"]\n\n[generate.data]\nargs = [\"data-partition\", \"--install\", \"@bundle@\", \"--out\", \"@out@\"]\nverify = [\"data-partition\", \"--verify\", \"@out@\"]\n";
     let original = std::fs::read_to_string(&component).expect("read");
     std::fs::write(&component, format!("{original}\n{block}")).expect("write");
     let text = std::fs::read_to_string(&board).expect("read");
@@ -1505,20 +1505,77 @@ sets = ["bundle.key_id"]
     assert_eq!(bundle["key_id"]["value"], "ed25519:abc");
     let runs: serde_json::Value =
         serde_json::from_str(bundle["runs"]["value"].as_str().expect("runs")).expect("json");
-    assert_eq!(runs["key_args"][1], "@key@");
+    assert_eq!(runs["signature"], "lemnos-slot-bundle");
     assert_eq!(runs["args"][0], "bundle");
 
     // A name no run may hold, and a component that says nothing of a bundle.
     std::fs::write(
         &component,
-        format!("{original}\n{}", block.replace("\"@key@\"]", "\"@keyz@\"]")),
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "\"--out\", \"@out@\"]\nsignature",
+                "\"--out\", \"@out@\", \"@keyz@\"]\nsignature"
+            )
+        ),
     )
     .expect("write");
     let out = plan(dir.path(), &[]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("generate.bundle.key_args[1]"), "{err}");
+    assert!(err.contains("generate.bundle.args[17]"), "{err}");
     assert!(err.contains("names @keyz@"), "{err}");
+    // A key is never given to a run: `key_args`, and `@key@` in any run,
+    // are refused by name.
+    std::fs::write(
+        &component,
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "signature = \"lemnos-slot-bundle\"",
+                "key_args = [\"--key-file\", \"@key@\"]"
+            )
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("generate.bundle.key_args"), "{err}");
+    assert!(
+        err.contains("a signing key never enters the build's sandbox"),
+        "{err}"
+    );
+    std::fs::write(
+        &component,
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "\"--out\", \"@out@\"]\nsignature",
+                "\"--out\", \"@out@\", \"--key-file\", \"@key@\"]\nsignature"
+            )
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("names @key@"), "{err}");
+    std::fs::write(
+        &component,
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "signature = \"lemnos-slot-bundle\"",
+                "signature = \"minisign\""
+            )
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("generate.bundle.signature"), "{err}");
     let cut = block
         .split("\n[generate.bundle]")
         .next()
@@ -1828,7 +1885,7 @@ fn a_recipe_takes_the_generators_files_by_role() {
     let component = dir
         .path()
         .join("examples/components/hello-rust/component.toml");
-    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"--slot\", \"@slot@\", \"@out@\"]\noutputs = [\"overlay.dts\", \"words\", \"manifest-boot.json\"]\n\n[generate.provides]\nboard-overlay = \"overlay.dts\"\nmanifest-boot = \"manifest-boot.json\"\ncmdline = \"words/cmdline.txt\"\ncmdline-slot = \"words/slot.txt\"\n\n[generate.image]\nfit = [\"part\", \"--min-size\", \"--payload\", \"@payload@\"]\nargs = [\"part\", \"@description@\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--size\", \"@size@\", \"--out\", \"@out@\"]\nverify = [\"part\", \"--verify\", \"@out@\", \"--merge\", \"@tool:merge@\"]\ntools = { merge = \"hello-rust:bin/hello-rust\" }\n\n[generate.bundle]\nargs = [\"bundle\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--payload-out\", \"@payload-out@\", \"--out\", \"@out@\"]\nkey_args = [\"--key-file\", \"@key@\", \"--expect-key-id\", \"@key-id@\"]\nverify = [\"bundle\", \"--verify\", \"@out@\"]\nverify_key_args = [\"--pubkey\", \"@pubkey@\"]\n";
+    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"--slot\", \"@slot@\", \"@out@\"]\noutputs = [\"overlay.dts\", \"words\", \"manifest-boot.json\"]\n\n[generate.provides]\nboard-overlay = \"overlay.dts\"\nmanifest-boot = \"manifest-boot.json\"\ncmdline = \"words/cmdline.txt\"\ncmdline-slot = \"words/slot.txt\"\n\n[generate.image]\nfit = [\"part\", \"--min-size\", \"--payload\", \"@payload@\"]\nargs = [\"part\", \"@description@\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--size\", \"@size@\", \"--out\", \"@out@\"]\nverify = [\"part\", \"--verify\", \"@out@\", \"--merge\", \"@tool:merge@\"]\ntools = { merge = \"hello-rust:bin/hello-rust\" }\n\n[generate.bundle]\nargs = [\"bundle\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--payload-out\", \"@payload-out@\", \"--out\", \"@out@\"]\nsignature = \"lemnos-slot-bundle\"\nverify = [\"bundle\", \"--verify\", \"@out@\"]\nverify_key_args = [\"--pubkey\", \"@pubkey@\"]\n";
     let original = std::fs::read_to_string(&component).expect("read");
     std::fs::write(&component, format!("{original}\n{block}")).expect("write");
     let text = std::fs::read_to_string(&board).expect("read");

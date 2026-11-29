@@ -90,8 +90,9 @@ pub struct Generate {
     pub image: Option<GenerateImage>,
     /// A file that holds the whole slot, which the same tool writes from
     /// the same tree and, where the recipe gives them, the slot's root
-    /// image, its verity table, the image's product and version, and a
-    /// signing key: `[generate.bundle]`.
+    /// image, its verity table and the image's product and version:
+    /// `[generate.bundle]`. With a signing key, Gaia signs what it wrote
+    /// (its `signature`), on this machine: no run is given the key.
     pub bundle: Option<GenerateImage>,
     /// A directory the same tool writes from the slot's bundle (`@bundle@`):
     /// a data partition's contents with the slot installed, in the tool's
@@ -124,11 +125,16 @@ pub struct GenerateImage {
     /// Run last on what was written: a non-zero exit fails the build.
     #[serde(default)]
     pub verify: Vec<String>,
-    /// Added to `args` when the build has a signing key, whose file is
-    /// `@key@`. Without a key they are left out, and what is written is
-    /// unsigned.
-    #[serde(default)]
+    /// Refused when it holds anything: a signing key never enters the
+    /// sandbox, so no run is given one. Kept to say so by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_args: Vec<String>,
+    /// The signature Gaia makes on this machine for what `args` wrote,
+    /// when the build has a signing key: one of
+    /// [`gaia_types::SIGNATURE_FORMATS`]. Without a key, what is written
+    /// is unsigned.
+    #[serde(default)]
+    pub signature: Option<String>,
     /// Added to `verify` when the build has a signing key: `@pubkey@` is
     /// the file of the key's public half.
     #[serde(default)]
@@ -494,11 +500,29 @@ impl Component {
                 ("data", &generate.data),
             ] {
                 let Some(image) = image else { continue };
+                if !image.key_args.is_empty() {
+                    return Err(Error::new(
+                        path,
+                        format!("generate.{table}.key_args"),
+                        "a signing key never enters the build's sandbox, so no run is given one: Gaia signs what the tool wrote, on this machine. Drop `key_args` and name the format, `signature = \"lemnos-slot-bundle\"`",
+                    ));
+                }
+                if let Some(format) = &image.signature
+                    && !gaia_types::SIGNATURE_FORMATS.contains(&format.as_str())
+                {
+                    return Err(Error::new(
+                        path,
+                        format!("generate.{table}.signature"),
+                        format!(
+                            "{format:?} is not a signature Gaia makes; the formats are {}",
+                            gaia_types::SIGNATURE_FORMATS.join(", ")
+                        ),
+                    ));
+                }
                 let runs = [
                     ("fit", &image.fit),
                     ("args", &image.args),
                     ("verify", &image.verify),
-                    ("key_args", &image.key_args),
                     ("verify_key_args", &image.verify_key_args),
                 ];
                 for (run, args) in runs {

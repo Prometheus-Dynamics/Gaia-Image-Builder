@@ -32,17 +32,22 @@ write)
 verify)
   head -c 5 "$2" | grep -q "$3" && echo "read back ok" ;;
 bundle)
-  # bundle OUT PAYLOAD ROOTFS TABLE PRODUCT VERSION [--key FILE --expect ID] [--payload-out DIR]
+  # bundle OUT PAYLOAD ROOTFS TABLE PRODUCT VERSION [--key FILE --expect ID] [--payload-out DIR] [--from FILE]
   out=$2; payload=$3; rootfs=$4; table=$5; product=$6; version=$7; shift 7
-  key=; expect=; pout=
+  key=; expect=; pout=; from=
   while [ $# -gt 0 ]; do
     case "$1" in
       --key) key=$2; shift 2 ;;
       --expect) expect=$2; shift 2 ;;
       --payload-out) pout=$2; shift 2 ;;
+      --from) from=$2; shift 2 ;;
       *) echo "unknown $1" >&2; exit 2 ;;
     esac
   done
+  # What the sandbox holds of a key: the place a key was bound at.
+  if [ -e /signing-key ]; then echo "key in sandbox: yes"; else echo "key in sandbox: no"; fi
+  # A real bundle, as the tool writes it unsigned.
+  if [ -n "$from" ]; then cp "$from" "$out"; exit 0; fi
   if [ -n "$key" ] && [ "$expect" != "key-$(cat "$key" | wc -c)" ] && [ "$expect" != "any" ]; then
     echo "the key file is not the key the build expects ($expect)" >&2; exit 4
   fi
@@ -82,6 +87,9 @@ runtool)
 checkdata)
   # checkdata OUT BOOT
   [ "$(cat "$2/boot")" = "$(cat "$3")" ] && echo "data ok" ;;
+checksigned)
+  # checksigned OUT --pubkey FILE: a tar whose second member is slot.sig
+  [ "$(dd if="$2" bs=1 skip=2048 count=8 2>/dev/null)" = "slot.sig" ] && grep -q "public" "$4" && echo "signature there" ;;
 checkbundle)
   # checkbundle OUT [--pubkey FILE]
   grep -q "^product " "$2"
@@ -356,7 +364,7 @@ fn what_cannot_be_run_is_refused_before_anything_runs() {
             RUNS.replace("@payload@", "@payloads@"),
             "base",
             4096,
-            "names @payloads@; the names are @source@, @description@, @payload@, @slot@, @size@, @out@, @rootfs@, @verity-table@, @key@, @product@, @version@",
+            "names @payloads@; the names are @source@, @description@, @payload@, @slot@, @size@, @out@, @rootfs@, @verity-table@, @product@, @version@",
         ),
         (
             RUNS.to_string(),
@@ -399,16 +407,71 @@ fn what_cannot_be_run_is_refused_before_anything_runs() {
 
 const BUNDLE: &str = r#"{
   "args": ["bundle", "@out@", "@payload@", "@rootfs@", "@verity-table@", "@product@", "@version@", "--payload-out", "@payload-out@"],
-  "key_args": ["--key", "@key@", "--expect", "@key-id@"],
+  "signature": "lemnos-slot-bundle",
   "verify": ["checkbundle", "@out@"],
   "verify_key_args": ["--pubkey", "@pubkey@"]
 }"#;
+
+/// The bundle run writing a real slot bundle, unsigned (Lemnos's, from
+/// `tests/data/lemnos-slot-bundle`), which Gaia signs.
+const SIGNED: &str = r#"{
+  "args": ["bundle", "@out@", "@payload@", "@rootfs@", "@verity-table@", "@product@", "@version@", "--from", "@source@/unsigned.bundle"],
+  "signature": "lemnos-slot-bundle",
+  "verify": ["checksigned", "@out@"],
+  "verify_key_args": ["--pubkey", "@pubkey@"]
+}"#;
+
+/// Lemnos's documented test seed, `[7; 32]`, and its key id.
+const SEED7_ID: &str = "fe812c12f3ab4ce6ac5db69ac352f906cb1b11ef43fb33e252ef7ff552263889";
+
+/// A file of `tests/data/lemnos-slot-bundle`, unpacked.
+fn golden(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/lemnos-slot-bundle")
+        .join(format!("{name}.xz"));
+    let out = std::process::Command::new("xz")
+        .args(["-dc"])
+        .arg(&path)
+        .output()
+        .expect("xz");
+    assert!(out.status.success(), "xz -dc {}", path.display());
+    out.stdout
+}
 
 impl Fixture {
     /// A file as the slot's root image and one as its verity table, and
     /// the bundle run on them; `key` is the environment variable that
     /// names a key file, and what the build says identifies the key.
     fn bundle(&self, runs: &str, key: Option<(&str, &str)>) -> Result<String, String> {
+        let (image, _, as_bundled) = self.bundle_all(runs, key)?;
+        Ok(format!(
+            "{}{}",
+            String::from_utf8(image).expect("text"),
+            if as_bundled.is_empty() {
+                String::new()
+            } else {
+                format!("payload-out cmdline {as_bundled}")
+            }
+        ))
+    }
+
+    /// The bundle's bytes and the step's report.
+    fn bundle_bytes(
+        &self,
+        runs: &str,
+        key: Option<(&str, &str)>,
+    ) -> Result<(Vec<u8>, String), String> {
+        self.bundle_all(runs, key)
+            .map(|(image, report, _)| (image, report))
+    }
+
+    /// The bundle's bytes, the report and the payload's cmdline as the
+    /// tool bundled it.
+    fn bundle_all(
+        &self,
+        runs: &str,
+        key: Option<(&str, &str)>,
+    ) -> Result<(Vec<u8>, String, String), String> {
         let store = Store::open(&self.store).expect("store");
         let file = |name: &str, bytes: &[u8]| {
             let path = self.root.join(name);
@@ -431,7 +494,7 @@ impl Fixture {
         };
         // The public half is beside the key, under a second variable.
         let pubkey = key.map(|_| "GAIA_TEST_BUNDLE_PUBKEY".to_string());
-        let (image, _, payload) = generate_image(
+        let (image, report, payload) = generate_image(
             &self.store,
             BWRAP,
             self.root(),
@@ -469,17 +532,11 @@ impl Fixture {
         // The payload as the tool bundled it, when a run asked for it.
         let written = payload.object.path_in(&store).expect("in the store");
         let as_bundled = std::fs::read_to_string(written.join("cmdline")).unwrap_or_default();
-        Ok(format!(
-            "{}{}",
-            String::from_utf8(
-                std::fs::read(image.object.path_in(&store).expect("in the store")).expect("read"),
-            )
-            .expect("text"),
-            if as_bundled.is_empty() {
-                String::new()
-            } else {
-                format!("payload-out cmdline {as_bundled}")
-            }
+        Ok((
+            std::fs::read(image.object.path_in(&store).expect("in the store")).expect("read"),
+            std::fs::read_to_string(report.object.path_in(&store).expect("in the store"))
+                .expect("report"),
+            as_bundled,
         ))
     }
 }
@@ -517,35 +574,55 @@ fn a_bundle_is_written_from_the_slot_and_signed_when_there_is_a_key() {
         "product helios version 2026.2.0\nkernel k1\nrootfs 4096 bytes\ntable root_hash abc\nunsigned\npayload-out cmdline quiet roothash=abc\n",
         "the bundle, and the payload as the tool bundled it (the step's third output)"
     );
-    // A key file the environment names: bound for the run, its `key_args`
-    // added, and the step keyed on the key's stated identity.
+    // The tool writes the bundle unsigned, Gaia signs it here: the bytes
+    // are the ones the tool wrote holding the key itself (Lemnos's
+    // lemnos-ctl at f84a02fc, both written from the same slot).
     let key = std::path::PathBuf::from(
         std::env::var_os("GAIA_TEST_BUNDLE_KEY").expect("set for the child"),
     );
-    std::fs::write(&key, "secret-of-key-one").expect("write");
+    std::fs::write(&key, [7u8; 32]).expect("write");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     std::fs::write(
         std::env::var_os("GAIA_TEST_BUNDLE_PUBKEY").expect("set for the child"),
         "the public half",
     )
     .expect("write");
-    let signed = f
-        .bundle(BUNDLE, Some(("GAIA_TEST_BUNDLE_KEY", "any")))
+    std::fs::create_dir_all(f.root.join("source")).expect("mkdir");
+    std::fs::write(
+        f.root.join("source/unsigned.bundle"),
+        golden("unsigned.bundle"),
+    )
+    .expect("write");
+    let (signed, report) = f
+        .bundle_bytes(SIGNED, Some(("GAIA_TEST_BUNDLE_KEY", SEED7_ID)))
         .expect("signed");
     assert!(
-        signed.contains("signed with secret-of-key-one\n"),
-        "{signed}"
+        signed == golden("signed.bundle"),
+        "Gaia's signed bundle is not the one lemnos-ctl signs with the same key"
+    );
+    assert_eq!(
+        hex(&<sha2::Sha256 as sha2::Digest>::digest(&signed)),
+        "a81e61c5eb1fcb2a7335ab1d47b11c7666b3e78f4c7d9f3077efe8e93039ae0a"
+    );
+    assert!(report.contains("key in sandbox: no\n"), "{report}");
+    assert!(
+        report.contains(&format!(
+            "signed by Gaia with key id {SEED7_ID}: 1261056 bytes"
+        )),
+        "{report}"
+    );
+    assert!(
+        report.contains("signature there\n"),
+        "the verify run checked it: {report}"
     );
     let made = f.made();
-    // The same key again: found. Another key by its identity: made again.
-    f.bundle(BUNDLE, Some(("GAIA_TEST_BUNDLE_KEY", "any")))
+    // The same key again: found, and the key is not read.
+    f.bundle_bytes(SIGNED, Some(("GAIA_TEST_BUNDLE_KEY", SEED7_ID)))
         .expect("again");
     assert_eq!(f.made(), made);
-    std::fs::write(&key, "secret-of-key-two").expect("write");
-    let other = f
-        .bundle(BUNDLE, Some(("GAIA_TEST_BUNDLE_KEY", "key-17")))
-        .expect("another key");
-    assert!(other.contains("signed with secret-of-key-two\n"), "{other}");
-    // The secret is in no record of the step: not in its logs.
+
+    // The key never reaches the sandbox: no bind of it, nor its path, in
+    // any command line the step ran, and no byte of it in a log.
     let store = Store::open(&f.store).expect("store");
     let logs = logs_dir(&store);
     let mut texts = String::new();
@@ -555,31 +632,44 @@ fn a_bundle_is_written_from_the_slot_and_signed_when_there_is_a_key() {
     {
         texts.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
     }
+    assert!(!texts.contains("/signing-key"), "a key bound in a sandbox");
     assert!(
-        !texts.contains("secret-of-key"),
+        !texts.contains(&key.display().to_string()),
+        "the key file's path is in a sandbox's command line"
+    );
+    assert!(
+        !texts.contains(&"07".repeat(32)),
         "the key's bytes are in a log"
     );
-    // (The key file's path is in the log, in the sandbox's own command
-    // line: where the key is kept is not the key.)
-    assert!(texts.contains(&key.display().to_string()));
-    // The tool is told which key is meant, and refuses another.
+
+    // Another key than the build names: refused on this machine, naming
+    // both ids, after the tool ran and before anything is stored.
+    std::fs::write(&key, [8u8; 32]).expect("write");
     let why = f
-        .bundle(BUNDLE, Some(("GAIA_TEST_BUNDLE_KEY", "key-99")))
-        .expect_err("not the key the build expects");
-    assert!(why.contains("gaia.generate.image: exited 4"), "{why}");
-    // The verify run is given the public half when the build signs; a
-    // variable that names no file is refused.
-    let no_pub = BUNDLE.replace(
-        "\"--pubkey\", \"@pubkey@\"",
-        "\"--pubkey\", \"/nonexistent\"",
+        .bundle_bytes(
+            SIGNED,
+            Some(("GAIA_TEST_BUNDLE_KEY", "00".repeat(32).as_str())),
+        )
+        .expect_err("not the key the build names");
+    assert!(
+        why.contains("the key file GAIA_TEST_BUNDLE_KEY names has key id ")
+            && why.contains(&format!("the build is keyed on {}", "00".repeat(32))),
+        "{why}"
     );
+    // A key others can read is refused.
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     let why = f
-        .bundle(&no_pub, Some(("GAIA_TEST_BUNDLE_KEY", "any")))
-        .expect_err("verify without the public half");
-    assert!(why.contains("gaia.generate.image: exited"), "{why}");
+        .bundle_bytes(
+            SIGNED,
+            Some(("GAIA_TEST_BUNDLE_KEY", "11".repeat(32).as_str())),
+        )
+        .expect_err("a loose key");
+    assert!(why.contains("is mode 0644"), "{why}");
+    assert!(!why.contains("0808"), "no key bytes in an error: {why}");
+
     // What is refused: a key with nothing that says which, a variable that
-    // names no file, a key the runs cannot be given, and a name the recipe
-    // gives nothing for.
+    // names no file, runs that name no signature, runs that would give the
+    // tool the key, and a name the recipe gives nothing for.
     let why = f
         .bundle(BUNDLE, Some(("GAIA_TEST_BUNDLE_KEY", "")))
         .expect_err("no identity");
@@ -591,23 +681,32 @@ fn a_bundle_is_written_from_the_slot_and_signed_when_there_is_a_key() {
         why.contains("GAIA_TEST_NO_SUCH_KEY is not set to a key file's path"),
         "{why}"
     );
-    let no_key_args = BUNDLE.replace(
-        "\"key_args\": [\"--key\", \"@key@\", \"--expect\", \"@key-id@\"],",
-        "",
+    let no_signature = BUNDLE.replace("\"signature\": \"lemnos-slot-bundle\",", "");
+    let why = f
+        .bundle(&no_signature, Some(("GAIA_TEST_BUNDLE_KEY", "any")))
+        .expect_err("no signature");
+    assert!(
+        why.contains("name no `signature` for Gaia to make"),
+        "{why}"
+    );
+    let key_args = BUNDLE.replace(
+        "\"signature\": \"lemnos-slot-bundle\",",
+        "\"key_args\": [\"--key\", \"@key@\"],",
     );
     let why = f
-        .bundle(&no_key_args, Some(("GAIA_TEST_BUNDLE_KEY", "any")))
-        .expect_err("no key_args");
-    assert!(why.contains("have no `key_args` to give it by"), "{why}");
-    let needs_key = BUNDLE.replace(
+        .bundle(&key_args, Some(("GAIA_TEST_BUNDLE_KEY", "any")))
+        .expect_err("key_args");
+    assert!(why.contains("unknown field `key_args`"), "{why}");
+    let names_key = BUNDLE.replace(
         "\"@payload-out@\"]",
         "\"@payload-out@\", \"--key\", \"@key@\"]",
     );
-    let why = f.bundle(&needs_key, None).expect_err("@key@ with no key");
-    assert!(
-        why.contains("names @key@, and the build has no signing key"),
-        "{why}"
-    );
+    let why = f.bundle(&names_key, None).expect_err("@key@");
+    assert!(why.contains("names @key@"), "{why}");
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 const INSTALL: &str = r#"{

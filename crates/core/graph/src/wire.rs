@@ -3374,7 +3374,7 @@ fn runs_json(runs: &gaia_describe::GenerateImage) -> String {
         "fit": runs.fit,
         "args": runs.args,
         "verify": runs.verify,
-        "key_args": runs.key_args,
+        "signature": runs.signature,
         "verify_key_args": runs.verify_key_args,
         "tools": runs
             .tools

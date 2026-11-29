@@ -1321,14 +1321,17 @@ dependencies = [
  "daedalus-cpu-author",
  "daedalus-registry",
  "daedalus-types",
+ "ed25519-dalek",
  "gaia-sandbox",
  "gaia-step",
  "gaia-store",
  "gaia-types",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

@@ -302,13 +302,13 @@ sets = ["bundle.version"]
 [parameters.sign_key_env]
 type = "string"
 default = ""
-description = "The environment variable that names the signing key's file. Empty: the bundle is unsigned."
+description = "The environment variable that names the signing key's file. Gaia reads it on this machine and signs the bundle the tool wrote unsigned (the component's `signature`); the key never enters a sandbox. Empty: the bundle is unsigned."
 sets = ["bundle.key_env"]
 
 [parameters.sign_key_id]
 type = "string"
 default = ""
-description = "What identifies the signing key (its key id): the build is keyed on it, never on the key, and the tool refuses a key file that is another's."
+description = "What identifies the signing key (its key id, SHA-256 of the public key): the build is keyed on it, never on the key, and Gaia refuses a key file whose id is another."
 sets = ["bundle.key_id"]
 
 [parameters.sign_pubkey_env]

@@ -55,6 +55,7 @@ mod place;
 mod role;
 mod select;
 mod services;
+pub mod slot_signature;
 mod text;
 mod under;
 mod walk;
