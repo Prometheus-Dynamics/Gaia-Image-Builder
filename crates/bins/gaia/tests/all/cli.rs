@@ -595,3 +595,52 @@ fn a_toolchain_tool_is_refused() {
         "{err}"
     );
 }
+
+/// A Rust build's `env` input: each git source's locked commit as
+/// `GAIA_SOURCE_REV_<NAME>`, and `@source-rev:<name>@` in the build's own
+/// `env` as that commit. A path or image source has no variable.
+#[test]
+fn a_rust_build_gets_each_git_sources_locked_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    product(dir.path());
+    let file = dir.path().join("components/hello/component.toml");
+    let text = std::fs::read_to_string(&file).expect("read");
+    write(
+        &file,
+        &text.replace(
+            "source = \"src\"\n[build.settings]",
+            "source = \"src\"\nenv = { HELLO_REV = \"v=@source-rev:src@\" }\n[build.settings]",
+        ),
+    );
+    let out = gaia(dir.path(), &["plan", "product.toml", "--json"]);
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let node = json["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["id"] == "gaia.build.rust")
+        .expect("the rust build");
+    let env = node["consts"]["env"]["value"]
+        .as_str()
+        .expect("env")
+        .to_string();
+    assert!(
+        env.contains(&format!("GAIA_SOURCE_REV_SRC={COMMIT}\n")),
+        "the locked commit: {env}"
+    );
+    assert!(
+        env.contains(&format!("HELLO_REV=v={COMMIT}\n")),
+        "the token, expanded: {env}"
+    );
+    for none in [
+        "GAIA_SOURCE_REV_VENDOR",
+        "GAIA_SOURCE_REV_ROOT",
+        "GAIA_SOURCE_REV_TOOLCHAIN",
+    ] {
+        assert!(
+            !env.contains(none),
+            "a source that is not git has no {none}: {env}"
+        );
+    }
+}

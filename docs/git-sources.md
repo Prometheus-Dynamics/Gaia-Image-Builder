@@ -62,6 +62,34 @@ from any of the 2 places asked:
   https://github.com/org/photonvision.git: <what git said>
 ```
 
+## A source's commit: `GAIA_SOURCE_REV_<NAME>`
+
+A build gets a git source as a tree, with no `.git`, so it cannot ask git
+which commit it is. A make or Rust build has each git source's locked
+commit, the 40 hex digits the lock records, in its environment:
+
+- `GAIA_SOURCE_REV_<NAME>`, where `<NAME>` is the source's name upper-cased
+  with each character other than a letter or digit as `_`: source `lemnos`
+  is `GAIA_SOURCE_REV_LEMNOS`, `my-lib` is `GAIA_SOURCE_REV_MY_LIB`. It is
+  always set for a git source, and never for a path, download, image or
+  toolchain source.
+- `@source-rev:<name>@` in a value of the build's `env` is that commit, for
+  a build that reads it under a name of its own:
+
+  ```toml
+  [build]
+  builder = "make"
+  source = "lemnos"
+  env = { LEMNOS_SOURCE_REV = "@source-rev:lemnos@" }
+  ```
+
+  A Rust build takes the token in `env` and in `settings.env` alike.
+- A token naming no source, or one that is not git, is refused at
+  `build.env.<KEY>` (`prefetch.env.<KEY>` in a prefetch). So is an `env`
+  that sets `GAIA_SOURCE_REV_*` itself: Gaia sets those from the lock.
+- The variables are inputs of the build step, so they are in its key: a
+  new commit in the lock is a new build.
+
 ## A source's objects: a repository for the build
 
 A build gets a git source as a tree, with no `.git`. A build that fetches

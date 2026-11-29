@@ -30,6 +30,9 @@ outputs = ["bin/app", "share/app"]
   sets no `PATH`. Gaia's own variables come next and win: `SRC`, `DEPS`,
   `OUT`, `SOURCE_DATE_EPOCH=0`, `LC_ALL=C`, `HOME` and `TMPDIR`. A prefetch
   gets the same.
+- Each git source's locked commit is `GAIA_SOURCE_REV_<NAME>`, and
+  `@source-rev:<name>@` in an `env` value is that commit (see
+  [git sources](git-sources.md)).
 - `env` is added after Gaia's own variables. It cannot set `SRC`, `DEPS`, `OUT`
   or `PATH`. A name must be letters, digits and `_`. An error names the key,
   for example `build.env.OUT`.

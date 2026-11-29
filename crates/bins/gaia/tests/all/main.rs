@@ -21,5 +21,6 @@ mod qemu_runner;
 mod qemu_virt_kernel;
 mod recipes;
 mod sizes;
+mod source_rev;
 mod test_bound;
 mod validate;

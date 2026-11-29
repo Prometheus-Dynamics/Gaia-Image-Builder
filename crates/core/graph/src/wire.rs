@@ -698,7 +698,9 @@ fn rust_shape(
         features,
         cpu,
         cc: text("cc"),
-        env: text("env"),
+        // What the step's `env` input is: a build whose variables are
+        // refused is made alone, and refused there.
+        env: rust_env(component, build, lock, "build").ok()?,
         tools,
         toolchain,
     })
@@ -833,11 +835,30 @@ fn component_build(
             .map_err(|e| Error::at(file, format!("{word}.settings.{key}"), e))?;
         g.set(node, key, lit);
     }
-    // Variables and declared outputs, for a builder that takes them.
+    // Variables: each git source's locked commit, then the build's own, for
+    // a make or Rust build. In the key, since the node's inputs are.
+    if id == "gaia.build.make" {
+        let vars: BTreeMap<String, String> = build_variables(component, build, lock, word)?
+            .into_iter()
+            .collect();
+        if !vars.is_empty() {
+            g.set(
+                node,
+                "env",
+                Lit::Str(serde_json::to_string(&vars).unwrap_or_default()),
+            );
+        }
+    } else if id == RUST_BUILD {
+        let lines = rust_env(component, build, lock, word)?;
+        if !lines.is_empty() {
+            g.set(node, "env", Lit::Str(lines));
+        }
+    }
+    // Declared outputs, and env for a builder that takes no variables.
     for (field, given, value) in [
         (
             "env",
-            !build.env.is_empty(),
+            !build.env.is_empty() && id != "gaia.build.make" && id != RUST_BUILD,
             serde_json::to_string(&build.env),
         ),
         (
@@ -1154,6 +1175,154 @@ fn component_source(
 ) -> Result<u32, Error> {
     let lock_name = format!("{}.{name}", component.name);
     source_node(g, &component.file, name, &lock_name, source, lock, board)
+}
+
+/// The variable that holds a git source's locked commit in a make or Rust
+/// build: `GAIA_SOURCE_REV_` and the source's name, upper-cased, with each
+/// character other than a letter or digit as `_`.
+const SOURCE_REV: &str = "GAIA_SOURCE_REV_";
+
+/// The token in a build's `env` value that is a git source's locked commit.
+const SOURCE_REV_TOKEN: &str = "@source-rev:";
+
+fn source_rev_name(source: &str) -> String {
+    let tail: String = source
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{SOURCE_REV}{tail}")
+}
+
+/// Each git source of the component and its locked commit, as variables. A
+/// source the lock lacks has none: its source node refuses it.
+fn source_revs(component: &Component, lock: &Lock) -> Vec<(String, String)> {
+    component
+        .sources
+        .iter()
+        .filter(|(_, source)| matches!(source, Source::Git { .. }))
+        .filter_map(
+            |(name, _)| match lock.get(&format!("{}.{name}", component.name)) {
+                Some(Entry::Git { commit, .. }) => Some((source_rev_name(name), commit.clone())),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// `value` with each `@source-rev:<name>@` as that git source's locked
+/// commit; the error says why a token is not one.
+fn expand_source_revs(component: &Component, lock: &Lock, value: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(at) = rest.find(SOURCE_REV_TOKEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + SOURCE_REV_TOKEN.len()..];
+        let Some(end) = after.find('@') else {
+            return Err(format!(
+                "`{SOURCE_REV_TOKEN}` has no closing `@`: write {SOURCE_REV_TOKEN}<source>@"
+            ));
+        };
+        let name = &after[..end];
+        match component.sources.get(name) {
+            Some(Source::Git { .. }) => {}
+            Some(_) => {
+                return Err(format!(
+                    "{SOURCE_REV_TOKEN}{name}@: {name} is not a git source, so it has no commit"
+                ));
+            }
+            None => {
+                let known: Vec<&str> = component.sources.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "{SOURCE_REV_TOKEN}{name}@: no source {name}; the sources are {}",
+                    known.join(", ")
+                ));
+            }
+        }
+        let lock_name = format!("{}.{name}", component.name);
+        let Some(Entry::Git { commit, .. }) = lock.get(&lock_name) else {
+            return Err(format!(
+                "{SOURCE_REV_TOKEN}{name}@: {lock_name} is not in the lock as a git source; run `gaia lock`"
+            ));
+        };
+        out.push_str(commit);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// A make or Rust build's variables: each git source's commit
+/// (`GAIA_SOURCE_REV_<NAME>`), then the build's own `env` with its tokens
+/// expanded. An error is at its key, from `table` (`build`, `prefetch`).
+fn build_variables(
+    component: &Component,
+    build: &gaia_describe::Build,
+    lock: &Lock,
+    table: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    let mut vars = source_revs(component, lock);
+    for (name, value) in &build.env {
+        let at = || format!("{table}.env.{name}");
+        if name.starts_with(SOURCE_REV) {
+            return Err(Error::at(
+                &component.file,
+                at(),
+                format!("`{SOURCE_REV}*` is a git source's locked commit, which Gaia sets"),
+            ));
+        }
+        let value = expand_source_revs(component, lock, value)
+            .map_err(|e| Error::at(&component.file, at(), e))?;
+        vars.push((name.clone(), value));
+    }
+    Ok(vars)
+}
+
+/// A Rust build's `env` input: its `settings.env` lines (tokens expanded),
+/// then [`build_variables`] as `NAME=value` lines.
+fn rust_env(
+    component: &Component,
+    build: &gaia_describe::Build,
+    lock: &Lock,
+    table: &str,
+) -> Result<String, Error> {
+    let mut lines = String::new();
+    if let Some(value) = build.settings.get("env") {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string);
+        for line in text.lines() {
+            if line.trim().starts_with(SOURCE_REV) {
+                return Err(Error::at(
+                    &component.file,
+                    format!("{table}.settings.env"),
+                    format!("`{SOURCE_REV}*` is a git source's locked commit, which Gaia sets"),
+                ));
+            }
+        }
+        let text = expand_source_revs(component, lock, &text)
+            .map_err(|e| Error::at(&component.file, format!("{table}.settings.env"), e))?;
+        lines.push_str(&text);
+        if !lines.is_empty() && !lines.ends_with('\n') {
+            lines.push('\n');
+        }
+    }
+    for (name, value) in build_variables(component, build, lock, table)? {
+        if value.contains('\n') {
+            return Err(Error::at(
+                &component.file,
+                format!("{table}.env.{name}"),
+                "a Rust build's variable is one line",
+            ));
+        }
+        lines.push_str(&format!("{name}={value}\n"));
+    }
+    Ok(lines)
 }
 
 /// A node that gives a git source's commit with everything reachable from

@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 /// the user config's `[git.local]`.
 const REMOTE: &str = "https://gaia-test.invalid/nobody/dep.git";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -39,7 +39,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// `main` (the locked one is the second), a tag on the first, and a branch
 /// `other` with a commit the locked one does not reach. The locked commit
 /// and the unreachable one.
-fn dep_repo(dir: &Path) -> (String, String) {
+pub(crate) fn dep_repo(dir: &Path) -> (String, String) {
     let dep = dir.join("dep");
     std::fs::create_dir_all(&dep).expect("mkdir");
     git(&dep, &["init", "--quiet", "--initial-branch", "main"]);
@@ -85,7 +85,7 @@ fn place(dir: &Path, program: &Path, at: &str) {
 
 /// A root with make, a shell, git (with `git-upload-pack` where this git
 /// looks for it) and, when `cargo`, this build's own Cargo.
-fn root(dir: &Path, cargo: bool) {
+pub(crate) fn root(dir: &Path, cargo: bool) {
     place(dir, Path::new("/usr/bin/sh"), "/bin/sh");
     for name in ["make", "cat", "mkdir", "cp", "git"] {
         place(
@@ -115,7 +115,7 @@ fn instead_of(repo: &str) -> String {
 
 /// A product of one make component `app`: `src` a path with `makefile`,
 /// `dep` the git source at `commit` (`objects` as given), and `root`.
-fn product(dir: &Path, commit: &str, objects: bool, makefile: &str) {
+pub(crate) fn product(dir: &Path, commit: &str, objects: bool, makefile: &str) {
     write(
         &dir.join("boards/pc/board.toml"),
         "version = 1\nname = \"pc\"\n[target]\narch = \"x86_64\"\nos = \"linux\"\n",
@@ -185,7 +185,7 @@ fn app_crate(dir: &Path, commit: &str) -> Vec<u8> {
 }
 
 /// `gaia` in `dir`, with the test's own store and user config.
-fn gaia(dir: &Path, args: &[&str]) -> Output {
+pub(crate) fn gaia(dir: &Path, args: &[&str]) -> Output {
     let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
         .args(args)
         .current_dir(dir)
@@ -200,7 +200,7 @@ fn gaia(dir: &Path, args: &[&str]) -> Output {
     out
 }
 
-fn ok(out: &Output) {
+pub(crate) fn ok(out: &Output) {
     assert!(
         out.status.success(),
         "{}",
@@ -222,7 +222,7 @@ fn steps(dir: &Path) -> Vec<serde_json::Value> {
 }
 
 /// Where in the store the latest run's `step` put its output `port`.
-fn made(dir: &Path, step: &str, port: &str) -> std::path::PathBuf {
+pub(crate) fn made(dir: &Path, step: &str, port: &str) -> std::path::PathBuf {
     let reference = steps(dir)
         .iter()
         .find(|s| s["step"] == step)
