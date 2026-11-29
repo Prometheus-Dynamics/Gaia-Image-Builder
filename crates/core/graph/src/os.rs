@@ -880,6 +880,13 @@ fn locked_source(
                 format!("`{name}` is a container image, not a source tree"),
             ));
         }
+        Some(Entry::Product { .. }) => {
+            return Err(Error::at(
+                &board.file,
+                key,
+                format!("`{name}` is a product another one extends, not a source tree"),
+            ));
+        }
         None => {
             return Err(Error::at(
                 &board.file,

@@ -94,6 +94,7 @@ pub(crate) fn sources(lock: &Lock, owners: &[&str]) -> Vec<SourceRecord> {
             Entry::Download { url, .. } => ("download", mask_url(url)),
             Entry::Image { reference, .. } => ("image", mask_url(reference)),
             Entry::Tree { path, .. } => ("tree", mask_url(path)),
+            Entry::Product { path, .. } => ("product", mask_url(path)),
         };
         found.push(SourceRecord {
             owner: owner.to_string(),

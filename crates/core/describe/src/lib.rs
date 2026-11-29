@@ -11,7 +11,8 @@
 //!   and what it puts in the image.
 //! - **Product** ([`Product`]): which components go on which boards, the
 //!   OS each image is built on, the recipe for each image and its size
-//!   budget.
+//!   budget. It may extend another product file (`extends`), which may
+//!   extend another: see `docs/extends.md`.
 //!
 //! A path in a description is relative to the file it is written in. There
 //! is no interpolation: a value is what is written.
@@ -43,7 +44,7 @@ pub use component::{
 };
 pub use error::Error;
 pub use product::{
-    Assembled, ImageSpec, Loaded, NamedLib, OsProvider, OsSpec, Product, RemovedAccount,
+    Assembled, Base, ImageSpec, Loaded, NamedLib, OsProvider, OsSpec, Product, RemovedAccount,
 };
 pub use read::VERSION;
 pub use validate::{Kind, kind_of, validate};

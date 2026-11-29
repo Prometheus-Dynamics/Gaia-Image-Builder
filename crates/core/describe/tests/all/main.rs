@@ -3,6 +3,7 @@
 
 mod errors;
 mod examples;
+mod extends;
 mod flash;
 mod fragments;
 mod inputs;

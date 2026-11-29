@@ -37,6 +37,11 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
                 .map_err(|e| format!("{path}: {e}"))?
                 .to_string(),
         }),
+        // Its digest is known from the descriptions: nothing is asked.
+        Want::Product { path, digest } => Ok(Entry::Product {
+            path: path.clone(),
+            digest: digest.clone(),
+        }),
     }
 }
 

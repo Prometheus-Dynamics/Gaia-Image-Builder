@@ -503,3 +503,61 @@ fn relative_paths_under_beside_and_the_same() {
         );
     }
 }
+
+/// A product that extends `product`'s: the lock records the base by its
+/// path from the app and its content, and a change to the base's files is
+/// a change to the lock, which `--check` refuses until it is locked again.
+#[test]
+fn a_base_product_is_locked_by_its_content() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = product(
+        dir.path(),
+        &format!("[sources.root]\nimage = \"{IMAGE}@{DIGEST}\"\n"),
+    );
+    write(
+        &dir.path().join("app/product.toml"),
+        "version = 1\nextends = \"../p/product.toml\"\nname = \"app\"\n[[images]]\nname = \"i\"\n[images.settings]\nid = \"app\"\n",
+    );
+    let options = Options {
+        product: dir.path().join("app/product.toml"),
+        ..base
+    };
+    let lines = run(&options);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let lock_file = lock_path(&options);
+    assert_eq!(lock_file, dir.path().join("app/gaia.lock"));
+    let written = Lock::read(&lock_file).expect("reads");
+    let Some(Entry::Product { path, digest }) = written.get("extends.p") else {
+        panic!("no product entry extends.p: {written:?}");
+    };
+    assert_eq!(path, "../p/product.toml");
+    assert!(
+        digest.starts_with("sha256:") && digest.len() == 71,
+        "{digest}"
+    );
+    let text = std::fs::read_to_string(&lock_file).expect("text");
+    assert!(text.contains("kind = \"product\""), "{text}");
+    assert!(lock(&options).expect("locks").1.is_empty(), "unchanged");
+
+    let check = || {
+        gaia_lock_cmd::command::run(&[
+            options.product.display().to_string(),
+            "--check".into(),
+            "--tool".into(),
+            format!("git={NO_TOOL}"),
+        ])
+    };
+    check().expect("the lock matches");
+    // The base's board changes: its digest does, so the lock is stale.
+    write(
+        &dir.path().join("p/boards/b/board.toml"),
+        "version = 1\nname = \"b\"\n[target]\narch = \"x86_64\"\nos = \"linux\"\n# changed\n",
+    );
+    let (code, message) = check().expect_err("stale");
+    assert_eq!(code, 1);
+    assert!(message.contains("extends.p"), "{message}");
+    let lines = run(&options);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("extends.p"), "{lines:?}");
+    check().expect("locked again");
+}

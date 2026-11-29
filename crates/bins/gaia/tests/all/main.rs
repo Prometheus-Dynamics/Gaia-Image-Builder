@@ -4,6 +4,7 @@
 mod acache;
 mod cli;
 mod disk;
+mod extends;
 mod gate_lanes;
 mod gate_steps;
 mod gate_target;

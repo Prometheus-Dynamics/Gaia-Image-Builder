@@ -18,6 +18,7 @@ gaia-lock = { path = "../lock" }
 gaia-types = { path = "../types" }
 serde = { version = "1", features = ["derive"] }
 serde_path_to_error = "0.1"
+sha2 = "0.11.0"
 toml = "0.9"
 
 [dev-dependencies]

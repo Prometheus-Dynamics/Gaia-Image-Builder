@@ -41,6 +41,24 @@ impl RelPath {
     }
 }
 
+/// `path` relative to `dir`, with `..` for each directory of `dir` it is
+/// not under, so a digest over paths holds none of the checkout's own.
+pub(crate) fn relative(path: &Path, dir: &Path) -> String {
+    let absolute =
+        |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let (path, dir) = (absolute(path), absolute(dir));
+    let (from, to): (Vec<_>, Vec<_>) = (dir.components().collect(), path.components().collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in shared..from.len() {
+        out.push("..");
+    }
+    for part in &to[shared..] {
+        out.push(part);
+    }
+    out.display().to_string()
+}
+
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {

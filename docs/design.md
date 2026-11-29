@@ -53,7 +53,9 @@ Four parts. Only the first two are Gaia code.
   with whoever owns the build config. For the Raze OS that is Atlas: board,
   components and product together.
 - **Product file.** Which components go on which boards, which recipe lays out
-  the image, and the size budget. It lives in the product's repo.
+  the image, and the size budget. It lives in the product's repo. An app
+  product extends a board product and writes only what it adds
+  ([`docs/extends.md`](extends.md)).
 - **The lock.** Every source resolved to a commit or digest, written by
   `gaia lock`, never by hand. One per product.
 

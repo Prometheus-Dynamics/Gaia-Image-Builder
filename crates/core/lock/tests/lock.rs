@@ -254,3 +254,35 @@ fn a_lock_not_in_form_is_refused() {
         assert!(matches!(error, LockError::Parse(_)), "{error}");
     }
 }
+
+/// A product another extends: its path and content digest, written and read
+/// back the same; a want of another digest is stale, by name.
+#[test]
+fn a_base_product_round_trips_and_its_digest_is_checked() {
+    let mut lock = Lock::default();
+    lock.insert(
+        "extends.board-base",
+        Entry::Product {
+            path: "../atlas/products/board-base/product.toml".into(),
+            digest: digest("ef"),
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"product\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+
+    let want = |byte: &str| {
+        vec![(
+            "extends.board-base",
+            Want::Product {
+                path: "../atlas/products/board-base/product.toml".into(),
+                digest: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("ef")).expect("the same content");
+    let error = check(&read, &want("00")).expect_err("another content");
+    assert!(error.to_string().contains("extends.board-base"), "{error}");
+}

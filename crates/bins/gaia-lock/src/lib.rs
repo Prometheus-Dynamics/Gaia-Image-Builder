@@ -8,6 +8,10 @@
 //! - `--update <source>` resolves that one again, whatever the lock holds.
 //! - A directory is hashed every time; its entry changes only when its
 //!   contents did. Its path is recorded relative to the product.
+//! - A product the product extends (`extends`, at any depth) is recorded
+//!   as `extends.<its name>`: its path relative to the product and the
+//!   digest of its description files, so a change to the base is a change
+//!   to the lock.
 //! - Entries no description uses are dropped.
 //!
 //! A git ref resolves to its commit (an annotated tag to the commit it
@@ -62,8 +66,9 @@ fn product_dir(product: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// What the descriptions ask for, a directory's path relative to the
-/// product's directory (`../../components/app` for one beside it).
+/// What the descriptions ask for, a directory's or a base product's path
+/// relative to the product's directory (`../../components/app` for one
+/// beside it).
 pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
     let loaded = gaia_describe::Product::load(product).map_err(|e| e.to_string())?;
     let base = product_dir(product);
@@ -75,6 +80,13 @@ pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
                 name,
                 Want::Tree {
                     path: relative(Path::new(&path), base),
+                },
+            ),
+            Want::Product { path, digest } => (
+                name,
+                Want::Product {
+                    path: relative(Path::new(&path), base),
+                    digest,
                 },
             ),
             other => (name, other),
@@ -164,6 +176,9 @@ fn locked_for(entry: &Entry, want: &Want) -> bool {
         (Want::Download { url }, Entry::Download { url: u, .. }) => redact(url) == *u,
         (Want::Image { reference }, Entry::Image { reference: r, .. }) => reference == r,
         (Want::Tree { path }, Entry::Tree { path: p, .. }) => path == p,
+        (Want::Product { path, digest }, Entry::Product { path: p, digest: d }) => {
+            path == p && digest == d
+        }
         _ => false,
     }
 }

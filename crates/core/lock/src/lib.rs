@@ -4,7 +4,8 @@
 //! - a git source, by its commit;
 //! - a download, by the digest of its bytes;
 //! - a container image, by its manifest digest;
-//! - a tree (a local directory or an unpacked archive), by its tree digest.
+//! - a tree (a local directory or an unpacked archive), by its tree digest;
+//! - a product another one extends, by the digest of its description files.
 //!
 //! The text is sorted by name and written the same way every time, so
 //! reading a lock and writing it again gives the same bytes. Only `gaia lock`
@@ -53,6 +54,9 @@ pub enum Entry {
     Image { reference: String, digest: String },
     /// A directory or an unpacked archive, by its tree digest.
     Tree { path: String, digest: String },
+    /// A product file another product extends, by the digest of its
+    /// description files (see `gaia_describe::Base`).
+    Product { path: String, digest: String },
 }
 
 impl Entry {
@@ -62,6 +66,7 @@ impl Entry {
             Self::Download { .. } => "download",
             Self::Image { .. } => "image",
             Self::Tree { .. } => "tree",
+            Self::Product { .. } => "product",
         }
     }
 
@@ -71,7 +76,8 @@ impl Entry {
             Self::Git { commit, .. } => commit,
             Self::Download { digest, .. }
             | Self::Image { digest, .. }
-            | Self::Tree { digest, .. } => digest,
+            | Self::Tree { digest, .. }
+            | Self::Product { digest, .. } => digest,
         }
     }
 }
