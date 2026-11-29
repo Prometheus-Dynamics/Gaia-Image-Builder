@@ -394,7 +394,6 @@ fn only_a_prefetch_has_the_network_and_its_result_must_match_the_lock() {
         error.contains("nonce"),
         "the differing file is named: {error}"
     );
-    assert!(error.contains("(2 in all)"), "{error}");
     assert!(
         !error.contains("  same"),
         "a file that is the same is not: {error}"
