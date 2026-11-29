@@ -1,7 +1,9 @@
 //! `gaia lock` recording a prefetch: the lock so far is written beside the
-//! lock, the product is built as far as the prefetch step (`--until`), its
-//! network on and its result taken as it is (`gaia_graph::Setup::record`),
-//! and the digest of the tree it made is what the lock records.
+//! lock, and the prefetch step alone is built with what it takes: its
+//! sources and root image, none of the product's images, so no `--setting`
+//! is needed (`gaia_graph::Setup::record`). Its network is on, its result
+//! is taken as it is, and the digest of the tree it made is what the lock
+//! records.
 
 use crate::{args, build};
 use gaia_lock_cmd::Record;
@@ -15,6 +17,12 @@ pub fn record(record: &Record<'_>) -> Result<String, String> {
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(std::path::Path::new("."));
+    let component = record.name.strip_suffix(".prefetch").ok_or_else(|| {
+        format!(
+            "{}: a prefetch's lock name ends in `.prefetch`",
+            record.name
+        )
+    })?;
     let partial = dir.join(format!(".gaia.lock.record-{}", std::process::id()));
     record
         .lock
@@ -26,7 +34,7 @@ pub fn record(record: &Record<'_>) -> Result<String, String> {
         lock: Some(partial.clone()),
         tools: record.tools.clone(),
         until: Some(record.name.to_string()),
-        record: true,
+        record: Some(component.to_string()),
         ..Default::default()
     };
     let run = build::build_one(&options);

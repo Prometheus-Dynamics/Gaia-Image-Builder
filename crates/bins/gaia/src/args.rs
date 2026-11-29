@@ -138,9 +138,9 @@ pub struct Project {
     pub verify: bool,
     /// `plan` only: the graph and plan as JSON.
     pub json: bool,
-    /// `lock` only, not a flag: a prefetch the lock does not record runs
-    /// to be recorded (`gaia_graph::Setup::record`).
-    pub record: bool,
+    /// `lock` only, not a flag: the component whose prefetch runs to be
+    /// recorded (`gaia_graph::Setup::record`).
+    pub record: Option<String>,
 }
 
 /// `--setting IMAGE.NAME=VALUE`: a recipe parameter for one image, as text.

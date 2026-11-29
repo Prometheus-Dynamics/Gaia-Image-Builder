@@ -68,6 +68,12 @@ digest = "sha256:…"   # the tree it made
   path's place).
 - `gaia lock` runs the prefetch when the lock has no entry for it, or when
   `--update app.prefetch` is given. Otherwise it keeps the entry as it is.
+  To record it, `gaia lock` plans only the prefetch and what it takes: its
+  sources and its `root` image, for the board of the first image that has
+  the component. It plans none of the product's images or generate steps.
+  A product whose images need a setting given at plan time (`--setting`,
+  such as a slot) records its prefetches without it; a prefetch's inputs
+  never depend on an image's settings.
 - `gaia lock --check` compares `inputs` only. It stays offline, runs nothing
   and is quick. A description changed since the lock fails it.
 - `gaia plan` and `gaia build` refuse a prefetch the lock does not record,

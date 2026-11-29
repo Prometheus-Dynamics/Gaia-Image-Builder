@@ -71,7 +71,7 @@ impl Project {
             store,
             tools,
             inputs: inputs(&options.inputs)?,
-            record: options.record,
+            record: options.record.clone(),
         };
         let registry = registry();
         let built = gaia_graph::build(&loaded, &lock, &recipes, &registry, &setup, &builders())

@@ -195,7 +195,7 @@ fn setup() -> Setup {
         .collect(),
         buildroot: None,
         inputs: Default::default(),
-        record: false,
+        record: None,
     }
 }
 

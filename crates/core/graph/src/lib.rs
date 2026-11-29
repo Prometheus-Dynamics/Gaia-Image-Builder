@@ -97,10 +97,12 @@ pub struct Setup {
     /// regular files. An install entry's `{ input = name }` takes its file
     /// from here.
     pub inputs: BTreeMap<String, PathBuf>,
-    /// `gaia lock` recording a prefetch: a prefetch the lock does not
-    /// record for its inputs runs to be recorded ([`PREFETCH_RECORD`])
-    /// instead of being refused.
-    pub record: bool,
+    /// `gaia lock` recording the prefetch of this component: the graph is
+    /// that prefetch and what it takes (its sources and its root image),
+    /// never the product's images, so no image setting is needed; the
+    /// prefetch runs to be recorded ([`PREFETCH_RECORD`]) instead of being
+    /// checked against the lock.
+    pub record: Option<String>,
 }
 
 /// What a prefetch step is given to take its tree as it is, for `gaia

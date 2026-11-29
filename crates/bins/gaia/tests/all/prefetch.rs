@@ -4,7 +4,10 @@
 //! component's make build then takes it at /deps/prefetch, offline;
 //! `--check` refuses a description changed since, offline and running
 //! nothing; and a build whose prefetch makes something else than the lock
-//! records fails, naming both digests.
+//! records fails, naming both digests. Recording plans only the
+//! prefetch and what it takes, so a product that extends a base whose
+//! images need a setting given at plan time (`--setting`) records its
+//! prefetch with none.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -211,6 +214,74 @@ fn a_prefetch_is_recorded_by_gaia_lock_and_its_drift_fails_the_build() {
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("another description"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// The examples' zero-3e-demo, its hello-rust generating with `@slot@`
+/// (an image setting given only at plan time), extended by an app product
+/// that adds a component with a prefetch: `gaia lock` records the prefetch
+/// with no setting, `--check` passes offline, and the product's plan is
+/// what needs the setting.
+#[test]
+fn a_prefetch_records_without_the_settings_the_base_images_need() {
+    if !available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = dir.path();
+    let repo = crate::recipes::repo();
+    crate::os::copy_dir(&repo.join("examples"), &dir.join("examples"));
+    crate::os::copy_dir(&repo.join("recipes"), &dir.join("recipes"));
+    let hello = dir.join("examples/components/hello-rust/component.toml");
+    let text = std::fs::read_to_string(&hello).expect("read");
+    write(
+        &hello,
+        &format!(
+            "{text}\n[generate]\ntool = {{ source = \"src\", package = \"hello-rust\" }}\ndescription = \"daemon\"\nargs = [\"tree\", \"--slot\", \"@slot@\", \"@description@\", \"-o\", \"@out@/board.dts\"]\noutputs = [\"board.dts\"]\n"
+        ),
+    );
+    let board = dir.join("examples/boards/zero-3e/board.toml");
+    let text = std::fs::read_to_string(&board).expect("read");
+    write(
+        &board,
+        &format!("{text}\n[descriptions]\ndaemon = \"daemon-board.toml\"\n"),
+    );
+    write(
+        &dir.join("examples/boards/zero-3e/daemon-board.toml"),
+        "id = \"zero-3e\"\n",
+    );
+
+    write(&dir.join("app/component.toml"), COMPONENT);
+    write(
+        &dir.join("app/fetch/Makefile"),
+        "all:\n\tmkdir -p $(OUT)/repo\n\techo fetched > $(OUT)/repo/lib.jar\n",
+    );
+    write(&dir.join("app/src/Makefile"), "all:\n\tmkdir -p $(OUT)\n");
+    make_root(&dir.join("app/root"));
+    write(
+        &dir.join("product.toml"),
+        "version = 1\nextends = \"examples/products/zero-3e-demo/product.toml\"\nname = \"app\"\n[components]\napp = \"app/component.toml\"\n[[images]]\nname = \"zero-3e-demo\"\ncomponents = [\"app\"]\n",
+    );
+    gaia_store::copy_file(
+        dir.join("examples/products/zero-3e-demo/gaia.lock"),
+        dir.join("gaia.lock"),
+    )
+    .expect("the base's lock");
+
+    let out = gaia(dir, &["lock", "product.toml"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let digest = locked(dir);
+    assert!(digest.starts_with("sha256:"), "{digest}");
+    let out = gaia(dir, &["lock", "product.toml", "--check"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // The product's own plan needs the slot, which the lock never did.
+    let out = gaia(dir, &["plan", "product.toml"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("names @slot@, and the image zero-3e-demo sets no `slot`"),
         "{}",
         stderr(&out)
     );

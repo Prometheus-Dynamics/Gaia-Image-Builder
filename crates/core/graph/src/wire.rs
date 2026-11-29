@@ -37,7 +37,7 @@ struct Graph<'r> {
     host_tools: BTreeMap<String, u32>,
     /// What the plan says about its tools, a line each (the erofs tool).
     notes: Vec<String>,
-    /// `gaia lock` recording prefetches ([`crate::Setup::record`]).
+    /// `gaia lock` recording a prefetch ([`crate::Setup::record`]).
     record: bool,
 }
 
@@ -246,8 +246,22 @@ pub(crate) fn wire(
         generators: BTreeMap::new(),
         host_tools: BTreeMap::new(),
         notes: Vec::new(),
-        record: setup.record,
+        record: setup.record.is_some(),
     };
+    if let Some(name) = &setup.record {
+        record_prefetch(&mut g, loaded, lock, builders, name)?;
+        g.fill(setup)?;
+        return Ok((
+            GraphBody {
+                nodes: g.nodes,
+                edges: g.edges,
+                groups: Vec::new(),
+            },
+            g.origins,
+            BTreeMap::new(),
+            g.notes,
+        ));
+    }
     // Each built component once, by the product's name for it.
     let mut built: BTreeMap<String, u32> = BTreeMap::new();
     let mut host_ports: BTreeMap<String, String> = BTreeMap::new();
@@ -432,6 +446,58 @@ pub(crate) fn wire(
         inputs,
         g.notes,
     ))
+}
+
+/// The graph `gaia lock` runs to record `name`'s prefetch: the prefetch's
+/// own make step and what it takes, for the board of the first image that
+/// has the component. No image, OS or generate step is wired, so a setting
+/// the product leaves to the command line (`--setting`) is not needed.
+fn record_prefetch(
+    g: &mut Graph<'_>,
+    loaded: &Loaded,
+    lock: &Lock,
+    builders: &Builders,
+    name: &str,
+) -> Result<(), Error> {
+    let product_file = &loaded.product.file;
+    let component = loaded.components.get(name).ok_or_else(|| {
+        Error::at(
+            product_file,
+            "components",
+            format!("no component {name} to record the prefetch of"),
+        )
+    })?;
+    let prefetch = component.prefetch.as_ref().ok_or_else(|| {
+        Error::at(
+            &component.file,
+            "prefetch",
+            format!("{name} has no [prefetch]"),
+        )
+    })?;
+    let image = loaded
+        .product
+        .images
+        .iter()
+        .find(|image| {
+            image
+                .components
+                .iter()
+                .chain(&image.data)
+                .chain(&image.initramfs)
+                .any(|c| c == name)
+        })
+        .ok_or_else(|| {
+            Error::at(
+                product_file,
+                "images",
+                format!("{name} is in no image, so no board to record its prefetch for"),
+            )
+        })?;
+    let board = &loaded.boards[image.board.path()];
+    component_build(
+        g, component, prefetch, "prefetch", lock, builders, board, false,
+    )?;
+    Ok(())
 }
 
 /// A Rust component build the product makes, for grouping: the component,
