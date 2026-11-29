@@ -20,6 +20,13 @@ outputs = ["bin/app", "share/app"]
 
 - The source is at `$(SRC)`, every other source of the component (not `root`)
   at `$(DEPS)/<name>`, and the build writes to `$(OUT)`.
+- The build's environment starts from the root image's own: the `Env` of
+  its config, which the image's digest pins (a pulled image's, or one built
+  from a Dockerfile, `ENV` lines included). `PATH` is the image's, or
+  `/usr/bin:/bin` when the root has no config (a path source) or its `Env`
+  sets no `PATH`. Gaia's own variables come next and win: `SRC`, `DEPS`,
+  `OUT`, `SOURCE_DATE_EPOCH=0`, `LC_ALL=C`, `HOME` and `TMPDIR`. A prefetch
+  gets the same.
 - `env` is added after Gaia's own variables. It cannot set `SRC`, `DEPS`, `OUT`
   or `PATH`. A name must be letters, digits and `_`. An error names the key,
   for example `build.env.OUT`.

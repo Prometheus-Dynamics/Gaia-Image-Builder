@@ -12,9 +12,12 @@
 //! - **The sources:** the build source (with the Makefile) at `/src`, each
 //!   other source at `/deps/<name>`, read-only.
 //! - **The Makefile is run** as `make -f /src/Makefile [targets]` in a
-//!   writable, empty `/work/build`, with `SRC=/src`, `DEPS=/deps`,
-//!   `OUT=/work/out`, `SOURCE_DATE_EPOCH=0`, `LC_ALL=C`, `PATH=/usr/bin:/bin`,
-//!   and `HOME` and `TMPDIR` of its own. What it puts under `$(OUT)` is the
+//!   writable, empty `/work/build`. Its environment starts from the image's
+//!   own (`config`, the image's OCI config: its `Env`, pinned by the
+//!   image's digest and in the step's key), then Gaia's, which wins:
+//!   `SRC=/src`, `DEPS=/deps`, `OUT=/work/out`, `SOURCE_DATE_EPOCH=0`,
+//!   `LC_ALL=C`, and `HOME` and `TMPDIR` of its own. `PATH` is the image's,
+//!   or `/usr/bin:/bin` for a root with no config or no `PATH` in it. What it puts under `$(OUT)` is the
 //!   step's output, a tree, each file of it also an artifact; the build
 //!   directory is dropped. An empty `$(OUT)` fails the step.
 //!
@@ -62,7 +65,7 @@ const SHOWN: usize = 20;
 #[node(
     id = "gaia.build.make",
     inputs(
-        store, bwrap, root, source, deps, dep_names, targets, env, outputs, fixed
+        store, bwrap, root, config, source, deps, dep_names, targets, env, outputs, fixed
     ),
     outputs(tree, artifacts)
 )]
@@ -71,6 +74,7 @@ pub fn build_make(
     store: &str,
     bwrap: &str,
     root: Tree,
+    config: Option<&Artifact>,
     source: Tree,
     deps: FanIn<'_, Tree>,
     dep_names: Option<&String>,
@@ -198,18 +202,44 @@ pub fn build_make(
         sandbox = sandbox.input(dir, format!("{DEPS}/{name}"));
         key = key.input(&format!("deps.{name}"), digest);
     }
-    let sandbox = sandbox
-        .env("PATH", "/usr/bin:/bin")
-        .env("LC_ALL", "C")
-        .env("SOURCE_DATE_EPOCH", "0")
-        .env("SRC", SOURCE)
-        .env("DEPS", DEPS)
-        .env("OUT", format!("{WORK}/out"))
-        .env("HOME", format!("{WORK}/home"))
-        .env("TMPDIR", "/tmp")
-        .cwd(format!("{WORK}/build"));
-    let mut sandbox = sandbox;
+    // The image's Env, then Gaia's own, then the component's: each name
+    // once, the later winning.
+    let mut vars: Vec<(String, String)> = Vec::new();
+    fn put(vars: &mut Vec<(String, String)>, name: &str, value: String) {
+        match vars.iter_mut().find(|(n, _)| n == name) {
+            Some(var) => var.1 = value,
+            None => vars.push((name.to_string(), value)),
+        }
+    }
+    if let Some(config) = config {
+        let object = config
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("the image's config is not in the store".into()))?;
+        key = key.input("config", object.digest);
+        for (name, value) in image_env(&store.path(&object)).map_err(fail)? {
+            put(&mut vars, &name, value);
+        }
+    }
+    if !vars.iter().any(|(name, _)| name == "PATH") {
+        put(&mut vars, "PATH", "/usr/bin:/bin".into());
+    }
+    for (name, value) in [
+        ("LC_ALL", "C".to_string()),
+        ("SOURCE_DATE_EPOCH", "0".into()),
+        ("SRC", SOURCE.into()),
+        ("DEPS", DEPS.into()),
+        ("OUT", format!("{WORK}/out")),
+        ("HOME", format!("{WORK}/home")),
+        ("TMPDIR", "/tmp".into()),
+    ] {
+        put(&mut vars, name, value);
+    }
     for (name, value) in &own_env {
+        put(&mut vars, name, value.clone());
+    }
+    let mut sandbox = sandbox.cwd(format!("{WORK}/build"));
+    for (name, value) in &vars {
         sandbox = sandbox.env(name, value);
     }
     let key = sandbox
@@ -316,6 +346,25 @@ pub fn build_make(
 
 /// The paths under `a` and `b` that are not the same in both: missing from
 /// one, another kind, mode, target or content. Sorted.
+/// The `Env` of the OCI image config at `path`, in its order: `NAME=value`
+/// each. A config with none gives none.
+fn image_env(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let text = std::fs::read(path).map_err(|e| format!("the image's config: {e}"))?;
+    let config: serde_json::Value =
+        serde_json::from_slice(&text).map_err(|e| format!("the image's config: {e}"))?;
+    let Some(env) = config["config"]["Env"].as_array() else {
+        return Ok(Vec::new());
+    };
+    env.iter()
+        .map(|item| {
+            item.as_str()
+                .and_then(|text| text.split_once('='))
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .ok_or_else(|| format!("the image's config: `{item}` in Env is not NAME=value"))
+        })
+        .collect()
+}
+
 fn differ(a: &Path, b: &Path) -> std::io::Result<Vec<String>> {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;

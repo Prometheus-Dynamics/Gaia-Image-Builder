@@ -5,7 +5,7 @@
 use daedalus_cpu_author::FanIn;
 use gaia_build_make::build_make;
 use gaia_step::{Ctx, Store};
-use gaia_types::Tree;
+use gaia_types::{Artifact, ArtifactKind, Tree};
 use std::path::{Path, PathBuf};
 
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -139,6 +139,7 @@ impl Fixture {
             &self.store,
             BWRAP,
             self.image(&PROGRAMS, "image"),
+            extra.config.as_ref(),
             source,
             FanIn::values(&deps),
             Some(&names.to_string()),
@@ -165,6 +166,7 @@ struct Extra {
     env: Option<String>,
     outputs: Option<String>,
     fixed: Option<String>,
+    config: Option<Artifact>,
 }
 
 #[test]
@@ -241,6 +243,7 @@ fn a_make_build_is_refused_what_it_cannot_run() {
         &f.store,
         BWRAP,
         f.image(&PROGRAMS[1..], "no-make"),
+        None,
         f.source(),
         FanIn::values(&deps),
         Some(&"lib".to_string()),
@@ -272,7 +275,7 @@ fn a_make_build_takes_env_after_its_own_and_checks_its_declared_outputs() {
     let extra = |env: &str, outputs: &str| Extra {
         env: Some(env.into()),
         outputs: Some(outputs.into()),
-        fixed: None,
+        ..Extra::default()
     };
     let (out, _, _) = f
         .build_with(
@@ -404,4 +407,132 @@ fn only_a_prefetch_has_the_network_and_its_result_must_match_the_lock() {
         .build_with(source(), &[], "", "", fixed("sha256:nope"))
         .expect_err("not a digest");
     assert!(error.contains("is not a sha256 digest"), "{error}");
+}
+
+/// An image config whose `Env` sets `PATH`, a variable of the image's own,
+/// one Gaia sets and one the component sets too.
+const CONFIG: &str = r#"{"architecture":"amd64","config":{"Env":["PATH=/opt/bin:/usr/bin:/bin","FROM_IMAGE=image","LC_ALL=xx_XX","BOTH=image"]}}"#;
+
+/// Writes what the Makefile was given.
+const VARS_MAKEFILE: &str =
+    "all:\n\tmkdir -p $(OUT)\n\techo \"$$PATH $$FROM_IMAGE $$LC_ALL $$BOTH\" > $(OUT)/vars\n";
+
+#[test]
+fn the_environment_is_the_images_then_gaias_then_the_components() {
+    if !available() {
+        return;
+    }
+    let f = Fixture::new();
+    let source = || f.tree("vars-src", &[("Makefile", VARS_MAKEFILE)]);
+    let config = |text: &str, name: &str| {
+        let path = f.root.join(name);
+        std::fs::write(&path, text).expect("write");
+        let store = Store::open(&f.store).expect("store");
+        Artifact {
+            kind: ArtifactKind::Config,
+            object: store.put_file(&path).expect("put").into(),
+        }
+    };
+    let vars = |extra: Extra| {
+        let (out, _, digest) = f.build_with(source(), &[], "", "", extra).expect("built");
+        (
+            std::fs::read_to_string(out.join("vars")).expect("vars"),
+            digest,
+        )
+    };
+    let (given, _) = vars(Extra {
+        env: Some(r#"{"BOTH":"component"}"#.into()),
+        config: Some(config(CONFIG, "config.json")),
+        ..Extra::default()
+    });
+    assert_eq!(
+        given, "/opt/bin:/usr/bin:/bin image C component\n",
+        "the image's PATH and its own variable; Gaia's LC_ALL; the component's BOTH"
+    );
+
+    // No config, or one with no PATH: /usr/bin:/bin.
+    let (plain, _) = vars(Extra::default());
+    assert_eq!(plain, "/usr/bin:/bin  C \n");
+    let (no_path, _) = vars(Extra {
+        config: Some(config(
+            r#"{"config":{"Env":["FROM_IMAGE=image"]}}"#,
+            "no-path.json",
+        )),
+        ..Extra::default()
+    });
+    assert_eq!(no_path, "/usr/bin:/bin image C \n");
+    let (no_env, _) = vars(Extra {
+        config: Some(config(r#"{"config":{}}"#, "no-env.json")),
+        ..Extra::default()
+    });
+    assert_eq!(no_env, "/usr/bin:/bin  C \n");
+
+    // The component still may not set PATH.
+    let error = f
+        .build_with(
+            source(),
+            &[],
+            "",
+            "",
+            Extra {
+                env: Some(r#"{"PATH":"/x"}"#.into()),
+                config: Some(config(CONFIG, "config.json")),
+                ..Extra::default()
+            },
+        )
+        .expect_err("PATH is Gaia's");
+    assert!(error.contains("PATH"), "{error}");
+}
+
+/// The config is in the step's key: another config, another build, even
+/// when what it gives the Makefile is the same.
+#[test]
+fn the_images_config_is_in_the_key() {
+    if !available() {
+        return;
+    }
+    let f = Fixture::new();
+    let source = || {
+        f.tree(
+            "key-src",
+            &[(
+                "Makefile",
+                "all:\n\tmkdir -p $(OUT)\n\tcat /proc/sys/kernel/random/uuid > $(OUT)/nonce\n",
+            )],
+        )
+    };
+    let config = |text: &str, name: &str| {
+        let path = f.root.join(name);
+        std::fs::write(&path, text).expect("write");
+        let store = Store::open(&f.store).expect("store");
+        Artifact {
+            kind: ArtifactKind::Config,
+            object: store.put_file(&path).expect("put").into(),
+        }
+    };
+    let made = |config: Option<Artifact>| {
+        f.build_with(
+            source(),
+            &[],
+            "",
+            "",
+            Extra {
+                config,
+                ..Extra::default()
+            },
+        )
+        .expect("built")
+        .2
+    };
+    let a = made(Some(config(r#"{"config":{"Env":["A=1"]}}"#, "a.json")));
+    assert_eq!(
+        made(Some(config(r#"{"config":{"Env":["A=1"]}}"#, "a2.json"))),
+        a,
+        "the same config: kept"
+    );
+    let b = made(Some(config(
+        r#"{"config":{"Env":["A=1"]},"created":"x"}"#,
+        "b.json",
+    )));
+    assert_ne!(a, b, "another config: made again");
 }

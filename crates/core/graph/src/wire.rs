@@ -109,6 +109,13 @@ impl Graph<'_> {
         self.inputs(node).iter().any(|p| p.name == port)
     }
 
+    fn has_output(&self, node: u32, port: &str) -> bool {
+        let id = &self.nodes[node as usize].id;
+        self.registry
+            .entry(id)
+            .is_some_and(|entry| entry.decl.outputs.iter().any(|p| p.name == port))
+    }
+
     fn first_output(&self, node: u32) -> Option<&'static str> {
         let id = &self.nodes[node as usize].id;
         self.registry
@@ -943,6 +950,10 @@ fn component_build(
         }
         let out = g.first_output(from).unwrap_or("tree");
         g.edge((from, out), (node, &port));
+        // An image root's config, for a builder that starts from its Env.
+        if port == "root" && g.has_input(node, "config") && g.has_output(from, "config") {
+            g.edge((from, "config"), (node, "config"));
+        }
         if port == "source" {
             built_from = Some((from, out));
         }

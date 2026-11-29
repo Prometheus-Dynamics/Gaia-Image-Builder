@@ -275,3 +275,93 @@ fn a_relative_context_is_found_from_its_file_through_extends() {
         lock
     );
 }
+
+/// A make build's root built from a Dockerfile whose image sets `PATH`
+/// (`ENV PATH=/opt/tools/bin:…`) to reach a tool outside `/usr/bin`: the
+/// Makefile finds it there. The image is made `FROM scratch` of this
+/// machine's make and shell, so no registry is asked.
+#[test]
+fn a_make_build_takes_path_from_its_images_config() {
+    let Some(_) = podman() else {
+        return;
+    };
+    if !crate::prefetch::available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("checkout");
+    std::fs::create_dir_all(root.join(".git")).expect("mkdir");
+    write(
+        &root.join("boards/pc/board.toml"),
+        "version = 1\nname = \"pc\"\n[target]\narch = \"x86_64\"\nos = \"linux\"\n",
+    );
+    let context = root.join("components/c/docker/build");
+    crate::prefetch::make_root(&context.join("root"));
+    write(
+        &context.join("root/opt/tools/bin/greet"),
+        "#!/bin/sh\necho hello from the image PATH\n",
+    );
+    std::fs::set_permissions(
+        context.join("root/opt/tools/bin/greet"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("chmod");
+    write(
+        &context.join("Dockerfile"),
+        "FROM scratch\nCOPY root/ /\nENV PATH=/opt/tools/bin:/usr/bin:/bin\nENV GREETING=from-the-image\n",
+    );
+    write(
+        &root.join("components/c/component.toml"),
+        "version = 1\nname = \"c\"\n[sources.src]\npath = \"src\"\n[sources.root]\nimage = { dockerfile = \"docker/build/Dockerfile\" }\n[build]\nbuilder = \"make\"\nsource = \"src\"\n",
+    );
+    write(
+        &root.join("components/c/src/Makefile"),
+        "all:\n\tmkdir -p $(OUT)\n\tgreet > $(OUT)/greeting\n\techo \"$$PATH $$GREETING\" > $(OUT)/env\n",
+    );
+    write(
+        &root.join("recipes/tarball.toml"),
+        "version = 1\nname = \"tarball\"\n[stages]\ntar = \"gaia.compress.tar\"\n[inputs]\nbuild = [\"tar.tree\"]\n[outputs]\ntar = \"tar.archive\"\n",
+    );
+    write(
+        &root.join("product.toml"),
+        "version = 1\nname = \"p\"\n[components]\nc = \"components/c/component.toml\"\n[[images]]\nname = \"a\"\nboard = \"boards/pc/board.toml\"\ncomponents = [\"c\"]\nrecipe = \"tarball\"\n",
+    );
+    write(&root.join("gaia.lock"), "version = 1\n");
+    let out = gaia(&root, &["lock", "product.toml"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = gaia(&root, &["build", "product.toml", "--until", "c.build"]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{err}");
+    // What it made, from the run's record.
+    let runs = root.join("runs");
+    let mut files: Vec<_> = std::fs::read_dir(&runs)
+        .expect("runs")
+        .map(|e| e.expect("entry").path())
+        .collect();
+    files.sort();
+    let run: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(files.last().expect("a run")).expect("read"))
+            .expect("json");
+    let tree = run["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .find(|step| step["step"] == "gaia.build.make")
+        .and_then(|step| step["outputs"]["out"].as_str())
+        .expect("the make step's tree")
+        .to_string();
+    let made = gaia_store::Store::open(root.join("store"))
+        .expect("store")
+        .path(&tree.parse().expect("an object reference"));
+    let read = |name: &str| std::fs::read_to_string(made.join(name)).expect(name);
+    assert_eq!(read("greeting"), "hello from the image PATH\n");
+    assert_eq!(
+        read("env"),
+        "/opt/tools/bin:/usr/bin:/bin from-the-image\n",
+        "the image's Env reaches the Makefile"
+    );
+}
