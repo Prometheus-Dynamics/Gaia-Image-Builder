@@ -97,7 +97,15 @@ pub struct Setup {
     /// regular files. An install entry's `{ input = name }` takes its file
     /// from here.
     pub inputs: BTreeMap<String, PathBuf>,
+    /// `gaia lock` recording a prefetch: a prefetch the lock does not
+    /// record for its inputs runs to be recorded ([`PREFETCH_RECORD`])
+    /// instead of being refused.
+    pub record: bool,
 }
+
+/// What a prefetch step is given to take its tree as it is, for `gaia
+/// lock` to record, instead of a digest to check it against.
+pub const PREFETCH_RECORD: &str = "record";
 
 /// The builder of an out-of-tree kernel module. Its build is not a layer
 /// of the root filesystem: it is made against the image's kernel and placed

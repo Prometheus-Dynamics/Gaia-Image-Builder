@@ -25,6 +25,18 @@ pub struct Component {
     #[serde(default)]
     pub sources: BTreeMap<String, Source>,
     pub build: Option<Build>,
+    /// The one step of a component that reaches the network, for what a
+    /// build fetches (a gradle repository, a pnpm store): a make build,
+    /// `network = true`, its output locked by digest (`<name>.prefetch`,
+    /// kind `fixed`, recorded by `gaia lock` running it) and mounted
+    /// read-only into the component's own make build, which stays offline,
+    /// at `/deps/prefetch`. See `docs/prefetch.md`.
+    pub prefetch: Option<Build>,
+    /// The digest of what the prefetch is made from: its table and every
+    /// source's description (see [`Component::prefetch_inputs`]). Empty
+    /// without a prefetch. Not written in the file.
+    #[serde(skip)]
+    pub prefetch_inputs: String,
     /// Files put into the image.
     #[serde(default)]
     pub install: Vec<Install>,
@@ -190,7 +202,22 @@ pub struct Build {
     /// is planned; this crate does not know them.
     #[serde(default)]
     pub settings: toml::Table,
+    /// Variables for the build, after the builder's own; a builder's own
+    /// paths (`SRC`, `DEPS`, `OUT`, `PATH`) are not among them. A builder
+    /// that takes none refuses them when the graph is planned.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Paths in the build's output each of which must be there when it
+    /// ends: a missing one fails the build, by its name.
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    /// Reaches the network: only a `[prefetch]`, and a prefetch always.
+    #[serde(default)]
+    pub network: bool,
 }
+
+/// Variables a build's `env` may not set: the builder's own paths.
+pub const BUILD_PATHS: [&str; 4] = ["SRC", "DEPS", "OUT", "PATH"];
 
 /// One file put into the image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,6 +399,19 @@ impl Component {
                 &build.source,
                 component.sources.keys(),
             )?;
+            check_build(path, "build", build)?;
+            if build.network {
+                return Err(Error::new(
+                    path,
+                    "build.network",
+                    "a build is offline; only a [prefetch] reaches the network, and its output is locked by digest",
+                ));
+            }
+        }
+        if let Some(prefetch) = &component.prefetch {
+            check_prefetch(path, &component, prefetch)?;
+            let inputs = component.prefetch_digest(prefetch);
+            component.prefetch_inputs = inputs;
         }
         if let Some(generate) = &mut component.generate {
             for (table, image) in [
@@ -628,11 +668,162 @@ impl Component {
     /// What the lock must hold for the component's sources, named
     /// `<component>.<source>`.
     pub fn wants(&self) -> Vec<(String, Want)> {
-        self.sources
+        let mut wants: Vec<(String, Want)> = self
+            .sources
             .iter()
             .flat_map(|(name, source)| source.wants(&format!("{}.{name}", self.name)))
-            .collect()
+            .collect();
+        if self.prefetch.is_some() {
+            wants.push((
+                format!("{}.prefetch", self.name),
+                Want::Fixed {
+                    inputs: self.prefetch_inputs.clone(),
+                },
+            ));
+        }
+        wants
     }
+
+    /// `sha256:<hex>` over what `prefetch` is made from, as written: its
+    /// table, and each source's description (a path relative to this file;
+    /// a Dockerfile image with its inputs' digest). A source's own content
+    /// is locked on its own; what the prefetch made is its lock entry's
+    /// `digest`.
+    fn prefetch_digest(&self, prefetch: &Build) -> String {
+        use sha2::{Digest as _, Sha256};
+        let dir = self.file.parent().unwrap_or(Path::new(""));
+        let rel = |path: &RelPath| crate::common::relative(path.path(), dir);
+        let mut text = String::from("gaia prefetch inputs 1\n");
+        text.push_str(&format!(
+            "builder\0{}\nsource\0{}\nsettings\0{}\n",
+            prefetch.builder, prefetch.source, prefetch.settings
+        ));
+        for (name, value) in &prefetch.env {
+            text.push_str(&format!("env\0{name}\0{value}\n"));
+        }
+        for output in &prefetch.outputs {
+            text.push_str(&format!("output\0{output}\n"));
+        }
+        for (name, source) in &self.sources {
+            let described = match source {
+                Source::Git {
+                    url,
+                    reference,
+                    subdir,
+                } => format!(
+                    "git\0{url}\0{reference}\0{}",
+                    subdir.as_ref().map_or("", |s| s.as_str())
+                ),
+                Source::Download { url } => format!("download\0{url}"),
+                Source::Image {
+                    reference,
+                    platform,
+                } => format!("image\0{reference}\0{platform:?}"),
+                Source::Dockerfile {
+                    dockerfile, digest, ..
+                } => format!("dockerfile\0{}\0{digest}", rel(dockerfile)),
+                Source::Path { path } => format!("path\0{}", rel(path)),
+                Source::Rust { version, targets } => {
+                    format!("rust\0{version}\0{}", targets.join(","))
+                }
+            };
+            text.push_str(&format!("source\0{name}\0{described}\n"));
+        }
+        let digest = Sha256::digest(text.as_bytes());
+        format!("sha256:{}", crate::dockerfile::hex(&digest))
+    }
+}
+
+/// A build's `env` names and `outputs` paths, at `table` (`build`,
+/// `prefetch`).
+fn check_build(path: &Path, table: &str, build: &Build) -> Result<(), Error> {
+    for name in build.env.keys() {
+        if BUILD_PATHS.contains(&name.as_str()) {
+            return Err(Error::new(
+                path,
+                format!("{table}.env.{name}"),
+                format!(
+                    "`{name}` is the builder's own; a build's env does not set {}",
+                    BUILD_PATHS.join(", ")
+                ),
+            ));
+        }
+        let good = name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !good {
+            return Err(Error::new(
+                path,
+                format!("{table}.env.{name}"),
+                format!("`{name}` is not a variable's name: letters, digits and _"),
+            ));
+        }
+    }
+    for (index, output) in build.outputs.iter().enumerate() {
+        let plain = !output.is_empty()
+            && Path::new(output)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !plain {
+            return Err(Error::new(
+                path,
+                format!("{table}.outputs[{index}]"),
+                format!(
+                    "`{output}` is not a path in the build's output: write it relative, with no `.` or `..`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A prefetch: a make build that reaches the network, for a component with
+/// a make build of its own, which takes its output at `/deps/prefetch`.
+fn check_prefetch(path: &Path, component: &Component, prefetch: &Build) -> Result<(), Error> {
+    check_source(
+        path,
+        "prefetch.source",
+        &prefetch.source,
+        component.sources.keys(),
+    )?;
+    check_build(path, "prefetch", prefetch)?;
+    if prefetch.builder != "make" {
+        return Err(Error::new(
+            path,
+            "prefetch.builder",
+            format!(
+                "a prefetch is a make build (`builder = \"make\"`), not `{}`",
+                prefetch.builder
+            ),
+        ));
+    }
+    if !prefetch.network {
+        return Err(Error::new(
+            path,
+            "prefetch.network",
+            "a prefetch is the step that reaches the network, its output locked by digest: write `network = true`",
+        ));
+    }
+    match &component.build {
+        Some(build) if build.builder == "make" => {}
+        _ => {
+            return Err(Error::new(
+                path,
+                "prefetch",
+                "a prefetch's output is mounted into the component's make build, at /deps/prefetch; this component has no make build",
+            ));
+        }
+    }
+    if component.sources.contains_key("prefetch") {
+        return Err(Error::new(
+            path,
+            "sources.prefetch",
+            "`prefetch` is where the prefetch's output is mounted (/deps/prefetch); give this source another name",
+        ));
+    }
+    Ok(())
 }
 
 /// What a `from` is checked against: the component file, its directory,

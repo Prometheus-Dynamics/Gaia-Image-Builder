@@ -61,6 +61,11 @@ pub enum Entry {
     /// build inputs (see `gaia_describe::Source::Dockerfile`): the path is
     /// the Dockerfile's.
     Dockerfile { path: String, digest: String },
+    /// A component's prefetch, the one step that reaches the network: the
+    /// digest of what it is made from (its description) and of the tree
+    /// it made, recorded by `gaia lock` running it. A build checks the
+    /// tree it makes against `digest`.
+    Fixed { inputs: String, digest: String },
 }
 
 impl Entry {
@@ -72,6 +77,7 @@ impl Entry {
             Self::Tree { .. } => "tree",
             Self::Product { .. } => "product",
             Self::Dockerfile { .. } => "dockerfile",
+            Self::Fixed { .. } => "fixed",
         }
     }
 
@@ -83,7 +89,8 @@ impl Entry {
             | Self::Image { digest, .. }
             | Self::Tree { digest, .. }
             | Self::Product { digest, .. }
-            | Self::Dockerfile { digest, .. } => digest,
+            | Self::Dockerfile { digest, .. }
+            | Self::Fixed { digest, .. } => digest,
         }
     }
 }

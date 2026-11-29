@@ -322,3 +322,38 @@ fn a_dockerfile_image_round_trips_and_its_digest_is_checked() {
         "a digest out of form"
     );
 }
+
+/// A prefetch's fixed output: the digest of its description and the digest
+/// of the tree it made, written and read back the same; checked by the
+/// description alone.
+#[test]
+fn a_fixed_output_round_trips_and_is_checked_by_its_inputs() {
+    let mut lock = Lock::default();
+    lock.insert(
+        "app.prefetch",
+        Entry::Fixed {
+            inputs: digest("12"),
+            digest: digest("34"),
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"fixed\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+    let want = |byte: &str| {
+        vec![(
+            "app.prefetch",
+            Want::Fixed {
+                inputs: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("12")).expect("the same description");
+    let error = check(&read, &want("56")).expect_err("another description");
+    assert!(error.to_string().contains("app.prefetch"), "{error}");
+    assert!(
+        Lock::parse(&text.replace(&digest("34"), "sha256:34")).is_err(),
+        "a digest out of form"
+    );
+}

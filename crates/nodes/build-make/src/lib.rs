@@ -18,8 +18,22 @@
 //!   step's output, a tree, each file of it also an artifact; the build
 //!   directory is dropped. An empty `$(OUT)` fails the step.
 //!
+//! - **`env`** (a JSON object of names to values) is set after Gaia's own,
+//!   and may not set `SRC`, `DEPS`, `OUT` or `PATH`. **`outputs`** (a JSON
+//!   list of paths under `$(OUT)`) must each be there when the Makefile
+//!   ends; a missing one fails the step, by name.
+//! - **A prefetch** (`fixed` given): the one make build that reaches the
+//!   network, with this machine's `/etc/resolv.conf` (the image's CA
+//!   certificates). `fixed` is the digest the lock records for its
+//!   `$(OUT)` tree, and a tree that hashes otherwise fails the step with
+//!   both digests and, when the recorded tree is still in the store, the
+//!   paths that differ; `record` takes the tree as it is, for `gaia lock`
+//!   to record. The digest is not in the key: a kept prefetch is not
+//!   fetched again.
+//!
 //! The key holds the image's and every source's digest with its name, the
-//! targets and what the sandbox adds.
+//! targets and what the sandbox adds (the network switch and the
+//! environment among it), and the declared outputs.
 
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -34,6 +48,12 @@ const RECIPE_VERSION: u32 = 1;
 const SOURCE: &str = "/src";
 const DEPS: &str = "/deps";
 const WORK: &str = "/work";
+/// What `env` may not set: the build's own paths.
+const RESERVED: [&str; 4] = ["SRC", "DEPS", "OUT", "PATH"];
+/// `fixed` for a prefetch whose tree is taken as it is, to be recorded.
+pub const RECORD: &str = "record";
+/// How many differing paths a fixed-output mismatch lists.
+const SHOWN: usize = 20;
 
 /// Runs `/src/Makefile` of `source` with `targets` (words separated by
 /// spaces; empty for the Makefile's first) in the image `root`, the trees
@@ -41,7 +61,9 @@ const WORK: &str = "/work";
 /// (separated by spaces, in the same order). `bwrap` runs it.
 #[node(
     id = "gaia.build.make",
-    inputs(store, bwrap, root, source, deps, dep_names, targets),
+    inputs(
+        store, bwrap, root, source, deps, dep_names, targets, env, outputs, fixed
+    ),
     outputs(tree, artifacts)
 )]
 #[allow(clippy::too_many_arguments)]
@@ -53,6 +75,9 @@ pub fn build_make(
     deps: FanIn<'_, Tree>,
     dep_names: Option<&String>,
     targets: Option<&String>,
+    env: Option<&String>,
+    outputs: Option<&String>,
+    fixed: Option<&String>,
     cx: &Ctx,
 ) -> Result<(Tree, Vec<Artifact>), StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -103,7 +128,67 @@ pub fn build_make(
             "target `{bad}` is a flag; the Makefile sets its own flags"
         )));
     }
-    let mut sandbox = Sandbox::new(bwrap, root_dir.clone()).input(source_dir.clone(), SOURCE);
+    let parse = |what: &str, text: Option<&String>| -> Result<serde_json::Value, StepError> {
+        match text.map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            None => Ok(serde_json::Value::Null),
+            Some(text) => {
+                serde_json::from_str(text).map_err(|e| fail(format!("`{what}` is not JSON: {e}")))
+            }
+        }
+    };
+    let own_env: Vec<(String, String)> = match parse("env", env)? {
+        serde_json::Value::Null => Vec::new(),
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .map(|(name, value)| match value {
+                serde_json::Value::String(value) => Ok((name, value)),
+                other => Err(fail(format!("env {name}: {other} is not text"))),
+            })
+            .collect::<Result<_, _>>()?,
+        other => return Err(fail(format!("env: {other} is not an object"))),
+    };
+    if let Some((name, _)) = own_env
+        .iter()
+        .find(|(name, _)| RESERVED.contains(&name.as_str()))
+    {
+        return Err(fail(format!(
+            "env {name}: the build's own; env does not set {}",
+            RESERVED.join(", ")
+        )));
+    }
+    let declared: Vec<String> = match parse("outputs", outputs)? {
+        serde_json::Value::Null => Vec::new(),
+        serde_json::Value::Array(list) => list
+            .into_iter()
+            .map(|value| match value {
+                serde_json::Value::String(path) => Ok(path),
+                other => Err(fail(format!("outputs: {other} is not a path"))),
+            })
+            .collect::<Result<_, _>>()?,
+        other => return Err(fail(format!("outputs: {other} is not a list"))),
+    };
+    for path in &declared {
+        let plain = !path.is_empty()
+            && Path::new(path)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !plain {
+            return Err(fail(format!("output `{path}` is not a path under $(OUT)")));
+        }
+    }
+    let fixed = match fixed.map(|f| f.trim()).filter(|f| !f.is_empty()) {
+        None => None,
+        Some(RECORD) => Some(None),
+        Some(text) => Some(Some(gaia_store::Digest::parse(text).ok_or_else(|| {
+            fail(format!(
+                "fixed `{text}` is not a sha256 digest, nor `{RECORD}`"
+            ))
+        })?)),
+    };
+    let mut sandbox = Sandbox::new(bwrap, root_dir.clone())
+        .input(source_dir.clone(), SOURCE)
+        .network(fixed.is_some())
+        .host_dns(fixed.is_some());
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .input("root", root_digest)
         .input("source", source_digest)
@@ -123,10 +208,19 @@ pub fn build_make(
         .env("HOME", format!("{WORK}/home"))
         .env("TMPDIR", "/tmp")
         .cwd(format!("{WORK}/build"));
-    let key = sandbox.key(key).finish();
-    let made = Step::new(&store, cx, NAME, key).look_up_or_make(
-        &[("out", Path::new("work/out"))],
-        |work| {
+    let mut sandbox = sandbox;
+    for (name, value) in &own_env {
+        sandbox = sandbox.env(name, value);
+    }
+    let key = sandbox
+        .key(key)
+        .config("outputs", declared.join("\0"))
+        .finish();
+    // Recording runs the prefetch anew (`gaia lock --update` fetches
+    // again); a locked one is kept under its key like any step.
+    let made = Step::new(&store, cx, NAME, key)
+        .fresh(matches!(fixed, Some(None)))
+        .look_up_or_make(&[("out", Path::new("work/out"))], |work| {
             let io = |e: std::io::Error| StepError::body(NAME, e.to_string());
             let dir = work.dir().join("work");
             for sub in ["build", "out", "home"] {
@@ -161,10 +255,43 @@ pub fn build_make(
                     "the Makefile put nothing under $(OUT)",
                 ));
             }
+            for path in &declared {
+                if std::fs::symlink_metadata(dir.join("out").join(path)).is_err() {
+                    return Err(StepError::body(
+                        NAME,
+                        format!("the Makefile did not make $(OUT)/{path}, a declared output"),
+                    ));
+                }
+            }
             Ok(())
-        },
-    )?;
+        })?;
     let out = made.outputs["out"];
+    if let Some(Some(want)) = fixed
+        && out.digest != want
+    {
+        let mut message = format!(
+            "the prefetch made {}, and the lock records {want}: what it fetched has changed. If the new result is the one wanted, record it with `gaia lock --update <component>.prefetch`",
+            out.digest
+        );
+        let old = store.path(&gaia_store::ObjectRef {
+            kind: out.kind,
+            digest: want,
+        });
+        if old.is_dir() {
+            let differ = differ(&old, &store.path(&out)).map_err(|e| fail(e.to_string()))?;
+            message.push_str(&format!(
+                "\npaths that differ from the recorded tree ({} in all):",
+                differ.len()
+            ));
+            for path in differ.iter().take(SHOWN) {
+                message.push_str(&format!("\n  {path}"));
+            }
+            if differ.len() > SHOWN {
+                message.push_str("\n  …");
+            }
+        }
+        return Err(fail(message));
+    }
     let mut files = Vec::new();
     walk(&store.path(&out), &mut files).map_err(|e| fail(e.to_string()))?;
     files.sort();
@@ -185,6 +312,47 @@ pub fn build_make(
         },
         artifacts,
     ))
+}
+
+/// The paths under `a` and `b` that are not the same in both: missing from
+/// one, another kind, mode, target or content. Sorted.
+fn differ(a: &Path, b: &Path) -> std::io::Result<Vec<String>> {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+    fn list(root: &Path, under: &Path, out: &mut BTreeMap<String, String>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(root.join(under))? {
+            let entry = entry?;
+            let path = under.join(entry.file_name());
+            let full = root.join(&path);
+            let meta = std::fs::symlink_metadata(&full)?;
+            let what = if meta.file_type().is_symlink() {
+                format!("link {}", std::fs::read_link(&full)?.display())
+            } else if meta.is_dir() {
+                list(root, &path, out)?;
+                format!("dir {:o}", meta.permissions().mode() & 0o7777)
+            } else {
+                format!(
+                    "file {:o} {}",
+                    meta.permissions().mode() & 0o7777,
+                    gaia_store::file_digest(&full).map_err(std::io::Error::other)?
+                )
+            };
+            out.insert(path.display().to_string(), what);
+        }
+        Ok(())
+    }
+    let (mut left, mut right) = (BTreeMap::new(), BTreeMap::new());
+    list(a, Path::new(""), &mut left)?;
+    list(b, Path::new(""), &mut right)?;
+    let mut paths: Vec<String> = left
+        .keys()
+        .chain(right.keys())
+        .filter(|path| left.get(*path) != right.get(*path))
+        .cloned()
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// Every regular file under `dir`.

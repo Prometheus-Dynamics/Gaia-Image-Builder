@@ -40,8 +40,8 @@ pub use common::{
     rust_host_triple, rust_pieces,
 };
 pub use component::{
-    Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group, InSource, Install,
-    InstallFrom, Package, Requires, Service, User,
+    BUILD_PATHS, Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group,
+    InSource, Install, InstallFrom, Package, Requires, Service, User,
 };
 pub use error::Error;
 pub use product::{

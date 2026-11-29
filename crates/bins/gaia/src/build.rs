@@ -53,7 +53,7 @@ pub fn build(options: &args::Project) -> Result<(), Stop> {
 }
 
 /// One build of `options`; its record.
-fn build_one(options: &args::Project) -> Result<Run, Stop> {
+pub(crate) fn build_one(options: &args::Project) -> Result<Run, Stop> {
     let project = Project::open(options)?;
     if options.dev_reuse {
         let doc = serde_json::to_value(&project.built.doc).map_err(Stop::usage)?;

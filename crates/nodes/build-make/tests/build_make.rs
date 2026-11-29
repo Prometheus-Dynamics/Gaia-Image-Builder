@@ -120,6 +120,20 @@ impl Fixture {
         names: &str,
         targets: &str,
     ) -> Result<(PathBuf, usize), String> {
+        self.build_with(source, deps, names, targets, Extra::default())
+            .map(|(out, artifacts, _)| (out, artifacts))
+    }
+
+    /// [`Fixture::build`] with `env`, `outputs` and `fixed`; also the
+    /// digest of the tree made.
+    fn build_with(
+        &self,
+        source: Tree,
+        deps: &[Tree],
+        names: &str,
+        targets: &str,
+        extra: Extra,
+    ) -> Result<(PathBuf, usize, String), String> {
         let deps: Vec<Option<Tree>> = deps.iter().cloned().map(Some).collect();
         let (tree, artifacts) = build_make(
             &self.store,
@@ -129,13 +143,28 @@ impl Fixture {
             FanIn::values(&deps),
             Some(&names.to_string()),
             Some(&targets.to_string()),
+            extra.env.as_ref(),
+            extra.outputs.as_ref(),
+            extra.fixed.as_ref(),
             &Ctx::new(),
         )
         .map_err(|e| e.to_string())?;
         let store = Store::open(&self.store).expect("store");
         let object = tree.object.object_ref().expect("stored");
-        Ok((store.path(&object), artifacts.len()))
+        Ok((
+            store.path(&object),
+            artifacts.len(),
+            object.digest.to_string(),
+        ))
     }
+}
+
+/// The inputs a plain build leaves out.
+#[derive(Default)]
+struct Extra {
+    env: Option<String>,
+    outputs: Option<String>,
+    fixed: Option<String>,
 }
 
 #[test]
@@ -216,6 +245,9 @@ fn a_make_build_is_refused_what_it_cannot_run() {
         FanIn::values(&deps),
         Some(&"lib".to_string()),
         None,
+        None,
+        None,
+        None,
         &Ctx::new(),
     )
     .map(|_| ())
@@ -224,4 +256,153 @@ fn a_make_build_is_refused_what_it_cannot_run() {
         error.to_string().contains("the image has no /usr/bin/make"),
         "{error}"
     );
+}
+
+/// Writes what it was given in the environment, and declares outputs.
+const ENV_MAKEFILE: &str =
+    "all:\n\tmkdir -p $(OUT)/doc\n\techo \"$$GREETING $(GREETING) $$OUT\" > $(OUT)/doc/greeting\n";
+
+#[test]
+fn a_make_build_takes_env_after_its_own_and_checks_its_declared_outputs() {
+    if !available() {
+        return;
+    }
+    let f = Fixture::new();
+    let source = || f.tree("env-src", &[("Makefile", ENV_MAKEFILE)]);
+    let extra = |env: &str, outputs: &str| Extra {
+        env: Some(env.into()),
+        outputs: Some(outputs.into()),
+        fixed: None,
+    };
+    let (out, _, _) = f
+        .build_with(
+            source(),
+            &[],
+            "",
+            "",
+            extra(r#"{"GREETING":"hi"}"#, r#"["doc/greeting", "doc"]"#),
+        )
+        .expect("built");
+    assert_eq!(
+        std::fs::read_to_string(out.join("doc/greeting")).expect("greeting"),
+        "hi hi /work/out\n",
+        "the variable reaches the Makefile and its commands; OUT stays Gaia's"
+    );
+
+    let error = f
+        .build_with(
+            source(),
+            &[],
+            "",
+            "",
+            extra("{}", r#"["doc/greeting", "doc/manual.pdf"]"#),
+        )
+        .expect_err("a declared output is missing");
+    assert!(
+        error.contains("the Makefile did not make $(OUT)/doc/manual.pdf, a declared output"),
+        "{error}"
+    );
+
+    for reserved in ["OUT", "SRC", "DEPS", "PATH"] {
+        let error = f
+            .build_with(
+                source(),
+                &[],
+                "",
+                "",
+                extra(&format!(r#"{{"{reserved}":"/x"}}"#), "[]"),
+            )
+            .expect_err("a reserved name");
+        assert!(error.contains(reserved), "{error}");
+    }
+    let error = f
+        .build_with(source(), &[], "", "", extra("{}", r#"["../up"]"#))
+        .expect_err("an output outside $(OUT)");
+    assert!(error.contains("../up"), "{error}");
+}
+
+/// What a build sees of the network and the resolver, a value new on
+/// every run and one that never changes.
+const NET_MAKEFILE: &str = "all:\n\tmkdir -p $(OUT)\n\tcat /proc/net/dev > $(OUT)/net\n\tcat /proc/sys/kernel/random/uuid > $(OUT)/nonce\n\techo same > $(OUT)/same\n\t-cat /etc/resolv.conf > $(OUT)/resolv\n";
+
+/// The interfaces `/proc/net/dev` lists.
+fn interfaces(text: &str) -> Vec<String> {
+    text.lines()
+        .skip(2)
+        .filter_map(|line| line.split(':').next())
+        .map(|name| name.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn only_a_prefetch_has_the_network_and_its_result_must_match_the_lock() {
+    if !available() {
+        return;
+    }
+    let host = interfaces(&std::fs::read_to_string("/proc/net/dev").expect("net"));
+    let f = Fixture::new();
+    let source = || f.tree("net-src", &[("Makefile", NET_MAKEFILE)]);
+    let fixed = |fixed: &str| Extra {
+        fixed: Some(fixed.into()),
+        ..Extra::default()
+    };
+    let net = |out: &Path| interfaces(&std::fs::read_to_string(out.join("net")).expect("net"));
+
+    // An offline step: a network namespace of its own, with only lo.
+    let (out, _, _) = f
+        .build_with(source(), &[], "", "", Extra::default())
+        .expect("built");
+    assert_eq!(net(&out), ["lo"], "an offline step has no network");
+    let resolv = |out: &Path| std::fs::read(out.join("resolv")).expect("resolv");
+    assert!(resolv(&out).is_empty(), "nor this machine's resolver");
+
+    // A prefetch being recorded shares this machine's network, and runs
+    // anew each time it is recorded.
+    let (out, _, first) = f
+        .build_with(source(), &[], "", "", fixed("record"))
+        .expect("recorded");
+    assert_eq!(net(&out), host, "a prefetch has the network");
+    assert_eq!(
+        resolv(&out),
+        std::fs::read("/etc/resolv.conf").expect("this machine's resolv.conf"),
+        "a prefetch resolves names as this machine does"
+    );
+    let (_, _, second) = f
+        .build_with(source(), &[], "", "", fixed("record"))
+        .expect("recorded");
+    assert_ne!(first, second, "recording runs the prefetch again");
+
+    // Locked to the second: kept under its key, it matches.
+    f.build_with(source(), &[], "", "", fixed(&second))
+        .expect("matches the lock");
+
+    // Locked to the first, while the step's key holds the second: what it
+    // made has changed, and the error says both and which files differ (the
+    // first tree is still in the store).
+    let error = f
+        .build_with(source(), &[], "", "", fixed(&first))
+        .expect_err("a drifted prefetch");
+    assert!(
+        error.contains(&format!("the prefetch made {second}")),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!("the lock records {first}")),
+        "{error}"
+    );
+    assert!(
+        error.contains("nonce"),
+        "the differing file is named: {error}"
+    );
+    assert!(error.contains("(2 in all)"), "{error}");
+    assert!(
+        !error.contains("  same"),
+        "a file that is the same is not: {error}"
+    );
+    assert!(error.contains("gaia lock --update"), "{error}");
+
+    let error = f
+        .build_with(source(), &[], "", "", fixed("sha256:nope"))
+        .expect_err("not a digest");
+    assert!(error.contains("is not a sha256 digest"), "{error}");
 }

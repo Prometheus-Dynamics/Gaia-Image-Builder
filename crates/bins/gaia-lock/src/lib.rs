@@ -16,6 +16,13 @@
 //!   is recorded as kind `dockerfile`: the Dockerfile's path relative to
 //!   the product and the digest of its build inputs. Nothing is asked of a
 //!   registry; a change to an input is a change to the lock.
+//! - A component's prefetch (`[prefetch]`, the one step on the network) is
+//!   recorded as `<component>.prefetch`, kind `fixed`: the digest of its
+//!   description and of the tree it made. A missing entry, one recorded for
+//!   another description, or one named with `--update` is recorded by
+//!   running the step (the [`Recorder`] the gaia program gives), after
+//!   every other entry is resolved; `--check` compares the description
+//!   alone and runs nothing.
 //! - Entries no description uses are dropped.
 //!
 //! A git ref resolves to its commit (an annotated tag to the commit it
@@ -44,6 +51,30 @@ pub struct Options {
     pub tools: Tools,
     /// Where downloads and manifests are fetched to be hashed.
     pub scratch: PathBuf,
+}
+
+/// A prefetch to record: the product, its lock entry's name, the lock as
+/// resolved so far (every entry but the prefetches), and the tools and
+/// store `--tool` and `--store` gave.
+#[derive(Debug)]
+pub struct Record<'a> {
+    pub product: &'a Path,
+    pub name: &'a str,
+    pub lock: &'a Lock,
+    pub tools: &'a std::collections::BTreeMap<String, String>,
+    pub store: Option<&'a Path>,
+}
+
+/// Runs a prefetch and gives the digest of the tree it made.
+pub type Recorder<'a> = &'a dyn Fn(&Record<'_>) -> Result<String, String>;
+
+/// The recorder of a lock that cannot run steps: it says which program
+/// can.
+pub fn no_recorder(record: &Record<'_>) -> Result<String, String> {
+    Err(format!(
+        "{} is a prefetch, recorded by running it, which `gaia lock` does",
+        record.name
+    ))
 }
 
 /// One entry that changed: none before means added, none after removed.
@@ -108,6 +139,17 @@ pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
 /// Resolves what needs it and returns the new lock and what changed. Writes
 /// nothing.
 pub fn lock(options: &Options) -> Result<(Lock, Vec<Change>), String> {
+    lock_recording(options, &no_recorder, &Default::default(), None)
+}
+
+/// [`lock`], running each prefetch that needs recording with `recorder`,
+/// given `tools` and `store`.
+pub fn lock_recording(
+    options: &Options,
+    recorder: Recorder<'_>,
+    tools: &std::collections::BTreeMap<String, String>,
+    store: Option<&Path>,
+) -> Result<(Lock, Vec<Change>), String> {
     let base = product_dir(&options.product);
     let wants = wants(&options.product)?;
     for name in &options.update {
@@ -127,7 +169,11 @@ pub fn lock(options: &Options) -> Result<(Lock, Vec<Change>), String> {
     };
     let mut new = Lock::default();
     let mut errors = Vec::new();
-    for (name, want) in &wants {
+    // The prefetches last: one runs over the lock of everything else.
+    let (fixed, wants): (Vec<_>, Vec<_>) = wants
+        .iter()
+        .partition(|(_, want)| matches!(want, Want::Fixed { .. }));
+    for (name, want) in wants {
         let keep = old
             .get(name)
             .filter(|entry| !options.update.contains(name) && locked_for(entry, want))
@@ -155,6 +201,32 @@ pub fn lock(options: &Options) -> Result<(Lock, Vec<Change>), String> {
     }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
+    }
+    for (name, want) in fixed {
+        let Want::Fixed { inputs } = want else {
+            continue;
+        };
+        let keep = old
+            .get(name)
+            .filter(|entry| !options.update.contains(name) && locked_for(entry, want));
+        let entry = match keep {
+            Some(entry) => entry.clone(),
+            None => {
+                let digest = recorder(&Record {
+                    product: &options.product,
+                    name,
+                    lock: &new,
+                    tools,
+                    store,
+                })
+                .map_err(|e| format!("{name}: {e}"))?;
+                Entry::Fixed {
+                    inputs: inputs.clone(),
+                    digest,
+                }
+            }
+        };
+        new.insert(name, entry);
     }
     let mut changes = Vec::new();
     let names: std::collections::BTreeSet<&String> =
@@ -191,6 +263,7 @@ fn locked_for(entry: &Entry, want: &Want) -> bool {
         | (Want::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
             path == p && digest == d
         }
+        (Want::Fixed { inputs }, Entry::Fixed { inputs: i, .. }) => inputs == i,
         _ => false,
     }
 }

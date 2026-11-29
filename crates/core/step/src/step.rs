@@ -21,6 +21,7 @@ pub struct Step<'a> {
     logs: PathBuf,
     ram_work: Option<u64>,
     ram_floor: u64,
+    fresh: bool,
 }
 
 /// What [`Step::look_up_or_make`] gives back.
@@ -55,7 +56,16 @@ impl<'a> Step<'a> {
             logs: crate::logs_dir(store),
             ram_work: None,
             ram_floor: 0,
+            fresh: false,
         }
+    }
+
+    /// With `on`, the body runs even when the store records the key, and
+    /// what it makes replaces the record: for a step whose result is wanted
+    /// anew (a prefetch that `gaia lock` records).
+    pub fn fresh(mut self, on: bool) -> Self {
+        self.fresh = on;
+        self
     }
 
     /// Lets the body's work directory be in RAM when the environment allows
@@ -101,10 +111,13 @@ impl<'a> Step<'a> {
     {
         let store_error = StepError::store(self.name);
         let start_ns = crate::now_ns();
-        let found = self
-            .store
-            .lookup(&self.key, self.check)
-            .map_err(&store_error)?;
+        let found = if self.fresh {
+            None
+        } else {
+            self.store
+                .lookup(&self.key, self.check)
+                .map_err(&store_error)?
+        };
         if let Some(entry) = found {
             let same_outputs = entry.outputs.len() == outputs.len()
                 && outputs
@@ -117,16 +130,17 @@ impl<'a> Step<'a> {
         // One maker of a key at a time, in this store: a second waits, and
         // then finds what the first recorded.
         let _making = self.store.making(&self.key).map_err(&store_error)?;
-        if let Some(entry) = self
-            .store
-            .lookup(&self.key, self.check)
-            .map_err(&store_error)?
-            .filter(|entry| {
-                entry.outputs.len() == outputs.len()
-                    && outputs
-                        .iter()
-                        .all(|(name, _)| entry.outputs.contains_key(*name))
-            })
+        if !self.fresh
+            && let Some(entry) = self
+                .store
+                .lookup(&self.key, self.check)
+                .map_err(&store_error)?
+                .filter(|entry| {
+                    entry.outputs.len() == outputs.len()
+                        && outputs
+                            .iter()
+                            .all(|(name, _)| entry.outputs.contains_key(*name))
+                })
         {
             return self.recorded(start_ns, entry.outputs, false, Report::default());
         }

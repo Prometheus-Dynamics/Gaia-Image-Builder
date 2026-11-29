@@ -44,6 +44,10 @@ enum Raw {
         path: String,
         digest: String,
     },
+    Fixed {
+        inputs: String,
+        digest: String,
+    },
 }
 
 pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
@@ -71,6 +75,7 @@ pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
             Raw::Tree { path, digest } => Entry::Tree { path, digest },
             Raw::Product { path, digest } => Entry::Product { path, digest },
             Raw::Dockerfile { path, digest } => Entry::Dockerfile { path, digest },
+            Raw::Fixed { inputs, digest } => Entry::Fixed { inputs, digest },
         };
         check_resolved(&name, &entry)?;
         lock.entries.insert(name, entry);
@@ -87,6 +92,9 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
                     .bytes()
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         }
+        Entry::Fixed { inputs, .. } => [resolved, inputs.as_str()]
+            .iter()
+            .all(|d| d.starts_with("sha256:") && gaia_store::Digest::parse(d).is_some()),
         _ => resolved.starts_with("sha256:") && gaia_store::Digest::parse(resolved).is_some(),
     };
     if good {
@@ -122,6 +130,7 @@ pub(crate) fn render(lock: &Lock) -> String {
             Entry::Tree { path, digest }
             | Entry::Product { path, digest }
             | Entry::Dockerfile { path, digest } => [("path", path), ("digest", digest), ("", "")],
+            Entry::Fixed { inputs, digest } => [("inputs", inputs), ("digest", digest), ("", "")],
         };
         for (key, value) in fields.iter().filter(|(key, _)| !key.is_empty()) {
             let _ = writeln!(out, "{key} = {}", quoted(value));

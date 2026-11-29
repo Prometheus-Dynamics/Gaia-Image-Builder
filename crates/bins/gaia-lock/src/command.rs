@@ -2,31 +2,43 @@
 //! `gaia lock`.
 //!
 //! `<product.toml> [--lock FILE] [--update SOURCE]... [--check]
-//! [--tool git=PATH] [--tool curl=PATH]`
+//! [--tool NAME=PATH]... [--store DIR]`
 //!
 //! Exit status: 0 done (or, with `--check`, the lock matches), 1 a source
 //! did not resolve (or the lock doesn't match), 2 the command line or a
 //! description is wrong.
 
-use crate::{Options, Tools, describe, lock, lock_path, wants};
+use crate::{Options, Recorder, Tools, describe, lock_path, lock_recording, no_recorder, wants};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const HELP: &str = "\
 gaia lock: resolve every source a product names and write its lock
 
 usage: gaia lock <product.toml> [--lock FILE] [--update SOURCE]... [--check]
-                 [--tool git=PATH] [--tool curl=PATH]
+                 [--tool NAME=PATH]... [--store DIR]
 
   --lock FILE       the lock (default: gaia.lock next to the product)
   --update SOURCE   resolve SOURCE again (a name such as `kernel.src`)
-  --check           write nothing; exit 1 unless the lock matches
-  --tool NAME=PATH  the git or curl program (default: found on PATH)
+  --check           write nothing and run nothing; exit 1 unless the lock
+                    matches the descriptions
+  --tool NAME=PATH  a program: git and curl resolve sources; the others
+                    (bwrap, podman, ...) run a prefetch to record it
+                    (default: found on PATH)
+  --store DIR       the store a prefetch runs in (default: as gaia build)
 ";
 
 /// Runs the command on `words` (the words after `lock`). An error is the
 /// exit status and the message.
 pub fn run(words: &[String]) -> Result<(), (u8, String)> {
+    run_with(words, &no_recorder)
+}
+
+/// [`run`], recording each prefetch that needs it with `recorder`.
+pub fn run_with(words: &[String], recorder: Recorder<'_>) -> Result<(), (u8, String)> {
     let usage = |m: String| (2u8, m);
+    let mut others: BTreeMap<String, String> = BTreeMap::new();
+    let mut store = None;
     let mut product = None;
     let mut lock_file = None;
     let mut update = Vec::new();
@@ -49,15 +61,17 @@ pub fn run(words: &[String]) -> Result<(), (u8, String)> {
             "--lock" => lock_file = Some(PathBuf::from(value("--lock")?)),
             "--update" => update.push(value("--update")?),
             "--check" => check = true,
+            "--store" => store = Some(PathBuf::from(value("--store")?)),
             "--tool" => {
                 let pair = value("--tool")?;
                 match pair.split_once('=') {
                     Some(("git", path)) if !path.is_empty() => git = Some(PathBuf::from(path)),
                     Some(("curl", path)) if !path.is_empty() => curl = Some(PathBuf::from(path)),
+                    Some((name, path)) if !name.is_empty() && !path.is_empty() => {
+                        others.insert(name.to_string(), path.to_string());
+                    }
                     _ => {
-                        return Err(usage(format!(
-                            "--tool takes git=PATH or curl=PATH, not `{pair}`"
-                        )));
+                        return Err(usage(format!("--tool takes NAME=PATH, not `{pair}`")));
                     }
                 }
             }
@@ -112,7 +126,10 @@ pub fn run(words: &[String]) -> Result<(), (u8, String)> {
     }
 
     std::fs::create_dir_all(&scratch).map_err(|e| (1, format!("{}: {e}", scratch.display())))?;
-    let result = lock(&options);
+    let mut tools = others;
+    tools.insert("git".into(), options.tools.git.display().to_string());
+    tools.insert("curl".into(), options.tools.curl.display().to_string());
+    let result = lock_recording(&options, recorder, &tools, store.as_deref());
     let _ = std::fs::remove_dir_all(&scratch);
     let (lock, changes) = result.map_err(|e| (1, e))?;
     for line in describe(&changes) {

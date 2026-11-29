@@ -12,6 +12,7 @@ mod gate_target;
 mod input;
 mod lib_tests;
 mod os;
+mod prefetch;
 mod qemu_board_sysfs;
 mod qemu_riscv64;
 mod qemu_runner;

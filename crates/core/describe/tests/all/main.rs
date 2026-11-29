@@ -9,6 +9,7 @@ mod flash;
 mod fragments;
 mod inputs;
 mod patches;
+mod prefetch;
 mod rust_source;
 mod sources;
 mod subdir;

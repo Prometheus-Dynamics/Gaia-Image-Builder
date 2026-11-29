@@ -37,6 +37,8 @@ struct Graph<'r> {
     host_tools: BTreeMap<String, u32>,
     /// What the plan says about its tools, a line each (the erofs tool).
     notes: Vec<String>,
+    /// `gaia lock` recording prefetches ([`crate::Setup::record`]).
+    record: bool,
 }
 
 /// A component's `[generate]` step in one image.
@@ -244,6 +246,7 @@ pub(crate) fn wire(
         generators: BTreeMap::new(),
         host_tools: BTreeMap::new(),
         notes: Vec::new(),
+        record: setup.record,
     };
     // Each built component once, by the product's name for it.
     let mut built: BTreeMap<String, u32> = BTreeMap::new();
@@ -753,6 +756,55 @@ fn component_build(
             .map_err(|e| Error::at(file, format!("{word}.settings.{key}"), e))?;
         g.set(node, key, lit);
     }
+    // Variables and declared outputs, for a builder that takes them.
+    for (field, given, value) in [
+        (
+            "env",
+            !build.env.is_empty(),
+            serde_json::to_string(&build.env),
+        ),
+        (
+            "outputs",
+            !build.outputs.is_empty(),
+            serde_json::to_string(&build.outputs),
+        ),
+    ] {
+        if !given {
+            continue;
+        }
+        if !g.has_input(node, field) {
+            return Err(Error::at(
+                file,
+                format!("{word}.{field}"),
+                format!("{id} takes no `{field}`; a make build does"),
+            ));
+        }
+        g.set(node, field, Lit::Str(value.unwrap_or_default()));
+    }
+    // A prefetch: its output digest from the lock, which records it for
+    // what the prefetch is made from.
+    if word == "prefetch" {
+        let name = format!("{}.prefetch", component.name);
+        let refused = |why: String| Err(Error::at(file, "prefetch", why));
+        let fixed = match lock.get(&name) {
+            Some(Entry::Fixed { inputs, digest }) if *inputs == component.prefetch_inputs => {
+                digest.clone()
+            }
+            _ if g.record => crate::PREFETCH_RECORD.to_string(),
+            Some(Entry::Fixed { .. }) => {
+                return refused(format!(
+                    "{name}: the lock records the prefetch made from another description; run `gaia lock`, which runs it and records what it makes"
+                ));
+            }
+            Some(_) => return refused(format!("the lock has {name} as another kind")),
+            None => {
+                return refused(format!(
+                    "{name} is not in the lock; run `gaia lock`, which runs the prefetch and records what it makes"
+                ));
+            }
+        };
+        g.set(node, "fixed", Lit::Str(fixed));
+    }
     // The source it builds, then any input named like another source.
     let mut wanted = vec![(build.source.clone(), "source".to_string())];
     for (name, source) in &component.sources {
@@ -773,6 +825,25 @@ fn component_build(
                 wanted.push((name.clone(), format!("deps{}", dep_names.len())));
                 dep_names.push(name.clone());
             }
+        }
+        // The component's prefetch, at /deps/prefetch: its own make step,
+        // the one on the network; this build stays offline.
+        if word == "build"
+            && let Some(prefetch) = &component.prefetch
+        {
+            let made = component_build(
+                g,
+                component,
+                prefetch,
+                "prefetch",
+                lock,
+                builders,
+                board,
+                several_boards,
+            )?;
+            let out = g.first_output(made).unwrap_or("tree");
+            g.edge((made, out), (node, &format!("deps{}", dep_names.len())));
+            dep_names.push("prefetch".into());
         }
         g.set(node, "dep_names", Lit::Str(dep_names.join(" ")));
     }
@@ -2827,6 +2898,9 @@ fn generate_node(g: &mut Graph<'_>, at: &OsIn<'_>, component: &Component) -> Res
         builder: "rust".into(),
         source: generate.tool.source.clone(),
         settings,
+        env: BTreeMap::new(),
+        outputs: Vec::new(),
+        network: false,
     };
     let tool = component_build(
         g,

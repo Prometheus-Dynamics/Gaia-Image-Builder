@@ -32,6 +32,12 @@ pub enum Want {
         path: String,
         digest: String,
     },
+    /// A component's prefetch: the digest of its description. What it
+    /// made is known only by running it, which `gaia lock` does; a check
+    /// compares the description alone.
+    Fixed {
+        inputs: String,
+    },
 }
 
 impl Want {
@@ -53,6 +59,7 @@ impl Want {
             | (Self::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
                 path == p && digest == d
             }
+            (Self::Fixed { inputs }, Entry::Fixed { inputs: i, .. }) => inputs == i,
             _ => false,
         }
     }
