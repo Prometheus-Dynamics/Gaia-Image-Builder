@@ -44,8 +44,8 @@ Four parts. Only the first two are Gaia code.
 - **Board file.** What the hardware is and what it needs to boot: SoC and CPU,
   bootloader and its blobs (with digests), kernel source and config fragments,
   device tree and overlays, firmware files, partition needs, how it is flashed.
-  Today Raze's sits in Atlas `devices/raze/` and is out of date for the Raze OS
-  as it is meant to be now; it is read for facts, never ported (G1).
+  Raze's is in Atlas `next` at `devices/boards/raze/board.toml`, beside its
+  family, components and products (`devices/products/raze-base`, `raze-bench`).
 - **Component file.** One piece of software and what it installs: where its
   source is, which builder makes it, the files it puts in the image, the
   service it enables, the users and groups it needs. A library ships nothing
@@ -212,7 +212,7 @@ Marked here, not requested from those repos.
 
 | Id | Item | Stops |
 |---|---|---|
-| X2 | Atlas owns the Raze build config and adopts G1's files in place of `devices/raze/` and HeliOS `gaia/configs/` | nothing in Gaia; only the hand-over after G1 |
+| X2 | Atlas owns the Raze build config. Atlas `next` holds it as Gaia files under `devices/` (boards, families, components, products). HeliOS `architecture-overhaul` still has the old `gaia/configs/` | nothing in Gaia; only the hand-over after G1 |
 | X3 | Orion I4 ships systemd units only, no Gaia files (Lemnos `next` already has none) | G1 only |
 | X4 | Orion recovery build (G6, done on Orion `next`) is what the Raze recovery image packs | G1 only |
 | X5 | Daedalus `next` stays buildable at the locked commit | everything; locked by commit |

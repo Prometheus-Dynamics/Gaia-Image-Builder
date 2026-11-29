@@ -16,6 +16,36 @@ The work is a pre-planned list of PRs into `next`.
 
 [`TODO.md`](TODO.md) is the full list.
 
+## The descriptions as they are on `next`
+
+Read the docs named here before changing any of it; they are the reference, not this summary.
+
+- A product is `product.toml`: its components, its `[[images]]` (board, components, recipe, OS
+  fragments, settings) and its `gaia.lock`, written only by `gaia lock`. Boards are `board.toml`,
+  and a board may extend a `family.toml`. Components are `component.toml`. Working examples are
+  under `examples/` (boards, components, packages, products).
+- `extends`: an app product names a board product, usually from a git submodule, and writes only
+  what it adds. The base is recorded in the app's lock
+  ([`docs/extends.md`](docs/extends.md)).
+- A build's `root` image is pulled by digest, or built from a Dockerfile in the description's own
+  repository: `image = { dockerfile = …, context = …, args = { … } }`. Every `FROM` must be pinned
+  by digest. The lock records the digest of the build inputs (kind `dockerfile`), and the image
+  is built once, with podman, in a store of its own
+  ([`docs/dockerfile-images.md`](docs/dockerfile-images.md)).
+- A component's `builder` is `rust`, `make`, `go`, `java`, `node`, `python`, `command` or
+  `kernel-module` (`builders()` in `crates/bins/gaia/src/project.rs`). A make build runs its
+  Makefile in the root image, sandboxed and offline, with `$(SRC)`, `$(DEPS)/<name>` and
+  `$(OUT)`. It takes `env`, which cannot set SRC, DEPS, OUT or PATH, and `outputs`, paths that
+  must exist under `$(OUT)`.
+- `[prefetch]` is the one step with the network. It is a make build whose output is locked by
+  digest (lock kind `fixed`). `gaia lock` runs it to record it, `--check` compares only its
+  description, and a build whose prefetch makes another tree fails with both digests. The build
+  takes the result at `/deps/prefetch` and stays offline
+  ([`docs/make-builds.md`](docs/make-builds.md)).
+
+Raze's board, family, components and products are Gaia files in Atlas `next` under `devices/`.
+That is Atlas's data, read here and never edited from Gaia.
+
 ## Working a PR
 
 - Base branch `next`, working branch `pr/<id>` (for example `pr/A1`), one PR into `next`.
