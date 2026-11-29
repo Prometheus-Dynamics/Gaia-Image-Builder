@@ -6,22 +6,35 @@
 # plugged-in device; the result is its serial log (see
 # scripts/qemu-stock-host/init).
 #
-#   scripts/qemu-stock-host.sh --busybox FILE <out>
+#   scripts/qemu-stock-host.sh [--busybox FILE] <out>
 #
 # <out>/kernel and <out>/initramfs.cpio.gz are made, and <out>/SOURCES says
 # where each byte came from (with SHA-256). The initramfs holds a static
-# busybox (--busybox: a static x86_64 one; none is built here), the attach
+# x86_64 busybox: by default the pinned one below, fetched once into the
+# cache and checked against its SHA-256; or --busybox. Either is refused
+# before anything is built when it lacks an applet the init runs
+# (scripts/qemu-stock-host/check-busybox.sh, the list in
+# scripts/qemu-stock-host/applets). Then the attach
 # and forward helpers (scripts/qemu-stock-host/vhci-attach.rs and
 # vsock-forward.rs, built with rustc for x86_64-unknown-linux-musl), the init, and the kernel's own modules for
 # USB/IP's host side, CDC NCM, CDC ACM and virtio vsock, decompressed.
 #
 # Options:
-#   --busybox FILE   static x86_64 busybox (required)
+#   --busybox FILE   another static x86_64 busybox (default: the pinned one,
+#                    BusyBox 1.35.0 x86_64-linux-musl from busybox.net)
+#
+# The pinned busybox is cached in $GAIA_STOCK_HOST_CACHE (default
+# ${XDG_CACHE_HOME:-~/.cache}/gaia/stock-host); curl fetches it when the
+# cache has none. A cached file with another SHA-256 is refused.
 #   --kernel FILE    the host kernel (default /boot/vmlinuz-$(uname -r))
 #   --modules DIR    its modules (default /lib/modules/<its release>)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# The pinned busybox: busybox.net publishes no checksum, so this one is
+# recorded here (fetched 2026-11-22; 402 applets).
+pinned_url=https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
+pinned_sha256=6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348
 busybox=""
 kernel=/boot/vmlinuz-$(uname -r)
 modules=""
@@ -36,8 +49,33 @@ while [[ $# -gt 0 ]]; do
 	*) out="$1"; shift ;;
 	esac
 done
-[[ -n $out && -n $busybox ]] || { echo "usage: $0 --busybox FILE <out>" >&2; exit 2; }
-[[ -r $busybox ]] || { echo "cannot read --busybox $busybox" >&2; exit 2; }
+[[ -n $out ]] || { echo "usage: $0 [--busybox FILE] <out>" >&2; exit 2; }
+if [[ -n $busybox ]]; then
+	[[ -r $busybox ]] || { echo "cannot read --busybox $busybox" >&2; exit 2; }
+	busybox_from="--busybox $busybox"
+else
+	cache=${GAIA_STOCK_HOST_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/gaia/stock-host}
+	busybox=$cache/busybox-1.35.0-x86_64-linux-musl/busybox
+	if [[ ! -e $busybox ]]; then
+		command -v curl > /dev/null || { echo "missing curl to fetch the pinned busybox" >&2; exit 2; }
+		mkdir -p "$(dirname "$busybox")"
+		curl -fsSL --proto =https -o "$busybox.part" "$pinned_url" ||
+			{ rm -f "$busybox.part"; echo "cannot fetch the pinned busybox from $pinned_url" >&2; exit 1; }
+		got=$(sha256sum < "$busybox.part" | cut -d' ' -f1)
+		if [[ $got != "$pinned_sha256" ]]; then
+			rm -f "$busybox.part"
+			echo "$pinned_url: sha256 $got, and the pin is $pinned_sha256" >&2
+			exit 1
+		fi
+		chmod 755 "$busybox.part"
+		mv "$busybox.part" "$busybox"
+	fi
+	got=$(sha256sum < "$busybox" | cut -d' ' -f1)
+	[[ $got == "$pinned_sha256" ]] ||
+		{ echo "$busybox: sha256 $got, and the pin is $pinned_sha256: remove it to fetch it again" >&2; exit 1; }
+	busybox_from="pinned $pinned_url"
+fi
+"$here/qemu-stock-host/check-busybox.sh" "$busybox" "${busybox_from}"
 [[ -r $kernel ]] || { echo "cannot read --kernel $kernel" >&2; exit 2; }
 if [[ -z $modules ]]; then
 	release=$(file -bL "$kernel" | sed -n 's/.*version \([^ ]*\).*/\1/p')
@@ -72,7 +110,7 @@ for helper in vhci-attach vsock-forward; do
 done
 {
 	echo "kernel $kernel sha256 $(sha256sum < "$kernel" | cut -d' ' -f1)"
-	echo "busybox $busybox sha256 $(sha256sum < "$busybox" | cut -d' ' -f1)"
+	echo "busybox $busybox_from sha256 $(sha256sum < "$busybox" | cut -d' ' -f1)"
 	for helper in vhci-attach vsock-forward; do
 		echo "$helper from scripts/qemu-stock-host/$helper.rs sha256 $(sha256sum < "$here/qemu-stock-host/$helper.rs" | cut -d' ' -f1) ($(repo_rustc --version))"
 	done

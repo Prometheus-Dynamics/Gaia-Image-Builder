@@ -2085,7 +2085,8 @@ const RUN_BOUND: u64 = 900;
 /// ```text
 /// GAIA_RELINK_KERNEL=<virt kernel Image, scripts/qemu-virt-kernel.sh> \
 /// GAIA_RELINK_ROOT=<an aarch64 root with BusyBox sh, ip, udhcpd and inetd> \
-/// GAIA_RELINK_BUSYBOX=<a static x86_64 BusyBox, for the stock host> \
+/// [GAIA_RELINK_BUSYBOX=<another static x86_64 BusyBox for the stock host;
+///  by default its pinned one>] \
 ///   cargo test -p gaia --test qemu_runner -- --ignored --nocapture a_rebound_udc
 /// ```
 #[test]
@@ -2237,11 +2238,8 @@ fn relink_run(init_file: &str, extra: &[(&str, PathBuf)], cmdline: &str) -> Reli
     let var = |name: &str| {
         PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set")))
     };
-    let (kernel, root, busybox) = (
-        var("GAIA_RELINK_KERNEL"),
-        var("GAIA_RELINK_ROOT"),
-        var("GAIA_RELINK_BUSYBOX"),
-    );
+    let (kernel, root) = (var("GAIA_RELINK_KERNEL"), var("GAIA_RELINK_ROOT"));
+    let busybox = std::env::var("GAIA_RELINK_BUSYBOX").ok();
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path();
     let host = d.join("stock-host");
@@ -2250,11 +2248,11 @@ fn relink_run(init_file: &str, extra: &[(&str, PathBuf)], cmdline: &str) -> Reli
             .join("scripts/qemu-stock-host.sh")
             .to_str()
             .expect("utf-8"),
-        &[
-            "--busybox",
-            busybox.to_str().expect("utf-8"),
-            host.to_str().expect("utf-8"),
-        ],
+        &busybox
+            .iter()
+            .flat_map(|b| ["--busybox", b.as_str()])
+            .chain([host.to_str().expect("utf-8")])
+            .collect::<Vec<_>>(),
     );
     // The guest's root: the given one with the test's /init, owned by root.
     let ramfs = d.join("ramfs");
@@ -2474,4 +2472,190 @@ fn relink_run(init_file: &str, extra: &[(&str, PathBuf)], cmdline: &str) -> Reli
         usb,
         relay,
     }
+}
+
+/// A stand-in busybox at `dir/<name>/busybox`: a script that answers
+/// `--list` with the stock host's applets less `drop`, and `--help` with
+/// `--install` unless `install` is false. With `answers` false it answers
+/// as a busybox without its `busybox` applet does.
+fn fake_busybox(dir: &Path, name: &str, drop: &str, install: bool, answers: bool) -> PathBuf {
+    let applets: Vec<String> =
+        std::fs::read_to_string(repo().join("scripts/qemu-stock-host/applets"))
+            .expect("the applets")
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && *l != drop)
+            .map(String::from)
+            .collect();
+    let body = if answers {
+        format!(
+            "#!/bin/sh\ncase $1 in\n--list) printf '%s\\n' {} ;;\n--help) echo 'Usage: busybox [function [arguments]...]'{} ;;\nesac\n",
+            applets.join(" "),
+            if install {
+                "; echo '   or: busybox --install [-s] [DIR]'"
+            } else {
+                ""
+            }
+        )
+    } else {
+        "#!/bin/sh\necho \"$1: applet not found\" >&2\nexit 127\n".to_string()
+    };
+    let file = dir.join(name).join("busybox");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&file, body).expect("write");
+    run("chmod", &["755", file.to_str().expect("utf-8")]);
+    file
+}
+
+/// The stock host's busybox check: one that answers as busybox, has
+/// --install and every applet the init runs passes; each lack is named.
+#[test]
+fn the_stock_hosts_busybox_check_names_what_is_missing() {
+    let Some(_pass) = begin(
+        "the_stock_hosts_busybox_check_names_what_is_missing",
+        &["sha256sum"],
+    ) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let check = repo().join("scripts/qemu-stock-host/check-busybox.sh");
+    let checked = |file: &Path| {
+        let out = Command::new(&check)
+            .arg(file)
+            .output()
+            .expect("the check runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = checked(&fake_busybox(dir.path(), "full", "", true, true));
+    assert!(ok, "a full busybox passes: {err}");
+    for (name, drop, install, answers, want) in [
+        (
+            "no-ash",
+            "ash",
+            true,
+            true,
+            "no applet ash, which the init runs",
+        ),
+        (
+            "no-udhcpc",
+            "udhcpc",
+            true,
+            true,
+            "no applet udhcpc, which the init runs",
+        ),
+        (
+            "no-install",
+            "",
+            false,
+            true,
+            "it has no --install, which the init runs",
+        ),
+        (
+            "not-busybox",
+            "",
+            true,
+            false,
+            "it does not answer as busybox (`busybox --list` said: --list: applet not found)",
+        ),
+    ] {
+        let (ok, err) = checked(&fake_busybox(dir.path(), name, drop, install, answers));
+        assert!(!ok && err.contains(want), "{name}: {err}");
+        assert!(
+            err.contains("(sha256 "),
+            "{name}: the file is named by its digest: {err}"
+        );
+    }
+}
+
+/// qemu-stock-host.sh refuses a --busybox the init cannot run before it
+/// builds anything; qemu-rpi-slots.sh refuses a stock host whose
+/// initramfs holds one before anything boots.
+#[test]
+fn a_stock_host_busybox_without_an_applet_is_refused_before_it_boots() {
+    let Some(_pass) = begin(
+        "a_stock_host_busybox_without_an_applet_is_refused_before_it_boots",
+        &[
+            "mformat",
+            "mcopy",
+            "mtype",
+            "sfdisk",
+            "fdtput",
+            "dtc",
+            "python3",
+            "socat",
+            "qemu-system-x86_64",
+            "gzip",
+            "cpio",
+        ],
+    ) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let no_ash = fake_busybox(dir.path(), "no-ash", "ash", true, true);
+    let out_dir = dir.path().join("built");
+    let out = Command::new(repo().join("scripts/qemu-stock-host.sh"))
+        .arg("--busybox")
+        .arg(&no_ash)
+        .arg(&out_dir)
+        .output()
+        .expect("runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("no applet ash, which the init runs"),
+        "{err}"
+    );
+    assert!(!out_dir.exists(), "nothing is built");
+
+    // A stock host built with it (by hand, as before the check).
+    let disk = disk(dir.path());
+    let host = dir.path().join("host");
+    let root = dir.path().join("host-root");
+    std::fs::create_dir_all(root.join("bin")).expect("mkdir");
+    std::fs::create_dir_all(&host).expect("mkdir");
+    gaia_store::copy_file(&no_ash, root.join("bin/busybox")).expect("copy");
+    std::fs::write(host.join("kernel"), b"").expect("write");
+    let pack = |root: &Path| {
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "cd '{}' && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0 | gzip -9n > '{}'",
+                root.display(),
+                host.join("initramfs.cpio.gz").display()
+            ))
+            .status()
+            .expect("cpio");
+        assert!(status.success());
+    };
+    pack(&root);
+    let host_arg = host.to_str().expect("utf-8");
+    let (ok, out) = runner(
+        dir.path(),
+        &disk,
+        &["--profile", "board", "--usb-host", host_arg],
+    );
+    assert!(
+        !ok && out.contains("initramfs.cpio.gz (sha256 ")
+            && out.contains("no applet ash, which the init runs")
+            && out.contains("build the stock host again with scripts/qemu-stock-host.sh"),
+        "{out}"
+    );
+    assert!(
+        !dir.path().join("state/disk.img").exists(),
+        "nothing booted: {out}"
+    );
+    // An initramfs with no busybox at all.
+    std::fs::remove_file(root.join("bin/busybox")).expect("rm");
+    std::fs::write(root.join("bin/other"), b"x").expect("write");
+    pack(&root);
+    let (ok, out) = runner(
+        dir.path(),
+        &disk,
+        &["--profile", "board", "--usb-host", host_arg],
+    );
+    assert!(
+        !ok && out.contains("its initramfs.cpio.gz has no bin/busybox"),
+        "{out}"
+    );
 }
