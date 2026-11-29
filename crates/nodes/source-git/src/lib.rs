@@ -15,7 +15,12 @@
 //!   per URL in `git/` next to the store, shared by every product that uses
 //!   the store. A commit already there is not fetched again.
 //! - **Exactly the commit:** a shallow fetch of that one commit, no tags,
-//!   no refs written. A commit the remote lacks fails, naming the URL.
+//!   no refs written.
+//! - **Local clones first:** `local` lists repositories on this machine
+//!   (one path per line) that may hold the commit; each is asked before the
+//!   URL, which may itself be a path. They are not in the key: the commit
+//!   is the same wherever it is fetched from. A commit none of them has
+//!   fails, naming the commit and every place asked, with what each said.
 //! - **Submodules are declared, never implicit:** a submodule's path is
 //!   left empty, as git leaves it before `submodule update`. A submodule is
 //!   its own source in a description, checked out by its own node and put
@@ -54,7 +59,7 @@ pub fn cache_repository(cache: &Path, url: &str) -> PathBuf {
 /// Checks out `commit` of `url` into the store, or its `subdir` directory.
 #[node(
     id = "gaia.source.git",
-    inputs(store, git, url, commit, subdir),
+    inputs(store, git, url, commit, subdir, local),
     outputs(tree)
 )]
 pub fn source(
@@ -63,8 +68,17 @@ pub fn source(
     url: &str,
     commit: &str,
     subdir: Option<&String>,
+    local: Option<&String>,
     cx: &Ctx,
 ) -> Result<Tree, StepError> {
+    let local: Vec<&str> = local
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let commit = commit.trim();
     if !is_commit(commit) {
@@ -90,7 +104,7 @@ pub fn source(
         .look_up_or_make(
         &[("tree", Path::new("tree"))],
         |work| {
-            fetch(work, git, url, commit, &cache)?;
+            fetch(work, git, url, &local, commit, &cache)?;
             // What the tree is read from: the commit's root, or a directory of
             // it. Checked here, where the commit is in the cache.
             let from = match &subdir {
@@ -152,11 +166,13 @@ pub fn source(
     })
 }
 
-/// Fetches `commit` from `url` into the cache, unless it is there.
+/// Fetches `commit` into the cache, unless it is there: from each of
+/// `local` in turn, then from `url`.
 fn fetch(
     work: &mut Work<'_>,
     git: &str,
     url: &str,
+    local: &[&str],
     commit: &str,
     cache: &Path,
 ) -> Result<(), StepError> {
@@ -194,45 +210,66 @@ fn fetch(
     // git's lock files behind, and every later fetch into the cache fails on
     // them. Those it made are removed when it fails; a lock that was there
     // before it started is not its own, and is left.
-    let before = git_locks(cache);
-    let fetched = work.run(&git_in(&[
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--no-recurse-submodules",
-        "--depth",
-        "1",
-        url,
-        commit,
-    ]));
-    if fetched.is_err() {
-        for lock in git_locks(cache).difference(&before) {
-            let _ = fs::remove_file(lock);
+    let mut tried = Vec::new();
+    let mut last_log = None;
+    for from in local.iter().copied().chain([url]) {
+        let before = git_locks(cache);
+        let fetched = work.run(&git_in(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--depth",
+            "1",
+            from,
+            commit,
+        ]));
+        match fetched {
+            Err(error) => {
+                for lock in git_locks(cache).difference(&before) {
+                    let _ = fs::remove_file(lock);
+                }
+                let tail = error.stderr_tail().join(" ");
+                tried.push(format!("{from}: {}", tail.trim()));
+                last_log = error.log().map(Path::to_path_buf);
+            }
+            // A shallow fetch of a commit that is not the one asked for (a
+            // remote that ignored the want) is not accepted.
+            Ok(_) => {
+                let there = work
+                    .run(&git_in(&[
+                        "cat-file",
+                        "-e",
+                        &format!("{commit}^{{commit}}"),
+                    ]))
+                    .is_ok();
+                if there {
+                    return Ok(());
+                }
+                tried.push(format!("{from}: the fetch did not bring the commit"));
+            }
         }
     }
-    fetched.map_err(|error| {
-        let tail = error.stderr_tail().join("\n");
-        let mut why = StepError::body(NAME, format!("{url}: cannot fetch commit {commit}: {tail}"));
-        if let Some(log) = error.log() {
-            why = why.with_log(log.to_path_buf());
-        }
-        why
-    })?;
-    // A shallow fetch of a commit that is not the one asked for (a remote
-    // that ignored the want) is not accepted.
-    work.run(&git_in(&[
-        "cat-file",
-        "-e",
-        &format!("{commit}^{{commit}}"),
-    ]))
-    .map_err(|_| {
-        StepError::body(
-            NAME,
-            format!("{url}: the fetch did not bring commit {commit}"),
-        )
-    })?;
-    Ok(())
+    let mut why = StepError::body(
+        NAME,
+        if tried.len() == 1 {
+            format!(
+                "{url}: cannot fetch commit {commit}: {}",
+                tried[0].split_once(": ").map_or("", |(_, why)| why)
+            )
+        } else {
+            format!(
+                "{url}: cannot fetch commit {commit} from any of the {} places asked:\n  {}",
+                tried.len(),
+                tried.join("\n  ")
+            )
+        },
+    );
+    if let Some(log) = last_log {
+        why = why.with_log(log);
+    }
+    Err(why)
 }
 
 /// git's lock files in a cache repository: at its top (`shallow.lock`,

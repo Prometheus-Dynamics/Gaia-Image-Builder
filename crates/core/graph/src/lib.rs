@@ -103,6 +103,11 @@ pub struct Setup {
     /// prefetch runs to be recorded ([`PREFETCH_RECORD`]) instead of being
     /// checked against the lock.
     pub record: Option<String>,
+    /// Repositories on this machine that may hold a remote's commits, by
+    /// the remote's URL as the lock records it, in the order they are
+    /// tried, before the remote (`--git-local`, `[git.local]`). Not part of
+    /// any step's key: the commit is the same wherever it is fetched from.
+    pub git_local: BTreeMap<String, Vec<PathBuf>>,
 }
 
 /// What a prefetch step is given to take its tree as it is, for `gaia

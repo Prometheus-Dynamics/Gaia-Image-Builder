@@ -72,6 +72,10 @@ impl Project {
             tools,
             inputs: inputs(&options.inputs)?,
             record: options.record.clone(),
+            git_local: crate::config::git_local(
+                &options.git_local,
+                crate::config::path().as_deref(),
+            )?,
         };
         let registry = registry();
         let built = gaia_graph::build(&loaded, &lock, &recipes, &registry, &setup, &builders())

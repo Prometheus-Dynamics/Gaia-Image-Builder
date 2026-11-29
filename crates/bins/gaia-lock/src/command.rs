@@ -16,7 +16,7 @@ pub const HELP: &str = "\
 gaia lock: resolve every source a product names and write its lock
 
 usage: gaia lock <product.toml> [--lock FILE] [--update SOURCE]... [--check]
-                 [--tool NAME=PATH]... [--store DIR]
+                 [--tool NAME=PATH]... [--store DIR] [--git-local URL=PATH]...
 
   --lock FILE       the lock (default: gaia.lock next to the product)
   --update SOURCE   resolve SOURCE again (a name such as `kernel.src`)
@@ -26,6 +26,10 @@ usage: gaia lock <product.toml> [--lock FILE] [--update SOURCE]... [--check]
                     (bwrap, podman, ...) run a prefetch to record it
                     (default: found on PATH)
   --store DIR       the store a prefetch runs in (default: as gaia build)
+  --git-local URL=PATH
+                    a clone on this machine holding commits of URL, which a
+                    prefetch's git sources are fetched from before the remote
+                    (as gaia build); never recorded in the lock
 ";
 
 /// Runs the command on `words` (the words after `lock`). An error is the
@@ -39,6 +43,7 @@ pub fn run_with(words: &[String], recorder: Recorder<'_>) -> Result<(), (u8, Str
     let usage = |m: String| (2u8, m);
     let mut others: BTreeMap<String, String> = BTreeMap::new();
     let mut store = None;
+    let mut git_local: Vec<(String, String)> = Vec::new();
     let mut product = None;
     let mut lock_file = None;
     let mut update = Vec::new();
@@ -62,6 +67,17 @@ pub fn run_with(words: &[String], recorder: Recorder<'_>) -> Result<(), (u8, Str
             "--update" => update.push(value("--update")?),
             "--check" => check = true,
             "--store" => store = Some(PathBuf::from(value("--store")?)),
+            "--git-local" => {
+                let pair = value("--git-local")?;
+                match pair.rsplit_once('=') {
+                    Some((url, path)) if !url.is_empty() && !path.is_empty() => {
+                        git_local.push((url.to_string(), path.to_string()));
+                    }
+                    _ => {
+                        return Err(usage(format!("--git-local takes URL=PATH, not `{pair}`")));
+                    }
+                }
+            }
             "--tool" => {
                 let pair = value("--tool")?;
                 match pair.split_once('=') {
@@ -129,7 +145,7 @@ pub fn run_with(words: &[String], recorder: Recorder<'_>) -> Result<(), (u8, Str
     let mut tools = others;
     tools.insert("git".into(), options.tools.git.display().to_string());
     tools.insert("curl".into(), options.tools.curl.display().to_string());
-    let result = lock_recording(&options, recorder, &tools, store.as_deref());
+    let result = lock_recording(&options, recorder, &tools, store.as_deref(), &git_local);
     let _ = std::fs::remove_dir_all(&scratch);
     let (lock, changes) = result.map_err(|e| (1, e))?;
     for line in describe(&changes) {

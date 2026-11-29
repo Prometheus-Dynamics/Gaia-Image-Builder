@@ -35,6 +35,11 @@ pub fn record(record: &Record<'_>) -> Result<String, String> {
         tools: record.tools.clone(),
         until: Some(record.name.to_string()),
         record: Some(component.to_string()),
+        git_local: record
+            .git_local
+            .iter()
+            .map(|(url, path)| (url.clone(), path.into()))
+            .collect(),
         ..Default::default()
     };
     let run = build::build_one(&options);

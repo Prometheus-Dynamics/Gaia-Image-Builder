@@ -9,6 +9,7 @@ mod extends;
 mod gate_lanes;
 mod gate_steps;
 mod gate_target;
+mod git_local;
 mod input;
 mod lib_tests;
 mod os;

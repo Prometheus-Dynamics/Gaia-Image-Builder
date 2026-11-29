@@ -18,11 +18,19 @@ pub struct Tools {
 /// recorded relative to.
 pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Result<Entry, String> {
     match want {
-        Want::Git { url, reference } => Ok(Entry::Git {
-            url: url.clone(),
-            reference: reference.clone(),
-            commit: git_commit(&tools.git, url, reference)?,
-        }),
+        Want::Git { url, reference } => {
+            // A repository on this machine is asked where it is, from the
+            // directory its place is recorded relative to.
+            let asked = match gaia_describe::local_git(url) {
+                Some(path) => base.join(path).display().to_string(),
+                None => url.clone(),
+            };
+            Ok(Entry::Git {
+                url: url.clone(),
+                reference: reference.clone(),
+                commit: git_commit(&tools.git, &asked, reference)?,
+            })
+        }
         Want::Download { url } => Ok(Entry::Download {
             url: url.clone(),
             digest: download_digest(&tools.curl, url, scratch)?,
@@ -51,6 +59,19 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
             path: path.clone(),
             digest: digest.clone(),
         }),
+    }
+}
+
+/// A local repository's `url` as the lock records it: `path` relative to
+/// `base`, starting `./` or `../` so that it reads as a path, not a remote.
+pub fn local_url(path: &Path, base: &Path) -> String {
+    let text = relative(path, base);
+    if text.starts_with('/') || text.starts_with("../") || text == ".." {
+        text
+    } else if text == "." {
+        "./".into()
+    } else {
+        format!("./{text}")
     }
 }
 

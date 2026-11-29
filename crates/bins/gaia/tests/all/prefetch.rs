@@ -14,13 +14,13 @@ use std::process::{Command, Output};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 
-fn write(path: &Path, text: &str) {
+pub(crate) fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     std::fs::write(path, text).expect("write");
 }
 
 /// Whether a sandbox can run here.
-fn available() -> bool {
+pub(crate) fn available() -> bool {
     let ok = Path::new(BWRAP).exists()
         && Command::new(BWRAP)
             .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
@@ -38,7 +38,7 @@ fn available() -> bool {
 
 /// A root filesystem in `dir` with this machine's `make`, `sh`, `cat` and
 /// `mkdir` and every library they load, each at the path it has here.
-fn make_root(dir: &Path) {
+pub(crate) fn make_root(dir: &Path) {
     let place = |from: &Path, at: &Path| {
         let to = dir.join(at.strip_prefix("/").expect("absolute"));
         if !to.exists() {

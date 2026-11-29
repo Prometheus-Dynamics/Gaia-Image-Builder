@@ -39,6 +39,9 @@ struct Graph<'r> {
     notes: Vec<String>,
     /// `gaia lock` recording a prefetch ([`crate::Setup::record`]).
     record: bool,
+    /// Local repositories to fetch a remote's commit from first
+    /// ([`crate::Setup::git_local`]).
+    git_local: BTreeMap<String, Vec<PathBuf>>,
 }
 
 /// A component's `[generate]` step in one image.
@@ -247,6 +250,7 @@ pub(crate) fn wire(
         host_tools: BTreeMap::new(),
         notes: Vec::new(),
         record: setup.record.is_some(),
+        git_local: setup.git_local.clone(),
     };
     if let Some(name) = &setup.record {
         record_prefetch(&mut g, loaded, lock, builders, name)?;
@@ -1144,7 +1148,11 @@ fn source_node(
     };
     let s = |v: &str| Lit::Str(v.to_string());
     let node = match source {
-        Source::Git { subdir, .. } => {
+        Source::Git {
+            subdir,
+            url: described,
+            ..
+        } => {
             let Entry::Git { url, commit, .. } = pinned()? else {
                 return Err(Error::at(
                     file,
@@ -1153,7 +1161,20 @@ fn source_node(
                 ));
             };
             let node = g.add("gaia.source.git", label, file, &key)?;
-            g.set(node, "url", s(url));
+            // A repository on this machine is fetched from where the
+            // description names it (the lock records its place relative
+            // to the lock); a remote from its URL, after any local clones
+            // this machine names for it.
+            if gaia_describe::local_git(described).is_some() {
+                g.set(node, "url", s(described));
+            } else {
+                g.set(node, "url", s(url));
+                if let Some(local) = g.git_local.get(url).filter(|l| !l.is_empty()) {
+                    let local: Vec<String> =
+                        local.iter().map(|p| p.display().to_string()).collect();
+                    g.set(node, "local", s(&local.join("\n")));
+                }
+            }
             g.set(node, "commit", s(commit));
             if let Some(subdir) = subdir {
                 g.set(node, "subdir", s(subdir.as_str()));

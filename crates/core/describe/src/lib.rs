@@ -37,7 +37,7 @@ pub use board::{
 };
 pub use common::{
     FileRef, ImagePlatform, Mode, RUST_DIST, RelPath, RustPiece, SizeText, Source, Subdir,
-    rust_host_triple, rust_pieces,
+    local_git, rust_host_triple, rust_pieces,
 };
 pub use component::{
     BUILD_PATHS, Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group,

@@ -16,6 +16,7 @@
 mod args;
 mod build;
 mod clean;
+mod config;
 mod dev;
 mod image_sizes;
 mod lock_record;

@@ -35,7 +35,7 @@
 pub mod command;
 mod resolve;
 
-pub use resolve::{Tools, relative, resolve};
+pub use resolve::{Tools, local_url, relative, resolve};
 
 use gaia_lock::{Entry, Lock, Want};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,9 @@ pub struct Record<'a> {
     pub lock: &'a Lock,
     pub tools: &'a std::collections::BTreeMap<String, String>,
     pub store: Option<&'a Path>,
+    /// `--git-local URL=PATH`, in the order given: clones a prefetch's git
+    /// sources may be fetched from.
+    pub git_local: &'a [(String, String)],
 }
 
 /// Runs a prefetch and gives the digest of the tree it made.
@@ -131,6 +134,15 @@ pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
                     digest,
                 },
             ),
+            // A repository on this machine: by its place relative to the
+            // lock, as a tree is, so the lock holds no path of this checkout.
+            Want::Git { url, reference } if gaia_describe::local_git(&url).is_some() => (
+                name,
+                Want::Git {
+                    url: local_url(Path::new(&url), base),
+                    reference,
+                },
+            ),
             other => (name, other),
         })
         .collect())
@@ -139,16 +151,17 @@ pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
 /// Resolves what needs it and returns the new lock and what changed. Writes
 /// nothing.
 pub fn lock(options: &Options) -> Result<(Lock, Vec<Change>), String> {
-    lock_recording(options, &no_recorder, &Default::default(), None)
+    lock_recording(options, &no_recorder, &Default::default(), None, &[])
 }
 
 /// [`lock`], running each prefetch that needs recording with `recorder`,
-/// given `tools` and `store`.
+/// given `tools`, `store` and the local clones `git_local`.
 pub fn lock_recording(
     options: &Options,
     recorder: Recorder<'_>,
     tools: &std::collections::BTreeMap<String, String>,
     store: Option<&Path>,
+    git_local: &[(String, String)],
 ) -> Result<(Lock, Vec<Change>), String> {
     let base = product_dir(&options.product);
     let wants = wants(&options.product)?;
@@ -218,6 +231,7 @@ pub fn lock_recording(
                     lock: &new,
                     tools,
                     store,
+                    git_local,
                 })
                 .map_err(|e| format!("{name}: {e}"))?;
                 Entry::Fixed {

@@ -499,6 +499,15 @@ impl Source {
     pub(crate) fn resolve(&mut self, dir: &Path) {
         match self {
             Self::Path { path } => path.resolve(dir),
+            // A repository on this machine, written as a path or a `file://`
+            // URL: held as its absolute path, so it still reads as one.
+            Self::Git { url, .. } => {
+                if let Some(path) = local_git(url) {
+                    let path = dir.join(path);
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    *url = normalize(&path).display().to_string();
+                }
+            }
             Self::Dockerfile {
                 dockerfile,
                 context,
@@ -510,6 +519,17 @@ impl Source {
             _ => {}
         }
     }
+}
+
+/// The path a git source's `url` names when it is a repository on this
+/// machine: an absolute path, one starting `./` or `../` (relative to the
+/// file that writes it), or a `file://` URL. `None` for a remote.
+pub fn local_git(url: &str) -> Option<&Path> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return Some(Path::new(path));
+    }
+    (url.starts_with('/') || url.starts_with("./") || url.starts_with("../"))
+        .then(|| Path::new(url))
 }
 
 /// Resolves the paths of a file's `[sources]`.

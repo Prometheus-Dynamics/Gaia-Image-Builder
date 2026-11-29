@@ -710,10 +710,20 @@ impl Component {
                     url,
                     reference,
                     subdir,
-                } => format!(
-                    "git\0{url}\0{reference}\0{}",
-                    subdir.as_ref().map_or("", |s| s.as_str())
-                ),
+                } => {
+                    // A repository on this machine by its place relative to
+                    // this file, as a path source: the digest holds no path
+                    // of the checkout it was taken in.
+                    let url = if crate::local_git(url).is_some() {
+                        format!("local\0{}", rel(&RelPath(url.into())))
+                    } else {
+                        url.clone()
+                    };
+                    format!(
+                        "git\0{url}\0{reference}\0{}",
+                        subdir.as_ref().map_or("", |s| s.as_str())
+                    )
+                }
                 Source::Download { url } => format!("download\0{url}"),
                 Source::Image {
                     reference,

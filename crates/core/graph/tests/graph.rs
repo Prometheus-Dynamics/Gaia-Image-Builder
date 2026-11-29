@@ -196,6 +196,7 @@ fn setup() -> Setup {
         buildroot: None,
         inputs: Default::default(),
         record: None,
+        git_local: Default::default(),
     }
 }
 

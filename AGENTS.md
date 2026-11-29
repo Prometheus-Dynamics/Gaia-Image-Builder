@@ -43,6 +43,11 @@ Read the docs named here before changing any of it; they are the reference, not 
   takes the result at `/deps/prefetch` and stays offline
   ([`docs/make-builds.md`](docs/make-builds.md)).
 
+- A git source's commit may come from this machine: `git = "../clone"` (a path, relative to the
+  declaring file), or a clone named for a remote URL with `--git-local URL=PATH` or the user
+  config's `[git.local]`, asked before the remote. The lock records only the commit and the URL as
+  described ([`docs/git-sources.md`](docs/git-sources.md)).
+
 Raze's board, family, components and products are Gaia files in Atlas `next` under `devices/`.
 That is Atlas's data, read here and never edited from Gaia.
 
