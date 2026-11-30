@@ -6,6 +6,13 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- `gaia plan` refuses what a component states and its place in an image would drop without a word, naming the image, the component and the key:
+  - in an image with no `os`, a component's `install[n]`, `users`, `groups`, `services`, `requires.kernel_contract`, `[generate]` or kernel-module build (only its build output reaches the recipe);
+  - a data component's same keys (a data component gives its build output alone);
+  - an initramfs component's `requires.kernel_contract` (checked only for the components under `components`).
+
+  **Upgrade step:** a product that `gaia plan` now refuses was missing those files from its output. Give the image an `os`, or move the entries to a component that one takes.
+
 - A bootloader's USB sign of life: `usb_sign_of_life = true` in a board's or family's `[bootloader]` table puts U-Boot's console on a USB CDC ACM gadget as well as the serial port, so a board with no serial cable shows up on the host as a ttyACM once it reaches U-Boot. Gaia adds three U-Boot patches, so the boot never waits on a host, a host that stops reading costs at most one 100 ms wait, and the gadget stops before the OS starts. It also adds a config fragment. The patches are written for U-Boot v2026.10, and `gaia plan` refuses another pin. Unset, U-Boot is built as before. See [docs/usb-sign-of-life.md](docs/usb-sign-of-life.md).
 - `gaia.source.text`: a file Gaia carries, stored as a one-file tree.
 

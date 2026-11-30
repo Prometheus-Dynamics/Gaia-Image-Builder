@@ -39,8 +39,12 @@ Open, in working order:
 
 Board checks owed (each needs a board on the bench):
 
-- [ ] USB sign of life on the ZERO 3E (rk35xx with `usb_sign_of_life = true`;
-  built off-board, the U-Boot carries `usbacm` and the preboot line). See:
+- [ ] USB sign of life on the ZERO 3E (accepted 2a650083; off-board, the
+  U-Boot built with `usb_sign_of_life = true` carries `usbacm` and the
+  preboot line). Not turned on yet (coordinator 2026-11-30): when it is, it
+  is a line in the zero-3e board's `[bootloader]`, not the rk35xx family
+  (which would carry ROCK 5C along unchecked), in the same bench session
+  as these three checks, once the user has the bench back. See:
   (1) boot with no USB host attached: boot time as without the option, no
   wait; (2) a host that opens the ttyACM and never reads: the boot goes on
   (at most one 100 ms wait); (3) the gadget gone when Linux's gadget comes

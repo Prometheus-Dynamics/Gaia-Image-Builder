@@ -340,6 +340,24 @@ pub(crate) fn wire(
                     }
                     initramfs_members.push(component);
                 }
+                // What only an OS's root filesystem (or an initramfs) takes
+                // would be in no output: refused, by its key.
+                if let Some((key, why)) = unplaced(component, list, image.os.is_some()) {
+                    return Err(Error::at(
+                        &product_file,
+                        format!("images[{i}].{list}"),
+                        format!(
+                            "the image {} {}, so {name}'s {key} would be dropped: {why}",
+                            image.name,
+                            match list {
+                                "data" => "takes its data components' build output alone",
+                                "initramfs" =>
+                                    "checks no kernel contract of an initramfs component",
+                                _ => "has no `os`",
+                            },
+                        ),
+                    ));
+                }
                 if component.build.is_none() {
                     continue;
                 }
@@ -3270,6 +3288,61 @@ fn runtime_lists(
 }
 
 /// Whether the component's build is an out-of-tree kernel module.
+/// The first thing `component` states that its place in an image (`list`:
+/// `components`, `data` or `initramfs`) would drop without a word, by its
+/// key, and why. In `components` with an OS everything is taken: installs,
+/// fragments, accounts and services go into the OS's root filesystem, a
+/// kernel contract and a kernel module go to its kernel, a generator runs
+/// for it. With no OS, only the build output reaches the recipe. `data`
+/// takes the build output alone. `initramfs` takes installs and a
+/// generator (accounts, services and fragments are refused when the
+/// product is read, a kernel module where the builds are made), and no
+/// kernel contract.
+fn unplaced(component: &Component, list: &str, os: bool) -> Option<(String, &'static str)> {
+    const INSTALL: &str = "install entries are placed into an OS's root filesystem or an initramfs, and this image takes neither from it";
+    const FRAGMENTS: &str = "fragments are assembled into a file of an OS's root filesystem";
+    const ACCOUNTS: &str = "users, groups and services are written into an OS's root filesystem";
+    const CONTRACT: &str = "a kernel contract is checked in an OS's kernel build, for the components under `components`";
+    const GENERATE: &str = "a [generate] tool runs for an OS's root filesystem or an initramfs";
+    const MODULE: &str = "a kernel module is built with an OS's kernel";
+    let contract = component
+        .requires
+        .as_ref()
+        .is_some_and(|r| r.kernel_contract.is_some());
+    if list == "initramfs" {
+        return contract.then(|| ("requires.kernel_contract".to_string(), CONTRACT));
+    }
+    if list == "components" && os {
+        return None;
+    }
+    let first = |what: &str, n: usize| (n > 0).then(|| format!("{what}[0]"));
+    if let Some(key) = first("install", component.install.len()) {
+        return Some((key, INSTALL));
+    }
+    if let Some(key) = first("fragments", component.fragments.len()) {
+        return Some((key, FRAGMENTS));
+    }
+    for (what, n) in [
+        ("users", component.users.len()),
+        ("groups", component.groups.len()),
+        ("services", component.services.len()),
+    ] {
+        if let Some(key) = first(what, n) {
+            return Some((key, ACCOUNTS));
+        }
+    }
+    if contract {
+        return Some(("requires.kernel_contract".into(), CONTRACT));
+    }
+    if component.generate.is_some() {
+        return Some(("generate".into(), GENERATE));
+    }
+    if is_kernel_module(component) && list == "components" {
+        return Some(("build".into(), MODULE));
+    }
+    None
+}
+
 fn is_kernel_module(component: &Component) -> bool {
     component
         .build

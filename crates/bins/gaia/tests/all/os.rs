@@ -87,6 +87,33 @@ fn plan_product_env(dir: &Path, product: &str, extra: &[&str], env: &[(&str, &st
     out
 }
 
+/// The ZERO 3E demo with no `os`: only what a component builds reaches
+/// its recipe, so it keeps hello-rust alone, with no install entry (an
+/// image with no OS refuses one).
+fn without_os(dir: &Path) {
+    let product = dir.join("examples/products/zero-3e-demo/product.toml");
+    edit(
+        &product,
+        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
+        "",
+    );
+    edit(
+        &product,
+        "components = [\"usb-gadget-network\", \"extlinux\", \"hello-rust\"]",
+        "components = [\"hello-rust\"]",
+    );
+    without_install(dir);
+}
+
+/// hello-rust with no install entry: its build output is all it gives.
+fn without_install(dir: &Path) {
+    edit(
+        &dir.join("examples/components/hello-rust/component.toml"),
+        "[[install]]\nfrom = \"bin/hello-rust\"\nto = \"/usr/bin/hello-rust\"\nmode = \"0755\"\n",
+        "",
+    );
+}
+
 fn edit(path: &Path, from: &str, to: &str) {
     let text = std::fs::read_to_string(path).expect("read");
     assert!(text.contains(from), "{} has no {from:?}", path.display());
@@ -571,12 +598,7 @@ fn a_recipe_input_takes_the_os_boot_files_by_what_they_are() {
 #[test]
 fn the_boards_raw_area_needs_an_image_with_an_os() {
     let dir = project();
-    edit(
-        &dir.path()
-            .join("examples/products/zero-3e-demo/product.toml"),
-        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
-        "",
-    );
+    without_os(dir.path());
     let out = plan(dir.path(), &[]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -604,12 +626,7 @@ fn content_on_a_partition_in_the_table_is_an_error_at_its_key() {
 #[test]
 fn a_recipe_that_takes_os_needs_an_image_with_one() {
     let dir = project();
-    edit(
-        &dir.path()
-            .join("examples/products/zero-3e-demo/product.toml"),
-        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
-        "",
-    );
+    without_os(dir.path());
     edit(
         &dir.path().join("recipes/sd-image.toml"),
         "blobs = [\"disk.blobs\"]\n",
@@ -798,11 +815,7 @@ fn an_images_library_lists_reach_the_runtime_library_step() {
     }
     // An image with no OS has no such root: a list there names nothing.
     with("prune_libs = [{ lib = \"libx\", reason = \"x\" }]");
-    edit(
-        &product,
-        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
-        "",
-    );
+    without_os(dir.path());
     let out = plan(dir.path(), &[]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1709,6 +1722,8 @@ fn an_initramfs_for_a_recipe_that_takes_none_is_refused() {
 #[test]
 fn what_an_image_names_and_its_recipe_does_not_take_is_refused() {
     let dir = project();
+    // A data component gives its build alone: hello-rust, with no install.
+    without_install(dir.path());
     let product = dir
         .path()
         .join("examples/products/zero-3e-demo/product.toml");
@@ -2015,6 +2030,29 @@ fn a_recipe_takes_the_generators_files_by_role() {
         consts("zero-3e-demo.hello-rust.generate")["slot"]["value"],
         "base"
     );
+
+    // A kernel contract on the initramfs's component is checked nowhere:
+    // refused, not dropped.
+    let extlinux = dir
+        .path()
+        .join("examples/components/extlinux-zero-3e/component.toml");
+    let before = std::fs::read_to_string(&extlinux).expect("read");
+    std::fs::write(
+        &extlinux,
+        format!(
+            "{before}\n[sources.files]\npath = \"files\"\n\n[requires]\nkernel_contract = {{ source = \"files\", path = \"extlinux.conf\" }}\n"
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("images[0].initramfs"), "{err}");
+    assert!(
+        err.contains("checks no kernel contract of an initramfs component, so extlinux's requires.kernel_contract would be dropped"),
+        "{err}"
+    );
+    std::fs::write(&extlinux, before).expect("write");
 
     // What a plan refuses, each at its key.
     let cases = [
