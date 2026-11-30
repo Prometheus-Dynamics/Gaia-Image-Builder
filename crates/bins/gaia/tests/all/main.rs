@@ -11,6 +11,7 @@ mod gate_steps;
 mod gate_target;
 mod git_local;
 mod git_objects;
+mod guide;
 mod input;
 mod lib_tests;
 mod lock_guard;

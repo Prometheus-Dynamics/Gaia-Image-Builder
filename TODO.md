@@ -35,7 +35,7 @@ Open, in working order:
     USB sign of life (`[bootloader] usb_sign_of_life`, docs/usb-sign-of-life.md;
     its board check is owed, below). `trial_attempts`: closed on Gaia's side
     2026-11-30, it belongs to Lemnos's slot-record generator; Gaia has no part.
-11. [ ] H2 docs/guide. After F15.
+11. [ ] H2 docs/guide. Part 1 on next: the harness, a first image, the lock. To write: descriptions, recipes, nodes, the command.
 
 Board checks owed (each needs a board on the bench):
 
@@ -171,5 +171,5 @@ Every board `dev` builds, rebuilt from descriptions and compared file by file wi
 CI, docs, and the lock committed. Replacing `dev` with `next` is the user's call.
 
 - [x] [H1](docs/prs/H1.md) CI and the GitHub action (wave 6; needs F3) — done d51e6d56 (#41, 2026-11-11)
-- [ ] [H2](docs/prs/H2.md) Docs — open, not started (no docs/guide on next)
+- [ ] [H2](docs/prs/H2.md) Docs — open: docs/guide/ has a first image and the lock, each run by `guide::every_guide_page_runs`
 - [ ] [H3](docs/prs/H3.md) Lock and hand-over — waits on the user's word
