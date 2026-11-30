@@ -35,18 +35,39 @@ Open, in working order:
     USB sign of life (`[bootloader] usb_sign_of_life`, docs/usb-sign-of-life.md;
     its board check is owed, below). `trial_attempts`: closed on Gaia's side
     2026-11-30, it belongs to Lemnos's slot-record generator; Gaia has no part.
-11. [ ] H2 docs/guide. Part 1 on next: the harness, a first image, the lock. To write: descriptions, recipes, nodes, the command.
+11. [ ] H2 docs/guide. On next: the harness, a first image, the lock, the command. To write: descriptions, recipes, nodes.
 12. [ ] Size budgets per partition and per component: `gaia.size.budget`
     already checks both (`partitions`, `components`); the product gives only
     `images[n].budget`, the total. Needs a description key. Not started.
-13. [x] LOCK-CHECK-PATHS (done: --check hashes path sources) (coordinator, 2026-11-30; after the budget landing,
-    before H2 part 2): `gaia lock --check` reads no source, so an edited path
+13. [x] LOCK-CHECK-PATHS (coordinator, 2026-11-30), done 6875e1ad: `gaia lock --check` reads no source, so an edited path
     source still "matches" while CI takes --check to mean the lock is
     current. Recommendation: --check hashes each path source, as `gaia lock`
     does (local and cheap; a tree is never kept from the old lock anyway),
     and fails with "changed since locked: <name>", the old and new digests.
     Fallback, only if hashing can't be done there: print "N path sources not
     checked" and have the guide say to run `gaia lock` and diff the lock.
+14. [ ] TREE-DIGEST-MODES (coordinator, 2026-11-30; after the luckfox chase):
+    a path source's digest takes raw permission bits, so the same checkout
+    under umask 002 and 022 locks to different digests, and `gaia lock
+    --check` fails on a stock umask-002 host with nothing changed. Plan: a
+    source tree keeps what git keeps, the exec bit. `gaia.source.path` copies
+    a directory with dirs 0755, files 0755 when any x bit is set, else 0644
+    (setuid, setgid and sticky dropped), and keys on that tree's digest; the
+    lock records the same digest. The store's own tree digest stays exact:
+    stored trees are image content, where modes matter. Precedent: the
+    Dockerfile inputs digest already hashes only the exec bit.
+    Effects: (a) a lock's `kind = "tree"` entry changes only where the
+    directory holds modes other than 0755/0644 (a 0600 or 0664 file, a 0700
+    dir): those need a one-time `gaia lock` and commit, and `--check` names
+    each until then. Locks written on a 022 host from plain files are
+    unchanged; the landing re-locks the examples (zero-3e-demo's
+    hello-rust.src) and says which changed. Atlas's locks: by their owner. (b) The
+    path-source step's key version moves, so those steps run once; on a 022
+    host the stored tree is byte-identical, so every step after them is a
+    store hit. (c) An `[[install]]` with no `mode` takes the stored file's
+    mode (tree place.rs): from a 002 checkout a file was 0664 in the image,
+    and becomes 0644, as from git. Recommendation: do it, in one landing
+    with the re-locked examples and a CHANGELOG upgrade step.
 
 Board checks owed (each needs a board on the bench):
 
@@ -61,6 +82,12 @@ Board checks owed (each needs a board on the bench):
   (at most one 100 ms wait); (3) the gadget gone when Linux's gadget comes
   up: the host sees U-Boot's ttyACM disconnect before the kernel's USB
   gadget enumerates.
+- [ ] Luckfox Aura loader from source (coordinator 2026-11-30: board work).
+  `luckfox-aura-bench` builds to the bootloader and stops there by name
+  ("the pinned U-Boot cannot make `u-boot-rockchip.bin`"), on purpose: the
+  RV1126B's v2 IDB header values can only be proven on a board. The bench
+  steps are in examples/boards/luckfox-aura/README.md, "What a
+  from-source loader needs" and "What the bench run confirms".
 
 Parked (coordinator): (b) dev LTO override (revisit with (a)'s numbers);
 row 19 shared host stage (design accepted, no code); 22 .ipk plan; 25 kernel

@@ -14,7 +14,7 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
   **Upgrade step:** a product whose image is over its `budget` now fails to build. Raise the budget, or make the image smaller.
 
-- A guide, [docs/guide/](docs/guide/README.md): a first image from nothing, and the lock. Every file and command on its pages is run by a test (`guide::every_guide_page_runs`), which checks each command's exit status and the lines the page shows it printing, so the guide shows what Gaia prints.
+- A guide, [docs/guide/](docs/guide/README.md): a first image from nothing, the lock, and each of `gaia`'s commands. Every file and command on its pages is run by a test (`guide::every_guide_page_runs`), which checks each command's exit status and the lines the page shows it printing, so the guide shows what Gaia prints.
 
 - `gaia plan` refuses what a component states and its place in an image would drop without a word, naming the image, the component and the key:
   - in an image with no `os`, a component's `install[n]`, `users`, `groups`, `services`, `requires.kernel_contract`, `[generate]` or kernel-module build (only its build output reaches the recipe);

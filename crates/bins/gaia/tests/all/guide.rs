@@ -15,6 +15,10 @@
 //! - A block whose info string has `expect=<path>` is what that file of the
 //!   project holds now: its lines, in order, as a command's are matched.
 //! - Every other block is prose and is not run.
+//! - A line `<!-- guide: files of <page> -->` starts the project with the
+//!   files that page writes (its `file=` blocks, in order, none of its
+//!   commands), for a page that goes on from another's project; the page
+//!   says so in its text.
 //!
 //! Gaia's own `recipes/` is in every project, as a product beside a copy of
 //! the repository has it. A page's commands are the only ones run: a line
@@ -155,6 +159,27 @@ fn run_page(page: &Path) {
     let text = std::fs::read_to_string(page).expect("page");
     let dir = tempfile::tempdir().expect("tempdir");
     super::os::copy_dir(&repo().join("recipes"), &dir.path().join("recipes"));
+    for line in text.lines() {
+        let Some(from) = line
+            .strip_prefix("<!-- guide: files of ")
+            .and_then(|rest| rest.strip_suffix(" -->"))
+        else {
+            continue;
+        };
+        let other = std::fs::read_to_string(page.with_file_name(from))
+            .unwrap_or_else(|e| panic!("{name}: {from}: {e}"));
+        for block in blocks(&other) {
+            if let Some(file) = block
+                .info
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix("file="))
+            {
+                let path = dir.path().join(file);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+                std::fs::write(&path, &block.text).expect("write");
+            }
+        }
+    }
     for block in blocks(&text) {
         let mut words = block.info.split_whitespace();
         let language = words.next().unwrap_or_default();

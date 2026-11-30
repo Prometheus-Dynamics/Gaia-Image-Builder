@@ -9,5 +9,7 @@ command printing is what Gaia prints.
   locked, planned, built and found in the store.
 - [The lock](lock.md): what `gaia.lock` pins, and how `gaia lock` writes,
   checks and moves it.
+- [The command](commands.md): each of `gaia`'s commands, run, with what
+  it prints.
 
 The design behind it is in [../design.md](../design.md).
