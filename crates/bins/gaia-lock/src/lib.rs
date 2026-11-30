@@ -190,7 +190,7 @@ pub fn changed_trees(
             continue;
         };
         let at = base.join(path);
-        let now = gaia_store::tree_digest(&at)
+        let now = gaia_store::source_tree_digest(&at)
             .map_err(|e| format!("{name}: {}: {e}", at.display()))?
             .to_string();
         if now != entry.resolved() {

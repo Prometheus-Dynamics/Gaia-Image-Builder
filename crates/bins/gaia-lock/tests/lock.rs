@@ -240,8 +240,8 @@ fn a_changed_file_in_a_tree_beside_the_product_changes_its_digest() {
     assert!(lines[0].contains("c.files"), "{lines:?}");
 }
 
-/// `--check` hashes each directory source: a changed file, or a changed
-/// mode, fails it by the source's name with the digest locked and the one
+/// `--check` hashes each directory source: a changed file, or a file made
+/// executable, fails it by the source's name with the digest locked and the one
 /// now, until `gaia lock` records it.
 #[test]
 fn a_changed_tree_fails_the_check_until_it_is_locked_again() {
@@ -280,8 +280,12 @@ fn a_changed_tree_fails_the_check_until_it_is_locked_again() {
     run(&options);
     check().expect("locked again");
 
+    // Group write, as a umask-002 checkout gives, is no change; the execute
+    // bit is one.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).expect("chmod");
+    check().expect("a checkout's umask is not a change");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let (_, message) = check().expect_err("a mode is part of the tree");
+    let (_, message) = check().expect_err("the execute bit is part of the tree");
     assert!(
         message.contains("changed since locked: c.files"),
         "{message}"

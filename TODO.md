@@ -46,7 +46,7 @@ Open, in working order:
     and fails with "changed since locked: <name>", the old and new digests.
     Fallback, only if hashing can't be done there: print "N path sources not
     checked" and have the guide say to run `gaia lock` and diff the lock.
-14. [ ] TREE-DIGEST-MODES (coordinator, 2026-11-30; after the luckfox chase):
+14. [x] TREE-DIGEST-MODES (coordinator, 2026-11-30), done in this landing:
     a path source's digest takes raw permission bits, so the same checkout
     under umask 002 and 022 locks to different digests, and `gaia lock
     --check` fails on a stock umask-002 host with nothing changed. Plan: a

@@ -41,7 +41,7 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
         }),
         Want::Tree { path } => Ok(Entry::Tree {
             path: relative(Path::new(path), base),
-            digest: gaia_store::tree_digest(Path::new(path))
+            digest: gaia_store::source_tree_digest(Path::new(path))
                 .map_err(|e| format!("{path}: {e}"))?
                 .to_string(),
         }),

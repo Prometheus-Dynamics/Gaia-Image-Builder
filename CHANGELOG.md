@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- A path source is the same under any umask. `gaia.source.path` stores a directory with the modes git keeps (directories 0755, files 0755 when any execute bit is set, else 0644), and `gaia lock` records that tree's digest, so a checkout made under umask 002 locks and builds as one made under 022. An `[[install]]` with no `mode` from such a source gets 0644 or 0755, as from git.
+
+  **Upgrade step:** a lock whose `kind = "tree"` entry was written from a directory holding other modes (a 0664 or 0600 file, a 0700 directory) no longer matches: `gaia lock --check` names it. Run `gaia lock <product.toml>` once and commit the lock. The path-source steps run once more; where their files were 0644/0755 already, every step after them is found in the store.
+
 - `gaia lock --check` hashes each directory (`path`) source and fails when its files or their permission bits are not the ones it was locked with: `changed since locked: <name> (<locked digest> -> <digest now>)`. Until now an edited directory passed the check. It still reaches no network.
 
   **Upgrade step:** a product whose lock holds an old digest for a directory now fails `gaia lock --check`. Run `gaia lock <product.toml>` and commit the lock.

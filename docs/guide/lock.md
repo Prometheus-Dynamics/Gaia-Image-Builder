@@ -205,8 +205,9 @@ download at its digest, even when the branch or tag has moved on since.
 they are; it is repeatable.
 
 A directory is hashed again on every `gaia lock`, so a changed directory
-needs no `--update`. Its digest covers each file's bytes and permission
-bits, so a checkout made under another umask is a change too. Until it is
+needs no `--update`. Its digest covers each file's bytes and, as git
+does, whether it is executable: a checkout made under another umask is
+the same directory, and a file made executable is a change. Until it is
 locked again, `--check` names it:
 
 ```text file=components/site/html/index.html

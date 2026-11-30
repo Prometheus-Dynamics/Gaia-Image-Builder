@@ -1,4 +1,7 @@
-use gaia_store::{Check, Digest, Keep, Kind, ObjectRef, StepKey, Store, file_digest, tree_digest};
+use gaia_store::{
+    Check, Digest, Keep, Kind, ObjectRef, StepKey, Store, file_digest, source_tree_digest,
+    tree_digest,
+};
 use std::fs::{self, File, FileTimes};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -124,6 +127,37 @@ fn the_same_tree_has_the_same_digest_in_two_layouts() {
     assert!(store_two.check(&in_two, Check::Digest));
     // Recorded so a change to the encoding shows up here.
     println!("sample tree digest: {digest}");
+}
+
+/// A source tree's digest keeps only the execute bit: group write, a 0600
+/// file, a setuid bit and a directory's mode do not change it.
+#[test]
+fn a_source_tree_digest_keeps_only_the_execute_bit() {
+    let dir = TestDir::new();
+    let root = dir.path().join("t");
+    sample_tree(&root, false, 1);
+    let base = source_tree_digest(&root).expect("digest");
+    for (path, mode) in [
+        ("etc/config", 0o664),
+        ("etc/secret", 0o644),
+        ("usr/bin/tool", 0o4755),
+        ("usr/bin", 0o775),
+        ("etc/empty", 0o700),
+    ] {
+        chmod(&root.join(path), mode);
+        assert_eq!(
+            source_tree_digest(&root).expect("digest"),
+            base,
+            "{path} {mode:o}"
+        );
+    }
+    assert_ne!(tree_digest(&root).expect("digest"), base);
+    chmod(&root.join("etc/config"), 0o775);
+    assert_ne!(
+        source_tree_digest(&root).expect("digest"),
+        base,
+        "made executable"
+    );
 }
 
 #[test]
