@@ -5,3 +5,4 @@ mod input;
 mod libs;
 mod patch;
 mod source_files;
+mod text;

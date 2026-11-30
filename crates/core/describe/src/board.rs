@@ -161,6 +161,15 @@ pub struct Bootloader {
     /// family's. Only a board that extends a family states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherit_patches: Option<bool>,
+    /// `true`: U-Boot's console also goes to a USB CDC ACM gadget, from its
+    /// preboot command on, so a host with no serial cable sees the board
+    /// reach the bootloader. Gaia adds its own patches (the boot never
+    /// waits on a host, and the gadget stops before the OS starts) and a
+    /// config fragment, after the board's. They are written for one U-Boot
+    /// commit, and a lock with another is refused. Unset: U-Boot is built
+    /// as without it. A board's value replaces its family's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_sign_of_life: Option<bool>,
 }
 
 /// Trusted firmware built for the bootloader to carry.
@@ -1016,6 +1025,7 @@ fn merge(board: BoardFile, family: BoardFile) -> BoardFile {
                 },
                 patches: join_patches(b.patches, f.patches, b.inherit_patches),
                 inherit_patches: None,
+                usb_sign_of_life: b.usb_sign_of_life.or(f.usb_sign_of_life),
                 trusted_firmware: match (b.trusted_firmware, f.trusted_firmware) {
                     (Some(b), Some(f)) => Some(TrustedFirmware {
                         source: b.source.or(f.source),

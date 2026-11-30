@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gaia <gaia@invalid>
+Date: Mon, 30 Nov 2026 14:57:47 -0700
+Subject: [PATCH 2/3] usb: gadget: f_acm: bound the wait for the host to take a
+ packet
+
+__acm_tx() (drivers/usb/gadget/f_acm.c:493-500) spins with `continue`
+while tx_on is false, with no bound. tx_on is set again only when the
+host completes the last IN request (acm_tx_complete()). A host that
+opened the port (DTR set) and then stopped reading keeps it false, so
+the console write that comes next, and the boot with it, never return.
+
+Wait at most ACM_TX_STALL_MS (100 ms) for the host to take a packet.
+Past that, the port counts as stalled: the output stays in tx_buf (the
+oldest overwritten once it is full) and later writes poll the
+controller once and return, until the host takes a packet again.
+
+Worst case, in time:
+- A host that stops reading for good costs one wait of 100 ms in all.
+  Every later write costs one interrupt poll.
+- A host that takes a packet just before each 100 ms runs out keeps
+  one write going until tx_buf is empty: 2048 bytes in 512-byte
+  packets is 4 packets, so at most 5 waits, 500 ms, for that write.
+- With DTR clear (no host, or the port not open), nothing changes:
+  the loop stops at the DTR check, as before.
+---
+ drivers/usb/gadget/f_acm.c | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/gadget/f_acm.c b/drivers/usb/gadget/f_acm.c
+index 99661fff..147b7569 100644
+--- a/drivers/usb/gadget/f_acm.c
++++ b/drivers/usb/gadget/f_acm.c
+@@ -16,6 +16,7 @@
+ #include <malloc.h>
+ #include <memalign.h>
+ #include <stdio_dev.h>
++#include <time.h>
+ #include <version.h>
+ #include <watchdog.h>
+ 
+@@ -39,6 +40,7 @@ struct f_acm {
+ 
+ 	bool connected;
+ 	bool tx_on;
++	bool tx_stalled;
+ 
+ 	circbuf_t rx_buf;
+ 	circbuf_t tx_buf;
+@@ -50,6 +52,14 @@ struct f_acm {
+ #define ACM_CTRL_RTS	BIT(1)	/* unused with full duplex */
+ #define ACM_CTRL_DTR	BIT(0)	/* host is ready for data r/w */
+ 
++/*
++ * How long a console write waits for the host to take the packet before
++ * it, in ms. A host that has opened the port (DTR set) and stopped
++ * reading costs one such wait; later writes only poll once until the
++ * host takes a packet again.
++ */
++#define ACM_TX_STALL_MS	100
++
+ 	struct udevice *udc;
+ };
+ 
+@@ -488,6 +498,7 @@ static struct usb_gadget_strings *acm_strings[] = {
+ 
+ static void __acm_tx(struct f_acm *f_acm)
+ {
++	ulong start = get_timer(0);
+ 	int len, ret;
+ 
+ 	do {
+@@ -496,8 +507,21 @@ static void __acm_tx(struct f_acm *f_acm)
+ 		if (!(f_acm->handshake_bits & ACM_CTRL_DTR))
+ 			break;
+ 
+-		if (!f_acm->tx_on)
++		if (!f_acm->tx_on) {
++			/*
++			 * The host has the port open and has not taken the
++			 * last packet. Do not wait for it forever: the
++			 * output stays in tx_buf (the oldest overwritten
++			 * once it is full) and goes out once it reads.
++			 */
++			if (f_acm->tx_stalled ||
++			    get_timer(start) >= ACM_TX_STALL_MS) {
++				f_acm->tx_stalled = true;
++				break;
++			}
+ 			continue;
++		}
++		f_acm->tx_stalled = false;
+ 
+ 		len = buf_pop(&f_acm->tx_buf, f_acm->req_in->buf, REQ_SIZE_MAX);
+ 		if (!len)
+@@ -510,6 +534,7 @@ static void __acm_tx(struct f_acm *f_acm)
+ 			break;
+ 
+ 		f_acm->tx_on = false;
++		start = get_timer(0);
+ 
+ 		/* Do not reset the watchdog, if TX is stuck there is probably
+ 		 * a real issue.

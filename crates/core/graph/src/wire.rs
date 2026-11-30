@@ -4261,6 +4261,26 @@ fn os_input_node(
                 }
             }
         }
+        InputFrom::Text {
+            name: file_name,
+            text,
+        } => {
+            let once = format!("text:{file_name}");
+            match os_inputs.get(&once) {
+                Some(&node) => (once, node),
+                None => {
+                    let node = g.add(
+                        "gaia.source.text",
+                        format!("{}.os.{name}", at.image.name),
+                        file,
+                        key,
+                    )?;
+                    g.set(node, "text", Lit::Str((*text).to_string()));
+                    g.set(node, "name", Lit::Str((*file_name).to_string()));
+                    (once, node)
+                }
+            }
+        }
         InputFrom::Dir(dir) => {
             let once = format!("dir:{}", dir.display());
             match os_inputs.get(&once) {

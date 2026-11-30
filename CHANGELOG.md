@@ -6,6 +6,9 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- A bootloader's USB sign of life: `usb_sign_of_life = true` in a board's or family's `[bootloader]` table puts U-Boot's console on a USB CDC ACM gadget as well as the serial port, so a board with no serial cable shows up on the host as a ttyACM once it reaches U-Boot. Gaia adds three U-Boot patches, so the boot never waits on a host, a host that stops reading costs at most one 100 ms wait, and the gadget stops before the OS starts. It also adds a config fragment. The patches are written for U-Boot v2026.10, and `gaia plan` refuses another pin. Unset, U-Boot is built as before. See [docs/usb-sign-of-life.md](docs/usb-sign-of-life.md).
+- `gaia.source.text`: a file Gaia carries, stored as a one-file tree.
+
 - Every file Buildroot downloads is in the lock. `gaia lock` records each image's Buildroot downloads as `<image>.os.downloads`: each file's path under the download directory, every http(s) place Buildroot gives for it (upstream first, then sources.buildroot.net), its sha256, and where the sha256 came from (`hash-file` for a Buildroot `.hash` line, `first-fetch` for a file no line names, which `gaia lock` fetched once and hashed). A build fetches each file by its digest, trying the places in order, checks Buildroot's list for the config against the lock before Buildroot runs, and gives Buildroot no site to fetch from. See [docs/buildroot-downloads.md](docs/buildroot-downloads.md).
 
   **Upgrade step:** run `gaia lock <product.toml>` once for each product with a Buildroot image, then commit its `gaia.lock`. It takes about 30 s per image and needs no network, except for `first-fetch` files. Until then `gaia plan` and `gaia build` stop with `<image>.os.downloads is not in the lock; run \`gaia lock <product.toml>\``.

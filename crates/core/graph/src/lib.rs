@@ -69,6 +69,7 @@
 mod error;
 mod os;
 pub mod rust_group;
+mod usb_sign_of_life;
 mod wire;
 
 pub use error::Error;

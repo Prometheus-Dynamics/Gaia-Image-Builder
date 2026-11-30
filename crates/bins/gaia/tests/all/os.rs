@@ -3380,3 +3380,124 @@ fn the_plan_notes_an_os_with_no_way_in() {
     assert!(text.contains("no way in"), "{text}");
     assert!(!text.contains("no network bring-up"), "{text}");
 }
+
+/// The rk35xx family's `[bootloader]`, with `usb_sign_of_life` set to
+/// `value`.
+fn sign_of_life(dir: &Path, value: &str) {
+    edit(
+        &dir.join("examples/boards/rk35xx/family.toml"),
+        "fragments = [\"assets/u-boot.fragment\"]",
+        &format!("fragments = [\"assets/u-boot.fragment\"]\nusb_sign_of_life = {value}"),
+    );
+}
+
+#[test]
+fn a_usb_sign_of_life_patches_u_boot_and_adds_its_fragment_after_the_boards() {
+    let dir = project();
+    sign_of_life(dir.path(), "true");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        // U-Boot's source, with Gaia's three patches, is what the
+        // bootloader build takes.
+        "zero-3e-demo.os.zero-3e.u-boot.patched gaia.source.patch",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch0 gaia.source.text",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch0.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.patches0",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch1.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.patches1",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch2.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.patches2",
+        "zero-3e-demo.os.zero-3e.u-boot.patched.tree -> zero-3e-demo.bootloader.inputs",
+        // The fragment, after the family's own.
+        "zero-3e-demo.os.gaia.usb-sign-of-life gaia.source.text",
+        "BR2_TARGET_UBOOT_CONFIG_FRAGMENT_FILES=\"@files.3@/u-boot.fragment @gaia.usb-sign-of-life@/usb-sign-of-life.fragment\"",
+    ] {
+        assert!(
+            text.contains(&squeezed(line)),
+            "the plan has no line {line:?}\n{text}"
+        );
+    }
+    let json = plan(dir.path(), &["--json"]);
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let nodes = both["graph"]["graph"]["nodes"].as_array().expect("nodes");
+    let consts = |label: &str| {
+        &nodes
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no node {label}"))["consts"]
+    };
+    let fragment = consts("zero-3e-demo.os.gaia.usb-sign-of-life");
+    assert_eq!(fragment["name"]["value"], "usb-sign-of-life.fragment");
+    let fragment = fragment["text"]["value"].as_str().expect("text");
+    assert!(fragment.contains("CONFIG_USB_FUNCTION_ACM=y"), "{fragment}");
+    assert!(
+        fragment.contains(
+            "CONFIG_PREBOOT=\"setenv stdin serial,usbacm; setenv stdout serial,usbacm; setenv stderr serial,usbacm\""
+        ),
+        "{fragment}"
+    );
+    let patch = consts("zero-3e-demo.os.zero-3e.u-boot.gaia-patch0");
+    assert!(
+        patch["text"]["value"]
+            .as_str()
+            .expect("text")
+            .contains("acm_stdio_start"),
+        "{patch}"
+    );
+    assert_eq!(
+        consts("zero-3e-demo.os.zero-3e.u-boot.patched")["paths"]["value"],
+        "[\"0001-usb-gadget-f_acm-do-not-wait-for-a-host-in-acm_stdio.patch\",\"0002-usb-gadget-f_acm-bound-the-wait-for-the-host-to-take.patch\",\"0003-usb-dwc3-generic-stop-the-peripheral-before-the-OS-s.patch\"]"
+    );
+}
+
+#[test]
+fn without_a_usb_sign_of_life_u_boot_is_planned_as_before() {
+    let dir = project();
+    let unset = plan(dir.path(), &["--json"]);
+    assert!(unset.status.success());
+    sign_of_life(dir.path(), "false");
+    let off = plan(dir.path(), &["--json"]);
+    assert!(off.status.success());
+    // `false` is the same plan as unset, node for node: the same keys,
+    // so the same U-Boot.
+    let graph = |out: &Output| -> serde_json::Value {
+        let both: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        both["graph"].clone()
+    };
+    assert_eq!(graph(&unset), graph(&off));
+    // And nothing of it is in the plan: U-Boot's source goes in as it is,
+    // with the family's fragment alone.
+    let text = String::from_utf8_lossy(&unset.stdout);
+    for absent in [
+        "usb-sign-of-life",
+        "u-boot.patched",
+        "gaia-patch",
+        "gaia.source.text",
+        "usbacm",
+    ] {
+        assert!(!text.contains(absent), "{absent:?} in the plan");
+    }
+}
+
+#[test]
+fn a_usb_sign_of_life_refuses_a_u_boot_the_patches_were_not_written_for() {
+    let dir = project();
+    sign_of_life(dir.path(), "true");
+    edit(
+        &dir.path().join("examples/products/zero-3e-demo/gaia.lock"),
+        "commit = \"5508406582f6f7120dce0c4b3059819a41788db2\"",
+        "commit = \"0000000000000000000000000000000000000001\"",
+    );
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "planned");
+    assert!(err.contains("bootloader.usb_sign_of_life"), "{err}");
+    assert!(
+        err.contains("written for U-Boot 5508406582f6f7120dce0c4b3059819a41788db2"),
+        "{err}"
+    );
+    assert!(
+        err.contains("0000000000000000000000000000000000000001"),
+        "{err}"
+    );
+}

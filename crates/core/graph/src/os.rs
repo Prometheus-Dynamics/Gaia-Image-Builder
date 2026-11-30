@@ -51,6 +51,7 @@
 //! fragment's whole directory.
 
 use crate::Error;
+use crate::usb_sign_of_life;
 use gaia_describe::{Board, FileRef, OsSpec, RelPath, Source};
 use gaia_lock::{Entry, Lock};
 use gaia_types::{Arch, ConfigFragment, OsConfig, SourceOverride};
@@ -75,6 +76,12 @@ pub(crate) enum InputFrom {
     },
     /// A directory beside a description.
     Dir(PathBuf),
+    /// A file Gaia carries, by its name and text, as a tree with that file
+    /// alone (`gaia.source.text`).
+    Text {
+        name: &'static str,
+        text: &'static str,
+    },
     /// One file beside a description, as a tree with that file alone: the
     /// step that reads it does not depend on what else is in its directory
     /// (a README, a lock, another build's fragment).
@@ -224,6 +231,7 @@ pub(crate) fn plan(
                 name,
                 "kernel.source",
                 kernel.patches.as_deref(),
+                &[],
                 lock,
                 "BR2_LINUX_KERNEL",
                 "LINUX",
@@ -391,6 +399,15 @@ pub(crate) fn plan(
             "BR2_TARGET_UBOOT=y".to_string(),
             "BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y".to_string(),
         ];
+        let sign_of_life = boot.usb_sign_of_life == Some(true);
+        if sign_of_life {
+            usb_sign_of_life::check(board, boot.source.as_deref(), lock)?;
+        }
+        let builtin: &[(&str, &str)] = if sign_of_life {
+            &usb_sign_of_life::PATCHES
+        } else {
+            &[]
+        };
         if let Some(name) = &boot.source {
             lines.extend(locked_source(
                 &mut plan,
@@ -398,6 +415,7 @@ pub(crate) fn plan(
                 name,
                 "bootloader.source",
                 boot.patches.as_deref(),
+                builtin,
                 lock,
                 "BR2_TARGET_UBOOT",
                 "UBOOT",
@@ -417,10 +435,26 @@ pub(crate) fn plan(
             "BR2_TARGET_UBOOT_BOARD_DEFCONFIG={}",
             quoted(name.strip_suffix("_defconfig").unwrap_or(name))
         ));
-        if let Some(files) = &boot.fragments {
+        let mut uboot_fragments = boot
+            .fragments
+            .as_deref()
+            .map(|files| files_list(&mut plan, files))
+            .unwrap_or_default();
+        if sign_of_life {
+            let (file, text) = usb_sign_of_life::FRAGMENT;
+            let input = plan.input(
+                "gaia.usb-sign-of-life".into(),
+                InputFrom::Text { name: file, text },
+            );
+            if !uboot_fragments.is_empty() {
+                uboot_fragments.push(' ');
+            }
+            uboot_fragments.push_str(&format!("@{input}@/{file}"));
+        }
+        if !uboot_fragments.is_empty() {
             lines.push(format!(
                 "BR2_TARGET_UBOOT_CONFIG_FRAGMENT_FILES={}",
-                quoted(&files_list(&mut plan, files))
+                quoted(&uboot_fragments)
             ));
         }
         let mut opts = Vec::new();
@@ -475,6 +509,7 @@ pub(crate) fn plan(
                     name,
                     "bootloader.trusted_firmware.source",
                     tf.patches.as_deref(),
+                    &[],
                     lock,
                     "BR2_TARGET_ARM_TRUSTED_FIRMWARE",
                     "ARM_TRUSTED_FIRMWARE",
@@ -798,6 +833,7 @@ fn locked_source(
     name: &str,
     key: &str,
     patches: Option<&[FileRef]>,
+    builtin: &[(&'static str, &'static str)],
     lock: &Lock,
     prefix: &str,
     package: &str,
@@ -806,7 +842,9 @@ fn locked_source(
     let (input, from) = board_source(board, name, key)?;
     // With patches, the build takes the source as they leave it: a tree of
     // its own, under a name of its own; the lock still names the source.
-    let input_used = if patches.is_empty() {
+    // Gaia's own patches (`builtin`, a file name and its text) follow the
+    // board's.
+    let input_used = if patches.is_empty() && builtin.is_empty() {
         plan.input(input.clone(), from)
     } else {
         let field = key.strip_suffix(".source").unwrap_or(key);
@@ -853,6 +891,13 @@ fn locked_source(
                 }
             };
             trees.push((tree_name, tree, path));
+        }
+        for (n, (file, text)) in builtin.iter().enumerate() {
+            trees.push((
+                format!("{input}.gaia-patch{n}"),
+                InputFrom::Text { name: file, text },
+                (*file).to_string(),
+            ));
         }
         plan.input(
             format!("{input}.patched"),
