@@ -8,7 +8,7 @@
 use crate::common::{FileRef, Mode, RelPath, SizeText, Source, check_source, resolve_sources};
 use crate::{Error, read};
 use gaia_lock::Want;
-use gaia_types::{Arch, Os, PartitionRole, Target};
+use gaia_types::{Arch, Os, PartitionRole, Size, Target};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -224,7 +224,16 @@ pub struct PartitionNeed {
     pub role: PartitionRole,
     /// Where it starts, when the boot ROM or bootloader needs it there.
     pub offset: Option<SizeText>,
-    pub size: Option<SizeText>,
+    /// Bytes, or `"fit"`: a data partition sized from what the build puts in
+    /// it, the smallest ext4 that holds the tree, plus `margin`.
+    pub size: Option<PartitionSize>,
+    /// With `size = "fit"`: room added to the fitted filesystem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<SizeText>,
+    /// With `size = "fit"`: the most the partition may be. The data run's
+    /// `@data-size@` is this number, the room its tool may fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<SizeText>,
     /// The partition table's type: a GPT type GUID or an MBR type byte.
     #[serde(rename = "type")]
     pub table_type: Option<String>,
@@ -245,6 +254,56 @@ pub struct PartitionNeed {
     /// description (`assets/u-boot-env.bin`), written there as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<RelPath>,
+}
+
+/// A partition's size in the board's layout: bytes, or sized from its
+/// contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionSize {
+    Bytes(Size),
+    /// `"fit"`: the smallest filesystem that holds what the build puts in it.
+    Fit,
+}
+
+impl PartitionSize {
+    /// The bytes, when the board gives them.
+    pub fn bytes(self) -> Option<Size> {
+        match self {
+            PartitionSize::Bytes(size) => Some(size),
+            PartitionSize::Fit => None,
+        }
+    }
+}
+
+impl Serialize for PartitionSize {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            PartitionSize::Bytes(size) => size.serialize(serializer),
+            PartitionSize::Fit => serializer.serialize_str("fit"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PartitionSize {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bytes(u64),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bytes(bytes) => Ok(PartitionSize::Bytes(Size(bytes))),
+            Raw::Text(text) if text.trim() == "fit" => Ok(PartitionSize::Fit),
+            Raw::Text(text) => crate::common::parse_size(&text)
+                .map(|size| PartitionSize::Bytes(Size(size)))
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "`{text}` is not a size; write bytes, a number with K, M, G or T, or \"fit\""
+                    ))
+                }),
+        }
+    }
 }
 
 /// The `wrap` values a partition may take.
@@ -683,6 +742,44 @@ fn check_refs(
         check_ref(format!("kernel.patches[{index}]"), file_ref)?;
     }
     for (index, need) in file.partitions.iter().flatten().enumerate() {
+        let fit = need.size == Some(PartitionSize::Fit);
+        for (field, given) in [
+            ("margin", need.margin.is_some()),
+            ("max", need.max.is_some()),
+        ] {
+            if given && !fit {
+                return Err(Error::new(
+                    path,
+                    format!("partitions[{index}].{field}"),
+                    format!(
+                        "partition '{}': a {field} is for a partition sized from its contents (`size = \"fit\"`)",
+                        need.name
+                    ),
+                ));
+            }
+        }
+        if fit && !need.in_table {
+            return Err(Error::new(
+                path,
+                format!("partitions[{index}].size"),
+                format!(
+                    "area '{}' is outside the table; only a partition the build fills is sized from its contents",
+                    need.name
+                ),
+            ));
+        }
+        if let (Some(margin), Some(max)) = (need.margin, need.max)
+            && margin.0.0 >= max.0.0
+        {
+            return Err(Error::new(
+                path,
+                format!("partitions[{index}].max"),
+                format!(
+                    "partition '{}': max {} leaves no room past the margin of {}",
+                    need.name, max.0.0, margin.0.0
+                ),
+            ));
+        }
         if let Some(beside) = &need.file {
             let key = format!("partitions[{index}].file");
             if need.content.is_some() {

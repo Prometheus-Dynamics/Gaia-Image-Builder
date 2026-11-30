@@ -2528,6 +2528,83 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(err.contains("partition 'data' has no size, and"), "{err}");
     assert!(err.contains("board.toml"), "{err}");
+
+    // `size = "fit"`: the data filesystem is the smallest that holds the
+    // tree, plus the board's margin; the run's @data-size@ is the board's
+    // max; the disk layout gives the partition no size, so it is its
+    // content's.
+    let sized = |size: &str| {
+        let text = std::fs::read_to_string(&board).expect("read");
+        let start = text.rfind("[[partitions]]\nname = \"data\"").expect("data");
+        std::fs::write(
+            &board,
+            format!(
+                "{}[[partitions]]\nname = \"data\"\nrole = \"data\"\ntype = \"0fc63daf-8483-4772-8e79-3d69d8477de4\"\n{size}",
+                &text[..start]
+            ),
+        )
+        .expect("write");
+    };
+    sized("size = \"fit\"\nmargin = \"8M\"\nmax = \"1G\"\n");
+    let json = plan(dir.path(), &["--json"]);
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let nodes = both["graph"]["graph"]["nodes"].as_array().expect("nodes");
+    let consts = |label: &str| {
+        nodes
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no stage {label}"))["consts"]
+            .clone()
+    };
+    let datafs = consts("zero-3e-demo::datafs");
+    assert_eq!(datafs["fit"]["value"], true);
+    assert_eq!(datafs["size"]["value"], 0);
+    assert_eq!(datafs["margin"]["value"], 8_388_608);
+    assert_eq!(datafs["max"]["value"], 1_073_741_824);
+    assert_eq!(
+        consts("zero-3e-demo::data")["data_size"]["value"],
+        1_073_741_824
+    );
+    let layout = both["host_inputs"]
+        .as_array()
+        .expect("host inputs")
+        .iter()
+        .find(|i| i["port"] == "zero-3e-demo.disk-layout")
+        .expect("the layout")["value"]["partitions"]
+        .clone();
+    let data = layout
+        .as_array()
+        .expect("partitions")
+        .iter()
+        .find(|p| p["name"] == "data")
+        .expect("data");
+    assert!(data["size"].is_null(), "{data}");
+
+    // A run that names @data-size@, and no max: refused, naming the board.
+    sized("size = \"fit\"\n");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("partition 'data' is sized from its contents")
+            && err.contains("give the partition a `max`")
+            && err.contains("board.toml"),
+        "{err}"
+    );
+    // A margin is for a fitted partition only.
+    sized("size = \"256M\"\nmargin = \"8M\"\n");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("partitions[3].margin") && err.contains("`size = \"fit\"`"),
+        "{err}"
+    );
 }
 
 /// A script an OS fragment names beside it (`@here@/post-build.sh`, for

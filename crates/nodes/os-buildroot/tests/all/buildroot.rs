@@ -513,6 +513,8 @@ fn the_fakeroot_stages_work_reaches_the_root_filesystem() {
         0,
         "",
         0,
+        None,
+        None,
         &Ctx::new(),
     )
     .expect("an ext4 of the root");

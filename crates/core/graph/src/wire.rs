@@ -1789,7 +1789,16 @@ fn image_recipe(
                         }
                     }
                     if table == "generate.data" {
-                        data_size(g, at, recipe, &group, &stages, &p.stage, &generator.file)?;
+                        let names_size = runs.contains("@data-size@");
+                        data_size(
+                            g,
+                            at,
+                            recipe,
+                            &group,
+                            &stages,
+                            (&p.stage, names_size),
+                            &generator.file,
+                        )?;
                     }
                 }
             } else if let Some(role) = input.strip_prefix("provides.") {
@@ -2368,7 +2377,7 @@ fn image_disk(at: &ImageIn<'_>, recipe: &str) -> Result<gaia_types::DiskLayout, 
             table_type,
             bootable: false,
             offset: need.offset.map(|s| s.0),
-            size: need.size.map(|s| s.0),
+            size: need.size.and_then(gaia_describe::PartitionSize::bytes),
             content: None,
         });
     }
@@ -3457,14 +3466,17 @@ fn generate_node(g: &mut Graph<'_>, at: &OsIn<'_>, component: &Component) -> Res
 /// the recipe makes an ext4 of, put in a partition by name, is for the
 /// board's partition of that name. Its size, which the board must give, is
 /// the run's `@data-size@` and the ext4's size, so the two cannot differ.
-#[allow(clippy::too_many_arguments)]
+/// Or the board says `size = "fit"`: the ext4 is the smallest that holds
+/// the tree, plus the board's `margin`, and the run's `@data-size@` is the
+/// board's `max`, the most the partition may be. `stage` is the data stage
+/// and whether its runs name `@data-size@`.
 fn data_size(
     g: &mut Graph<'_>,
     at: &ImageIn<'_>,
     recipe: &gaia_recipe::Recipe,
     group: &daedalus::layers::graph::GroupDoc,
     stages: &BTreeMap<String, u32>,
-    stage: &str,
+    (stage, names_size): (&str, bool),
     generator_file: &Path,
 ) -> Result<(), Error> {
     let fed = |from_stage: &str, from_port: &str, to_id: &str, to_ports: &[&str]| {
@@ -3502,7 +3514,64 @@ fn data_size(
             ),
         ));
     };
-    let Some(size) = need.size.as_ref().map(|s| s.0.0) else {
+    let ext4_node = stages[&ext4];
+    if need.size == Some(gaia_describe::PartitionSize::Fit) {
+        if let Some(Lit::Int(given)) = g.nodes[ext4_node as usize].consts.get("size")
+            && *given != 0
+        {
+            return Err(Error::at(
+                &recipe.file,
+                format!("stages.{ext4}"),
+                format!(
+                    "the data filesystem is given size {given}, and its partition '{name}' is sized from its contents in the board's layout (`size = \"fit\"`)"
+                ),
+            ));
+        }
+        if let Some(Lit::Int(given)) = g.nodes[ext4_node as usize].consts.get("margin")
+            && *given != 0
+        {
+            return Err(Error::at(
+                &recipe.file,
+                format!("stages.{ext4}"),
+                format!(
+                    "the data filesystem is given margin {given}, and its partition '{name}' is sized from its contents in the board's layout: the board's `margin` is the one used"
+                ),
+            ));
+        }
+        let to_int = |size: Option<gaia_describe::SizeText>, field: &str| {
+            i64::try_from(size.map_or(0, |s| s.0.0)).map_err(|_| {
+                Error::at(
+                    &board.file,
+                    "partitions",
+                    format!("partition '{name}': {field} is too large"),
+                )
+            })
+        };
+        let margin = to_int(need.margin, "margin")?;
+        let max = to_int(need.max, "max")?;
+        if names_size && max == 0 {
+            return Err(Error::at(
+                &board.file,
+                "partitions",
+                format!(
+                    "partition '{name}' is sized from its contents, and {} names @data-size@ in its [generate.data]: give the partition a `max`, the most it may be, which is what @data-size@ is then",
+                    generator_file.display()
+                ),
+            ));
+        }
+        g.set(ext4_node, "fit", Lit::Bool(true));
+        g.set(ext4_node, "margin", Lit::Int(margin));
+        if max != 0 {
+            g.set(ext4_node, "max", Lit::Int(max));
+            g.set(stages[stage], "data_size", Lit::Int(max));
+        }
+        return Ok(());
+    }
+    let Some(size) = need
+        .size
+        .and_then(gaia_describe::PartitionSize::bytes)
+        .map(|s| s.0)
+    else {
         return Err(Error::at(
             &board.file,
             "partitions",
@@ -3519,7 +3588,6 @@ fn data_size(
             format!("partition '{name}': size {size} is too large"),
         )
     })?;
-    let ext4_node = stages[&ext4];
     if let Some(Lit::Int(given)) = g.nodes[ext4_node as usize].consts.get("size")
         && *given != 0
         && *given != size
