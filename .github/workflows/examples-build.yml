@@ -1,0 +1,153 @@
+name: Examples build
+
+# Builds every example product to its bootloader: the U-Boot (and TF-A)
+# step and what it needs, no root filesystem. The Examples workflow only
+# plans them, so a bootloader that no longer builds (a pinned tree that
+# moved, a patch that stopped applying, a file the board's area is written
+# from that the build no longer makes) shows up here. A full image build
+# stays on the bench machines: a Buildroot root per example is too long for
+# a hosted runner.
+#
+# gaia is built once, as shipped, and handed to one job per example. Only
+# Buildroot's download directory is cached, keyed on the product's
+# gaia.lock (which pins every file in it); the store is not: actions/cache
+# drops modes on restore (seed red 8179090e), and a step's tree holds them.
+#
+# luckfox-aura-bench is expected to stop at its bootloader, by name, until
+# its loader is built from source (examples/boards/luckfox-aura/README.md):
+# its job passes only when the build fails with exactly that message, so a
+# new way of failing is a red too.
+
+on:
+  push:
+    branches:
+      - next
+    paths:
+      - "examples/**"
+      - "recipes/**"
+      - "crates/nodes/os-buildroot/**"
+      - "crates/nodes/os-buildroot-cache/**"
+      - "crates/core/graph/**"
+      - ".github/workflows/examples-build.yml"
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gaia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain (the pin in rust-toolchain.toml)
+        run: |
+          read -r pin components targets < <(python3 -c '
+          import tomllib
+          t = tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]
+          print(t["channel"], ",".join(t.get("components", [])) or "-", ",".join(t.get("targets", [])) or "-")')
+          args=(--profile minimal --no-self-update)
+          [ "$components" = - ] || args+=(--component "$components")
+          [ "$targets" = - ] || args+=(--target "$targets")
+          rustup toolchain install "$pin" "${args[@]}"
+          rustup default "$pin"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build gaia
+        run: |
+          CARGO_ENCODED_RUSTFLAGS=$(scripts/shipped-flags.sh)
+          export CARGO_ENCODED_RUSTFLAGS
+          cargo build --release --locked -p gaia --bin gaia
+          sha256sum target/release/gaia
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gaia
+          path: target/release/gaia
+          retention-days: 1
+
+  bootloader:
+    needs: gaia
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - product: k230d-ai-cam
+          - product: k230d-zero
+          - product: luckfox-aura-bench
+            expect: "the pinned U-Boot cannot make `u-boot-rockchip.bin`: no makefile and no device tree source in it (a binman description) names it"
+          - product: rock-5c-demo
+          - product: zero-3e-demo
+    name: bootloader (${{ matrix.product }})
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: gaia
+          path: ${{ runner.temp }}/bin
+      # Buildroot builds with the machine's compiler and tools; the rest it
+      # builds as host packages. Microsoft's package repository, which the
+      # runner image lists and nothing here installs from, is dropped first:
+      # when it refuses, apt-get update fails.
+      - name: Install the tools Buildroot needs
+        run: |
+          sudo rm -f $(grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null)
+          sudo apt-get -o Acquire::Retries=5 update -q
+          sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends \
+            build-essential bubblewrap bc cpio unzip rsync file
+          # The step's sandbox is bubblewrap in an unprivileged user namespace,
+          # which the runner's AppArmor refuses by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Restore Buildroot's downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/buildroot-dl
+          key: buildroot-dl-${{ matrix.product }}-${{ hashFiles(format('examples/products/{0}/gaia.lock', matrix.product)) }}
+          restore-keys: buildroot-dl-${{ matrix.product }}-
+      - name: Build to the bootloader
+        env:
+          GAIA_STORE: ${{ runner.temp }}/store
+          GAIA_BUILDROOT_DL: ${{ runner.temp }}/buildroot-dl
+          PRODUCT: ${{ matrix.product }}
+          EXPECT: ${{ matrix.expect }}
+        run: |
+          set -uo pipefail
+          gaia="$RUNNER_TEMP/bin/gaia"
+          chmod +x "$gaia"
+          mkdir -p "$GAIA_BUILDROOT_DL"
+          cd "examples/products/$PRODUCT"
+          start=$(date +%s)
+          "$gaia" build product.toml --recipes "$GITHUB_WORKSPACE/recipes" \
+            --until "$PRODUCT.bootloader" 2> "$RUNNER_TEMP/build.err"
+          code=$?
+          echo "build exit $code after $(( $(date +%s) - start )) s"
+          tail -n 60 "$RUNNER_TEMP/build.err"
+          if [[ -z "$EXPECT" ]]; then
+            exit "$code"
+          fi
+          if [[ $code -eq 0 ]]; then
+            echo "::error::$PRODUCT built its bootloader; it was expected to stop with: $EXPECT (update this workflow and the board's README)"
+            exit 1
+          fi
+          if ! grep -qF -- "$EXPECT" "$RUNNER_TEMP/build.err"; then
+            echo "::error::$PRODUCT failed, but not as expected: $EXPECT"
+            exit 1
+          fi
+          echo "$PRODUCT stopped at its bootloader as expected"
+
+  # The products built are the ones with a gaia.lock: a product added
+  # without a matrix entry fails here instead of going unbuilt.
+  products:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the products built
+        run: |
+          set -euo pipefail
+          found=$(find examples/products -name gaia.lock -printf '%h\n' | xargs -n1 basename | sort | tr '\n' ' ')
+          built="k230d-ai-cam k230d-zero luckfox-aura-bench rock-5c-demo zero-3e-demo "
+          if [[ "$found" != "$built" ]]; then
+            echo "::error::the products with a gaia.lock are not the ones this workflow builds: found $found, built $built"
+            exit 1
+          fi

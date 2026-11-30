@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- CI builds each example product to its bootloader (`.github/workflows/examples-build.yml`): on a push to `next` that touches the examples, the recipes, the Buildroot node or the planner, every Monday, and on demand. One job per example; only Buildroot's download directory is cached, keyed on the product's `gaia.lock`. `luckfox-aura-bench` passes only when it stops with its documented bootloader message, and a product with a `gaia.lock` that the workflow does not build fails it.
+
 - A path source is the same under any umask. `gaia.source.path` stores a directory with the modes git keeps (directories 0755, files 0755 when any execute bit is set, else 0644), and `gaia lock` records that tree's digest, so a checkout made under umask 002 locks and builds as one made under 022. An `[[install]]` with no `mode` from such a source gets 0644 or 0755, as from git.
 
   **Upgrade step:** a lock whose `kind = "tree"` entry was written from a directory holding other modes (a 0664 or 0600 file, a 0700 directory) no longer matches: `gaia lock --check` names it. Run `gaia lock <product.toml>` once and commit the lock. The path-source steps run once more; where their files were 0644/0755 already, every step after them is found in the store.
