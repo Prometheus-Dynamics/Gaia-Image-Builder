@@ -665,7 +665,12 @@ fn a_bundle_is_written_from_the_slot_and_signed_when_there_is_a_key() {
         )
         .expect_err("a loose key");
     assert!(why.contains("is mode 0644"), "{why}");
-    assert!(!why.contains("0808"), "no key bytes in an error: {why}");
+    // The key's bytes as hex, whole: a short run such as "0808" can be in a
+    // log path's timestamp (seen: `1796080822117189385-….log`).
+    assert!(
+        !why.contains(&"08".repeat(32)),
+        "no key bytes in an error: {why}"
+    );
 
     // What is refused: a key with nothing that says which, a variable that
     // names no file, runs that name no signature, runs that would give the
