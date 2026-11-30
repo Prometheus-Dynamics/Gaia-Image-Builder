@@ -39,7 +39,7 @@ Open, in working order:
 12. [ ] Size budgets per partition and per component: `gaia.size.budget`
     already checks both (`partitions`, `components`); the product gives only
     `images[n].budget`, the total. Needs a description key. Not started.
-13. [ ] LOCK-CHECK-PATHS (coordinator, 2026-11-30; after the budget landing,
+13. [x] LOCK-CHECK-PATHS (done: --check hashes path sources) (coordinator, 2026-11-30; after the budget landing,
     before H2 part 2): `gaia lock --check` reads no source, so an edited path
     source still "matches" while CI takes --check to mean the lock is
     current. Recommendation: --check hashes each path source, as `gaia lock`

@@ -226,17 +226,23 @@ $ gaia build product.toml --tool python=/usr/bin/python3
 …
 ```
 
-The lock still holds the directory's old digest. `gaia lock` records the
-new one, and says what changed:
+The lock still holds the directory's old digest, and `gaia lock --check`
+says so:
+
+```console fails
+$ gaia lock product.toml --check
+gaia: the lock does not match the descriptions; run `gaia lock`
+  changed since locked: greeting.src (sha256:… -> sha256:…)
+```
+
+`gaia lock` records the new one, and says what changed:
 
 ```console
 $ gaia lock product.toml
 ~ greeting.src  sha256:… -> sha256:…
 wrote ./gaia.lock
-$ gaia lock product.toml
-./gaia.lock is up to date
+$ gaia lock product.toml --check
+./gaia.lock matches the descriptions
 ```
 
-`gaia lock --check` reads no source: it checks that the lock has an entry
-for each source the descriptions name, as they name it, which is what a
-review of a product change needs. See [lock.md](lock.md).
+See [lock.md](lock.md).

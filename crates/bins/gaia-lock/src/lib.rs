@@ -171,6 +171,35 @@ pub fn wants(product: &Path) -> Result<Vec<(String, Want)>, String> {
         .collect())
 }
 
+/// Each directory source the lock has for the path the descriptions name,
+/// whose files are no longer what the lock records: its name, the digest
+/// locked and the digest now. A directory is local, so hashing it is cheap;
+/// this is what `--check` adds to comparing the lock with the descriptions.
+pub fn changed_trees(
+    lock: &Lock,
+    wants: &[(String, Want)],
+    product: &Path,
+) -> Result<Vec<(String, String, String)>, String> {
+    let base = product_dir(product);
+    let mut changed = Vec::new();
+    for (name, want) in wants {
+        let Want::Tree { path } = want else {
+            continue;
+        };
+        let Some(entry) = lock.entries.get(name).filter(|e| want.matches(e)) else {
+            continue;
+        };
+        let at = base.join(path);
+        let now = gaia_store::tree_digest(&at)
+            .map_err(|e| format!("{name}: {}: {e}", at.display()))?
+            .to_string();
+        if now != entry.resolved() {
+            changed.push((name.clone(), entry.resolved().to_string(), now));
+        }
+    }
+    Ok(changed)
+}
+
 /// Resolves what needs it and returns the new lock and what changed. Writes
 /// nothing.
 pub fn lock(options: &Options) -> Result<(Lock, Vec<Change>), String> {

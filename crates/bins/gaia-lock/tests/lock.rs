@@ -240,6 +240,54 @@ fn a_changed_file_in_a_tree_beside_the_product_changes_its_digest() {
     assert!(lines[0].contains("c.files"), "{lines:?}");
 }
 
+/// `--check` hashes each directory source: a changed file, or a changed
+/// mode, fails it by the source's name with the digest locked and the one
+/// now, until `gaia lock` records it.
+#[test]
+fn a_changed_tree_fails_the_check_until_it_is_locked_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let options = shared_tree(dir.path());
+    run(&options);
+    let check = || {
+        gaia_lock_cmd::command::run(&[
+            options.product.display().to_string(),
+            "--check".into(),
+            "--tool".into(),
+            format!("git={NO_TOOL}"),
+            "--tool".into(),
+            format!("curl={NO_TOOL}"),
+        ])
+    };
+    check().expect("the tree is as locked");
+    let file = dir.path().join("devices/components/c/files/a");
+    let Some(Entry::Tree { digest: locked, .. }) = Lock::read(&lock_path(&options))
+        .expect("reads")
+        .get("c.files")
+        .cloned()
+    else {
+        panic!("c.files is a tree");
+    };
+    write(&file, "b\n");
+    let (code, message) = check().expect_err("changed");
+    assert_eq!(code, 1);
+    assert!(
+        message.contains(&format!(
+            "changed since locked: c.files ({locked} -> sha256:"
+        )),
+        "{message}"
+    );
+    run(&options);
+    check().expect("locked again");
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let (_, message) = check().expect_err("a mode is part of the tree");
+    assert!(
+        message.contains("changed since locked: c.files"),
+        "{message}"
+    );
+}
+
 /// A git repository with one commit at `main`, in `root`; its head.
 fn repo_at(root: &Path) -> (PathBuf, String) {
     let repo = root.join("repo");

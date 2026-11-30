@@ -21,7 +21,8 @@ usage: gaia lock <product.toml> [--lock FILE] [--update SOURCE]... [--check]
   --lock FILE       the lock (default: gaia.lock next to the product)
   --update SOURCE   resolve SOURCE again (a name such as `kernel.src`)
   --check           write nothing and run nothing; exit 1 unless the lock
-                    matches the descriptions
+                    matches the descriptions and each directory source
+                    still holds the files it was locked with
   --tool NAME=PATH  a program: git and curl resolve sources; the others
                     (bwrap, podman, ...) run a prefetch to record it
                     (default: found on PATH)
@@ -144,13 +145,21 @@ pub fn run_with(words: &[String], recorder: Recorder<'_>) -> Result<(), (u8, Str
 
     if check {
         let lock = gaia_lock::Lock::read(&path).map_err(|e| (1, e.to_string()))?;
-        return match lock.check(wanted.iter().map(|(n, w)| (n.as_str(), w))) {
-            Ok(()) => {
+        let trees = crate::changed_trees(&lock, &wanted, &options.product).map_err(|e| (1, e))?;
+        let mut text = match lock.check(wanted.iter().map(|(n, w)| (n.as_str(), w))) {
+            Ok(()) if trees.is_empty() => {
                 println!("{} matches the descriptions", path.display());
-                Ok(())
+                return Ok(());
             }
-            Err(e) => Err((1, e.to_string())),
+            Ok(()) => "the lock does not match the descriptions; run `gaia lock`".to_string(),
+            Err(e) => e.to_string(),
         };
+        for (name, locked, now) in &trees {
+            text.push_str(&format!(
+                "\n  changed since locked: {name} ({locked} -> {now})"
+            ));
+        }
+        return Err((1, text));
     }
 
     std::fs::create_dir_all(&scratch).map_err(|e| (1, format!("{}: {e}", scratch.display())))?;

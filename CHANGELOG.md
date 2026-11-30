@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- `gaia lock --check` hashes each directory (`path`) source and fails when its files or their permission bits are not the ones it was locked with: `changed since locked: <name> (<locked digest> -> <digest now>)`. Until now an edited directory passed the check. It still reaches no network.
+
+  **Upgrade step:** a product whose lock holds an old digest for a directory now fails `gaia lock --check`. Run `gaia lock <product.toml>` and commit the lock.
+
 - An image's `budget` is checked. `gaia plan` puts a `gaia.size.budget` step on the image's image output (the recipe's one output of type `gaia:image`; of several, the one no stage takes: an SD image's disk, not the slot inside it), and a build whose image is over the budget fails, naming its size, the budget and the largest contributors (partitions, and components by the files they own in the root). Until now the key was read and checked by nothing. A budget on an image with no `os`, or with a recipe that gives no such image, is refused by `images[n].budget`.
 
   **Upgrade step:** a product whose image is over its `budget` now fails to build. Raise the budget, or make the image smaller.

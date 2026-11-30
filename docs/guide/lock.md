@@ -111,11 +111,15 @@ digest = "sha256:…"
 
 ## Check it
 
-`gaia lock --check` writes nothing and reads no source: it compares the
-lock with the descriptions, and fails (exit 1) when a source is not in the
-lock, when the lock holds one nothing uses, or when a source is locked as
-something other than what the descriptions now say. It is quick, and
-needs no network, so it suits a review or a CI step.
+`gaia lock --check` writes nothing and reaches no network: it compares
+the lock with the descriptions, and hashes each directory source, which is
+on this machine. It fails (exit 1) when a source is not in the lock, when
+the lock holds one nothing uses, when a source is locked as something
+other than what the descriptions now say, or when a directory's files are
+not the ones it was locked with. It is quick, so it suits a review or a CI
+step: it passes only when `gaia lock` would change nothing a build reads
+from this machine. A git source, a download or an image is not asked
+again; `--update` moves one on.
 
 ```console
 $ gaia lock product.toml --check
@@ -201,10 +205,18 @@ download at its digest, even when the branch or tag has moved on since.
 they are; it is repeatable.
 
 A directory is hashed again on every `gaia lock`, so a changed directory
-needs no `--update`:
+needs no `--update`. Its digest covers each file's bytes and permission
+bits, so a checkout made under another umask is a change too. Until it is
+locked again, `--check` names it:
 
 ```text file=components/site/html/index.html
 <p>Hello again.</p>
+```
+
+```console fails
+$ gaia lock product.toml --check
+gaia: the lock does not match the descriptions; run `gaia lock`
+  changed since locked: site.html (sha256:… -> sha256:…)
 ```
 
 ```console
@@ -225,9 +237,9 @@ gaia: no source `site.css`; the descriptions name: site.html
 
 A build reads a git source, a download or an image as the lock pins it,
 fetching it into the store if it is not there yet. It reads a directory
-as it is when the build runs: an edit shows up in the next build at once,
-and `gaia lock` then records the directory's new digest. A build with no
-lock at all is refused.
+as it is when the build runs: an edit shows up in the next build at once;
+`gaia lock --check` fails until `gaia lock` records the directory's new
+digest. A build with no lock at all is refused.
 
 `gaia lock --help` lists the rest: `--lock FILE` for a lock elsewhere,
 `--tool` for the `git` and `curl` it runs, `--git-local` for a clone on
