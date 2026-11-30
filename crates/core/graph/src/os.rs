@@ -873,7 +873,12 @@ fn locked_source(
             format!("{prefix}_CUSTOM_TARBALL_LOCATION={}", quoted(url)),
         ],
         Some(Entry::Tree { .. }) => Vec::new(),
-        Some(Entry::Image { .. } | Entry::Dockerfile { .. } | Entry::Fixed { .. }) => {
+        Some(
+            Entry::Image { .. }
+            | Entry::Dockerfile { .. }
+            | Entry::Fixed { .. }
+            | Entry::Downloads { .. },
+        ) => {
             return Err(Error::at(
                 &board.file,
                 key,

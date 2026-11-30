@@ -798,6 +798,52 @@ fn new_image(addition: ImageAddition, path: &Path, key: &str) -> Result<ImageSpe
     })
 }
 
+impl Loaded {
+    /// `sha256:<hex>` over what an image's Buildroot downloads are worked
+    /// out from, as written: its OS table, the Buildroot source's lock
+    /// want, and the bytes of its board, family and OS fragment files, each
+    /// by its path relative to the product file. `None` for an image with no
+    /// OS. A file the digest does not cover (a component's) can still add a
+    /// download: the build checks the list Buildroot gives against the lock.
+    fn downloads_digest(&self, image: &ImageSpec) -> Option<String> {
+        let os = image.os.as_ref()?;
+        let dir = self.product.file.parent().unwrap_or(Path::new(""));
+        let mut text = String::from("gaia os downloads inputs 1\n");
+        text.push_str(&format!(
+            "provider {:?}\nsource {}\n",
+            os.provider, os.source
+        ));
+        if let Some(source) = self.product.sources.get(&os.source) {
+            let name = format!("{}.{}", self.product.name, os.source);
+            for (name, want) in source.wants(&name) {
+                text.push_str(&format!("want {name} {want:?}\n"));
+            }
+        }
+        let mut files = vec![("board", image.board.path().to_path_buf())];
+        if let Some(family) = self
+            .boards
+            .get(image.board.path())
+            .and_then(|b| b.family.clone())
+        {
+            files.push(("family", family));
+        }
+        files.extend(
+            os.fragments
+                .iter()
+                .map(|f| ("fragment", f.path().to_path_buf())),
+        );
+        for (what, file) in files {
+            // An unreadable file was refused when it was loaded; its
+            // absence here still changes the digest.
+            let sum = std::fs::read(&file)
+                .map(|bytes| hex(&Sha256::digest(&bytes)))
+                .unwrap_or_default();
+            text.push_str(&format!("{what} {}\0{sum}\n", relative(&file, dir)));
+        }
+        Some(format!("sha256:{}", hex(&Sha256::digest(text.as_bytes()))))
+    }
+}
+
 /// [`Base::digest`] of `base`, read whole.
 fn content_digest(base: &Product) -> Result<String, Error> {
     let mut files = BTreeSet::new();
@@ -922,6 +968,13 @@ impl Loaded {
         }));
         wants.extend(self.boards.values().flat_map(Board::wants));
         wants.extend(self.components.values().flat_map(Component::wants));
+        wants.extend(self.product.images.iter().filter_map(|image| {
+            let inputs = self.downloads_digest(image)?;
+            Some((
+                format!("{}.os.downloads", image.name),
+                Want::Downloads { inputs },
+            ))
+        }));
         wants.sort_by(|a, b| a.0.cmp(&b.0));
         wants.dedup_by(|a, b| a.0 == b.0);
         wants

@@ -85,9 +85,11 @@ const STAMP_SECONDS: u64 = 1_000_000_000;
 
 /// The host tools of the Buildroot tree `source` under `os` and its input
 /// trees, as a seed for `gaia.os.buildroot`.
+// Each input is a port of the node.
+#[allow(clippy::too_many_arguments)]
 #[node(
     id = "gaia.os.buildroot.host",
-    inputs(store, source, os, inputs, plan, host),
+    inputs(store, source, os, inputs, plan, host, downloads),
     outputs(seed)
 )]
 pub fn os_buildroot_host(
@@ -97,10 +99,12 @@ pub fn os_buildroot_host(
     inputs: FanIn<'_, Tree>,
     plan: Tree,
     host: &BuildrootHost,
+    downloads: Option<&gaia_types::Artifact>,
     cx: &Ctx,
 ) -> Result<Tree, StepError> {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    build_host(store, source, os, &inputs, &plan, host, cx)
+    let host = crate::locked(host, downloads);
+    build_host(store, source, os, &inputs, &plan, &host, cx)
 }
 
 /// The plan's file, as the plan node made it.

@@ -20,10 +20,13 @@ pub fn partial_dir(store: &Store) -> PathBuf {
 
 /// Fetches `url` with the `curl` program given and checks it against
 /// `digest` (`sha256:<hex>`, from the lock). `kind` is the artifact kind
-/// the description gives it (`archive`, `firmware`).
+/// the description gives it (`archive`, `firmware`). `mirrors`, when given,
+/// one URL a line, are tried in order after `url` fails: the digest decides, so a mirror
+/// cannot change what is fetched, and one dead host does not stop a build.
+/// Neither is in the key: the file is its digest.
 #[node(
     id = "gaia.source.download",
-    inputs(store, curl, url, digest, kind),
+    inputs(store, curl, url, digest, kind, mirrors),
     outputs(file)
 )]
 pub fn source_download(
@@ -32,6 +35,7 @@ pub fn source_download(
     url: &str,
     digest: &str,
     kind: &str,
+    mirrors: Option<&String>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -49,7 +53,7 @@ pub fn source_download(
             let lock = fs::File::create(partials.join(format!("{}.lock", want.hex())))
                 .map_err(|e| StepError::body(NAME, e))?;
             lock.lock().map_err(|e| StepError::body(NAME, e))?;
-            let fetch = |resume: bool| {
+            let fetch = |url: &str, resume: bool| {
                 let mut tool =
                     Tool::new(curl).args(["--location", "--fail", "--silent", "--show-error"]);
                 if resume {
@@ -60,22 +64,57 @@ pub fn source_download(
                     .arg(url)
                     .env("PATH", "/usr/bin:/bin")
             };
-            match work.run(&fetch(true)) {
-                Ok(_) => {}
-                Err(error) if *error.kind() == ErrorKind::Exit(CANNOT_RESUME) => {
-                    // The server will not resume: start again from nothing.
+            let mirrors = mirrors.map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty()));
+            let places = std::iter::once(url).chain(mirrors.into_iter().flatten());
+            let mut failed: Vec<StepError> = Vec::new();
+            for (n, url) in places.enumerate() {
+                // A partial file is resumed from its own place only.
+                if n > 0 && partial.exists() {
                     fs::remove_file(&partial).map_err(|e| StepError::body(NAME, e))?;
-                    work.run(&fetch(false)).map_err(|e| named(url, e))?;
                 }
-                Err(error) => return Err(named(url, error)),
-            }
-            let got = file_digest(&partial).map_err(|e| StepError::body(NAME, e))?;
-            if got != want {
+                let fetched = match work.run(&fetch(url, n == 0)) {
+                    Ok(_) => Ok(()),
+                    Err(error) if *error.kind() == ErrorKind::Exit(CANNOT_RESUME) => {
+                        // The server will not resume: start again from nothing.
+                        fs::remove_file(&partial).map_err(|e| StepError::body(NAME, e))?;
+                        work.run(&fetch(url, false))
+                            .map(|_| ())
+                            .map_err(|e| named(url, e))
+                    }
+                    Err(error) => Err(named(url, error)),
+                };
+                if let Err(error) = fetched {
+                    failed.push(error);
+                    continue;
+                }
+                let got = file_digest(&partial).map_err(|e| StepError::body(NAME, e))?;
+                if got == want {
+                    failed.clear();
+                    break;
+                }
                 let _ = fs::remove_file(&partial);
-                return Err(StepError::body(
+                failed.push(StepError::body(
                     NAME,
                     format!("{url}: digest mismatch: the lock says {want}, the download is {got}"),
                 ));
+            }
+            match failed.len() {
+                0 => {}
+                1 => return Err(failed.remove(0)),
+                _ => {
+                    let reasons: Vec<String> = failed
+                        .iter()
+                        .map(|e| e.to_string().lines().next().unwrap_or_default().to_string())
+                        .collect();
+                    let mut error = StepError::body(
+                        NAME,
+                        format!("every place failed:\n  {}", reasons.join("\n  ")),
+                    );
+                    if let Some(log) = failed.iter().rev().find_map(|e| e.log()) {
+                        error = error.with_log(log.to_path_buf());
+                    }
+                    return Err(error);
+                }
             }
             // The partial file is beside the store, and the store may be a
             // file system of its own (a subvolume): then it is copied over.

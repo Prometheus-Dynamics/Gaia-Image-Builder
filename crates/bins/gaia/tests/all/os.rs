@@ -3297,3 +3297,45 @@ fn a_build_runs_where_the_shm_quota_cannot_be_read() {
         println!("/dev/shm has no quota on here: the build is checked, the note is not");
     }
 }
+
+#[test]
+fn the_lock_gives_the_buildroot_downloads_and_an_image_without_them_is_refused() {
+    let dir = project();
+    let out = plan(dir.path(), &[]);
+    assert!(out.status.success());
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        // The list Buildroot gives, checked against the lock's files, each
+        // fetched by its digest from the places the lock names.
+        "zero-3e-demo.os-sources gaia.os.buildroot.sources",
+        "zero-3e-demo.os-downloads gaia.os.buildroot.locked-downloads",
+        "buildroot-dl.busybox/busybox-1.37.0.tar.bz2 gaia.source.download",
+        "zero-3e-demo.os-sources.sources -> zero-3e-demo.os-downloads.sources",
+        "buildroot-dl.busybox/busybox-1.37.0.tar.bz2.file -> zero-3e-demo.os-downloads.fetched",
+        // Every Buildroot build waits for them, and fetches nothing itself.
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.host-tools.downloads",
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.os.downloads",
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.kernel.downloads",
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.bootloader.downloads",
+    ] {
+        assert!(text.contains(line), "no {line:?} in the plan");
+    }
+    let lock = dir.path().join("examples/products/zero-3e-demo/gaia.lock");
+    let locked = std::fs::read_to_string(&lock).expect("read");
+    let start = locked
+        .find("[source.\"zero-3e-demo.os.downloads\"]")
+        .expect("the entry");
+    let end = locked[start + 1..]
+        .find("\n[")
+        .map_or(locked.len(), |at| start + 1 + at + 1);
+    std::fs::write(&lock, format!("{}{}", &locked[..start], &locked[end..])).expect("write");
+    let out = plan(dir.path(), &[]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(
+            "zero-3e-demo.os.downloads is not in the lock; run `gaia lock examples/products/zero-3e-demo/product.toml`"
+        ),
+        "{error}"
+    );
+}

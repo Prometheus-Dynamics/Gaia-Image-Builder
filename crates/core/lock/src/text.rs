@@ -1,6 +1,6 @@
 //! The lock's text form.
 
-use crate::{Entry, Lock, LockError, VERSION};
+use crate::{DownloadFile, Entry, Hashed, Lock, LockError, VERSION};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -48,6 +48,19 @@ enum Raw {
         inputs: String,
         digest: String,
     },
+    Downloads {
+        inputs: String,
+        files: Vec<RawFile>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile {
+    path: String,
+    urls: Vec<String>,
+    digest: String,
+    hashed: String,
 }
 
 pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
@@ -76,6 +89,30 @@ pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
             Raw::Product { path, digest } => Entry::Product { path, digest },
             Raw::Dockerfile { path, digest } => Entry::Dockerfile { path, digest },
             Raw::Fixed { inputs, digest } => Entry::Fixed { inputs, digest },
+            Raw::Downloads { inputs, files } => Entry::Downloads {
+                inputs,
+                files: files
+                    .into_iter()
+                    .map(|f| {
+                        let hashed = match f.hashed.as_str() {
+                            "hash-file" => Hashed::HashFile,
+                            "first-fetch" => Hashed::FirstFetch,
+                            other => {
+                                return Err(LockError::Parse(format!(
+                                    "source {name}: {}: hashed = `{other}`, not hash-file or first-fetch",
+                                    f.path
+                                )));
+                            }
+                        };
+                        Ok(DownloadFile {
+                            path: f.path,
+                            urls: f.urls,
+                            digest: f.digest,
+                            hashed,
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            },
         };
         check_resolved(&name, &entry)?;
         lock.entries.insert(name, entry);
@@ -95,6 +132,24 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
         Entry::Fixed { inputs, .. } => [resolved, inputs.as_str()]
             .iter()
             .all(|d| d.starts_with("sha256:") && gaia_store::Digest::parse(d).is_some()),
+        Entry::Downloads { files, .. } => {
+            for file in files {
+                let digest_ok = file.digest.starts_with("sha256:")
+                    && gaia_store::Digest::parse(&file.digest).is_some();
+                let urls_ok = !file.urls.is_empty()
+                    && file
+                        .urls
+                        .iter()
+                        .all(|u| u.starts_with("https://") || u.starts_with("http://"));
+                if !digest_ok || !urls_ok || file.path.is_empty() {
+                    return Err(LockError::Parse(format!(
+                        "source {name}: {}: a file needs a sha256 digest and http(s) urls",
+                        file.path
+                    )));
+                }
+            }
+            resolved.starts_with("sha256:") && gaia_store::Digest::parse(resolved).is_some()
+        }
         _ => resolved.starts_with("sha256:") && gaia_store::Digest::parse(resolved).is_some(),
     };
     if good {
@@ -131,6 +186,24 @@ pub(crate) fn render(lock: &Lock) -> String {
             | Entry::Product { path, digest }
             | Entry::Dockerfile { path, digest } => [("path", path), ("digest", digest), ("", "")],
             Entry::Fixed { inputs, digest } => [("inputs", inputs), ("digest", digest), ("", "")],
+            Entry::Downloads { inputs, files } => {
+                let _ = writeln!(out, "inputs = {}", quoted(inputs));
+                // One file a line, so a change shows as lines in a diff.
+                out.push_str("files = [\n");
+                for file in files {
+                    let urls: Vec<String> = file.urls.iter().map(|u| quoted(u)).collect();
+                    let _ = writeln!(
+                        out,
+                        "  {{ path = {}, digest = {}, hashed = {}, urls = [{}] }},",
+                        quoted(&file.path),
+                        quoted(&file.digest),
+                        quoted(file.hashed.as_str()),
+                        urls.join(", ")
+                    );
+                }
+                out.push_str("]\n");
+                continue;
+            }
         };
         for (key, value) in fields.iter().filter(|(key, _)| !key.is_empty()) {
             let _ = writeln!(out, "{key} = {}", quoted(value));

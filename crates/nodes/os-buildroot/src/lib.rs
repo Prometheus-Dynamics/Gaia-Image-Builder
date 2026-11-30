@@ -67,7 +67,9 @@
 //!   is lost if the mirror lacks a file. Each download is checked against the
 //!   hash Buildroot has for it, when there is one; a package with no hash
 //!   file is not checked, so a mirror of such a package is trusted as much as
-//!   the site it copies. Default: none.
+//!   the site it copies. Default: none. Not used by a step given its
+//!   `downloads` from the lock: that step's files are all in place, and
+//!   Buildroot fetches nothing (see `docs/buildroot-downloads.md`).
 //! - The compiler cache: `buildroot-ccache` beside the store's objects
 //!   (`BR2_CCACHE_DIR`), shared by every build of the store, bounded to
 //!   `CCACHE_MAX_SIZE`. Off by default (a build from nothing only pays for
@@ -93,6 +95,7 @@ mod place;
 mod pool;
 mod ppd;
 mod progress;
+mod sources;
 mod times;
 mod tools;
 pub mod ubootnames;
@@ -148,6 +151,7 @@ const OUTPUTS: [(&str, &str); 10] = [
 
 pub use gaia_types::{BuildrootHost, ConfigFragment, OsConfig};
 pub use host::{build_host, build_plan, host_goals, os_buildroot_host, os_buildroot_host_plan};
+pub use sources::{Listed, downloads, os_buildroot_sources};
 
 /// The node's outputs, in port order.
 pub type Outputs = (
@@ -166,10 +170,10 @@ pub type Outputs = (
 /// and gives its root filesystem and the artifacts described in the module
 /// docs, in that order.
 // The nine outputs are one tuple: the node macro reads it as the output ports.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 #[node(
     id = "gaia.os.buildroot",
-    inputs(store, source, os, inputs, seed, host),
+    inputs(store, source, os, inputs, seed, host, downloads),
     outputs(
         rootfs,
         kernel,
@@ -189,6 +193,7 @@ pub fn os_buildroot(
     inputs: FanIn<'_, Tree>,
     seed: Tree,
     host: &BuildrootHost,
+    downloads: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<
     (
@@ -205,7 +210,17 @@ pub fn os_buildroot(
     StepError,
 > {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    build_os(store, source, os, &inputs, &seed, host, cx)
+    let host = locked(host, downloads);
+    build_os(store, source, os, &inputs, &seed, &host, cx)
+}
+
+/// `host` for a step whose downloads the lock put in place (`downloads`
+/// given): Buildroot fetches nothing.
+pub(crate) fn locked(host: &BuildrootHost, downloads: Option<&Artifact>) -> BuildrootHost {
+    BuildrootHost {
+        locked: host.locked || downloads.is_some(),
+        ..host.clone()
+    }
 }
 
 /// What a Buildroot run is given, worked out from the config and the input
@@ -1394,7 +1409,16 @@ fn arguments(
     if !host.ccache_dir.is_empty() {
         args.push(format!("BR2_CCACHE_DIR={}", host.ccache_dir));
     }
-    if !host.mirror.is_empty() {
+    if host.locked {
+        // Every file is in the download directory, from the lock: a site
+        // that has nothing, and only it, so a file the lock lacks fails
+        // the make here instead of being fetched from anywhere.
+        args.push(format!(
+            "BR2_PRIMARY_SITE=file://{}/.gaia-locked-only",
+            host.download_dir
+        ));
+        args.push("BR2_PRIMARY_SITE_ONLY=y".into());
+    } else if !host.mirror.is_empty() {
         args.push(format!("BR2_PRIMARY_SITE={}", host.mirror));
     }
     args.extend(vars.iter().cloned());
@@ -1470,10 +1494,11 @@ const JOBSERVER_WHY: &str =
     "make could not use the build's job pool and would run one job at a time";
 
 /// The node, for a registry.
-pub const NODES: [&NodeRecord; 3] = [
+pub const NODES: [&NodeRecord; 4] = [
     &OS_BUILDROOT_NODE,
     &host::OS_BUILDROOT_HOST_PLAN_NODE,
     &host::OS_BUILDROOT_HOST_NODE,
+    &sources::OS_BUILDROOT_SOURCES_NODE,
 ];
 
 /// A `Prepared` for the key and merge tests: the source and no input trees,
@@ -1628,6 +1653,7 @@ mod toolchain_tests {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: String::new(),
+            locked: false,
             ccache_dir: String::new(),
             mirror: String::new(),
         }
@@ -1726,6 +1752,7 @@ mod bound_tests {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: String::new(),
+            locked: false,
         }
     }
 
@@ -1746,6 +1773,28 @@ mod bound_tests {
         // it off is never given.
         assert!(set.iter().all(|arg| !arg.contains("PRIMARY_SITE_ONLY")));
         assert_eq!(set.last().map(String::as_str), Some("all"));
+    }
+
+    /// A step whose downloads the lock put in place is given one site with
+    /// nothing in it, and only it: the mirror is not used, and a file the
+    /// lock lacks fails the make instead of being fetched.
+    #[test]
+    fn a_locked_step_gives_buildroot_no_site_to_fetch_from() {
+        let mut host = host(4, "");
+        host.mirror = "https://mirror.example/br".into();
+        let downloads = Artifact {
+            kind: gaia_types::ArtifactKind::parse("buildroot-downloads"),
+            object: gaia_types::StoreRef {
+                kind: gaia_types::ObjectKind::Tree,
+                digest: format!("sha256:{}", "0".repeat(64)),
+            },
+        };
+        let given = locked(&host, Some(&downloads));
+        let args = make_arguments(&given, Path::new("/out"), &[], &["all"]);
+        assert!(args.contains(&"BR2_PRIMARY_SITE=file:///dl/.gaia-locked-only".to_string()));
+        assert!(args.contains(&"BR2_PRIMARY_SITE_ONLY=y".to_string()));
+        assert!(args.iter().all(|arg| !arg.contains("mirror.example")));
+        assert!(!locked(&host, None).locked, "no downloads input: as before");
     }
 
     /// The key of a build holds the compiler cache as on or off, and neither

@@ -260,7 +260,13 @@ pub(crate) fn wire(
         git_local: setup.git_local.clone(),
     };
     if let Some(name) = &setup.record {
-        record_prefetch(&mut g, loaded, lock, builders, name)?;
+        let mut inputs = BTreeMap::new();
+        match name.strip_suffix(".os.downloads") {
+            Some(image) => {
+                record_downloads(&mut g, loaded, lock, setup, builders, image, &mut inputs)?
+            }
+            None => record_prefetch(&mut g, loaded, lock, builders, name)?,
+        }
         g.fill(setup)?;
         return Ok((
             GraphBody {
@@ -269,7 +275,7 @@ pub(crate) fn wire(
                 groups: Vec::new(),
             },
             g.origins,
-            BTreeMap::new(),
+            inputs,
             g.notes,
         ));
     }
@@ -457,6 +463,54 @@ pub(crate) fn wire(
         inputs,
         g.notes,
     ))
+}
+
+/// `gaia lock` recording an image's Buildroot downloads: the graph is the
+/// front of the image's OS alone, up to its download list
+/// (`<image>.os-sources`), which needs no setting and no component.
+fn record_downloads(
+    g: &mut Graph<'_>,
+    loaded: &Loaded,
+    lock: &Lock,
+    setup: &Setup,
+    builders: &Builders,
+    image: &str,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<(), Error> {
+    let file = &loaded.product.file;
+    let (index, spec) = loaded
+        .product
+        .images
+        .iter()
+        .enumerate()
+        .find(|(_, spec)| spec.name == image)
+        .ok_or_else(|| Error::at(file, "images", format!("no image {image}")))?;
+    let os = spec.os.as_ref().ok_or_else(|| {
+        Error::at(
+            file,
+            format!("images[{index}]"),
+            format!("the image {image} has no OS, so no downloads"),
+        )
+    })?;
+    let at = OsIn {
+        index,
+        image: spec,
+        spec: os,
+        board: &loaded.boards[spec.board.path()],
+        members: &[],
+        builds: &[],
+        initramfs: &[],
+        initramfs_builds: &[],
+        loaded,
+        lock,
+        setup,
+        wants_system: false,
+        builders,
+    };
+    let mut host_ports = BTreeMap::new();
+    os_front(g, &at, &mut BTreeMap::new(), &mut host_ports, inputs)?;
+    g.nodes[0].port_types = host_ports;
+    Ok(())
 }
 
 /// The graph `gaia lock` runs to record `name`'s prefetch: the prefetch's
@@ -2435,16 +2489,24 @@ struct OsIn<'a> {
     builders: &'a Builders,
 }
 
-/// The image's OS step, its input trees and host inputs, and the image's
-/// root filesystem: the OS's tree, then each component's layer, merged.
-/// Gives the OS node and the merge node.
-fn image_os(
+/// The front of an image's OS: its plan, the node of the Buildroot tree,
+/// the host plan and the download list (`<image>.os-sources`), which both
+/// take the same trees: the config's and only those the plan reads.
+struct Front {
+    plan: os::OsPlan,
+    from: u32,
+    plan_node: u32,
+    sources: u32,
+    buildroot: gaia_types::BuildrootHost,
+}
+
+fn os_front(
     g: &mut Graph<'_>,
     at: &OsIn<'_>,
     os_inputs: &mut BTreeMap<String, u32>,
     host_ports: &mut BTreeMap<String, String>,
     inputs: &mut BTreeMap<String, HostInput>,
-) -> Result<OsNodes, Error> {
+) -> Result<Front, Error> {
     let product = &at.loaded.product;
     let file = &product.file;
     let i = at.index;
@@ -2456,6 +2518,204 @@ fn image_os(
         .iter()
         .map(|account| account.name.clone())
         .collect();
+    let source = product.sources.get(&at.spec.source).ok_or_else(|| {
+        Error::at(
+            file,
+            format!("{key}.source"),
+            format!("no source named `{}`", at.spec.source),
+        )
+    })?;
+    let lock_name = format!("{}.{}", product.name, at.spec.source);
+    let from = match os_inputs.get(&format!("source:{lock_name}")) {
+        Some(&node) => node,
+        None => {
+            let node = source_node(
+                g,
+                file,
+                &at.spec.source,
+                &lock_name,
+                source,
+                at.lock,
+                at.board,
+            )?;
+            os_inputs.insert(format!("source:{lock_name}"), node);
+            node
+        }
+    };
+    let buildroot = at.setup.buildroot.clone().ok_or_else(|| {
+        Error::at(
+            file,
+            key.clone(),
+            "the image has an OS, and the host gives no Buildroot setup (make, jobs, download directory)",
+        )
+    })?;
+    // The host plan: what the host tools are built with, from the Buildroot
+    // tree, the config and only the input trees the plan reads or needs
+    // (`OsConfig::plan_inputs`). It does not wait for the others, so it starts
+    // when the Buildroot tree is stored, not when the kernel's source is.
+    let mut planned = Vec::new();
+    for (id, what) in [
+        ("gaia.os.buildroot.host-plan", "host-plan"),
+        ("gaia.os.buildroot.sources", "os-sources"),
+    ] {
+        let plan_node = g.add(id, format!("{}.{what}", at.image.name), file, &key)?;
+        let out = g.first_output(from).unwrap_or("tree");
+        g.edge((from, out), (plan_node, "source"));
+        for (k, input_name) in plan.config.plan_inputs().iter().enumerate() {
+            let Some((_, input)) = plan.inputs.iter().find(|(n, _)| n == input_name) else {
+                return Err(Error::at(
+                    file,
+                    key.clone(),
+                    format!(
+                        "the host plan needs the input {input_name}, which the config does not name"
+                    ),
+                ));
+            };
+            let node = os_input_node(g, at, file, &key, input_name, input, os_inputs)?;
+            let out = g.first_output(node).unwrap_or("tree");
+            g.edge((node, out), (plan_node, &format!("inputs{k}")));
+        }
+        host_input(
+            g,
+            host_ports,
+            inputs,
+            &format!("{}.os.host-tools", at.image.name),
+            HostInput::Os(plan.config.clone()),
+            (plan_node, "os"),
+        )?;
+        host_input(
+            g,
+            host_ports,
+            inputs,
+            "buildroot-host",
+            HostInput::Buildroot(buildroot.clone()),
+            (plan_node, "host"),
+        )?;
+        planned.push(plan_node);
+    }
+    Ok(Front {
+        plan,
+        from,
+        plan_node: planned[0],
+        sources: planned[1],
+        buildroot,
+    })
+}
+
+/// The image's Buildroot downloads, from the lock: a fetch of each file by
+/// its digest (once for the product, however many images lock it), and the
+/// step that checks them against the config's list (`<image>.os-sources`)
+/// and puts them in the download directory. The lock must have them.
+fn locked_downloads(
+    g: &mut Graph<'_>,
+    at: &OsIn<'_>,
+    sources: u32,
+    os_inputs: &mut BTreeMap<String, u32>,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<u32, Error> {
+    let file = &at.loaded.product.file;
+    let key = format!("images[{}].os", at.index);
+    let name = format!("{}.os.downloads", at.image.name);
+    let files = match at.lock.get(&name) {
+        Some(Entry::Downloads { files, .. }) => files,
+        Some(other) => {
+            return Err(Error::at(
+                file,
+                key,
+                format!("the lock has {name} as a {}, not downloads", other.kind()),
+            ));
+        }
+        None => {
+            return Err(Error::at(
+                file,
+                key,
+                format!(
+                    "{name} is not in the lock; run `gaia lock {}`, which asks Buildroot what the image downloads and records each file",
+                    file.display()
+                ),
+            ));
+        }
+    };
+    let fill = g.add(
+        "gaia.os.buildroot.locked-downloads",
+        format!("{}.os-downloads", at.image.name),
+        file,
+        &key,
+    )?;
+    g.edge((sources, "sources"), (fill, "sources"));
+    g.set(fill, "entry", Lit::Str(name.clone()));
+    let mut lines = String::new();
+    for (k, locked) in files.iter().enumerate() {
+        lines.push_str(&format!("{} {}\n", locked.path, locked.digest));
+        let id = format!("download:{} {}", locked.path, locked.digest);
+        let node = match os_inputs.get(&id) {
+            Some(&node) => node,
+            None => {
+                let (first, rest) = locked.urls.split_first().ok_or_else(|| {
+                    Error::at(file, &key, format!("{name}: {} has no URL", locked.path))
+                })?;
+                let label = if os_inputs
+                    .keys()
+                    .any(|k| k.starts_with(&format!("download:{} ", locked.path)))
+                {
+                    format!("buildroot-dl.{}@{}", locked.path, &locked.digest[7..19])
+                } else {
+                    format!("buildroot-dl.{}", locked.path)
+                };
+                let node = g.add("gaia.source.download", label, file, &key)?;
+                g.set(node, "url", Lit::Str(first.clone()));
+                g.set(node, "digest", Lit::Str(locked.digest.clone()));
+                g.set(node, "kind", Lit::Str("archive".into()));
+                if !rest.is_empty() {
+                    g.set(node, "mirrors", Lit::Str(rest.join("\n")));
+                }
+                os_inputs.insert(id, node);
+                node
+            }
+        };
+        g.edge((node, "file"), (fill, &format!("fetched{k}")));
+    }
+    g.set(fill, "files", Lit::Str(lines));
+    let buildroot = at.setup.buildroot.clone().ok_or_else(|| {
+        Error::at(
+            file,
+            &key,
+            "the host gives no Buildroot setup (download directory)",
+        )
+    })?;
+    host_input(
+        g,
+        host_ports,
+        inputs,
+        "buildroot-host",
+        HostInput::Buildroot(buildroot),
+        (fill, "host"),
+    )?;
+    Ok(fill)
+}
+
+/// The image's OS step, its input trees and host inputs, and the image's
+/// root filesystem: the OS's tree, then each component's layer, merged.
+/// Gives the OS node and the merge node.
+fn image_os(
+    g: &mut Graph<'_>,
+    at: &OsIn<'_>,
+    os_inputs: &mut BTreeMap<String, u32>,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<OsNodes, Error> {
+    let Front {
+        plan,
+        from,
+        plan_node,
+        sources,
+        buildroot,
+    } = os_front(g, at, os_inputs, host_ports, inputs)?;
+    let downloads = locked_downloads(g, at, sources, os_inputs, host_ports, inputs)?;
+    let file = &at.loaded.product.file;
+    let i = at.index;
+    let key = format!("images[{i}].os");
     let mut parts = os::split(&plan, at.board);
     // A component's kernel contract is checked in the kernel's build, with
     // the board's storage drivers and the kind of image the board takes.
@@ -2532,79 +2792,6 @@ fn image_os(
             },
         );
     }
-    let source = product.sources.get(&at.spec.source).ok_or_else(|| {
-        Error::at(
-            file,
-            format!("{key}.source"),
-            format!("no source named `{}`", at.spec.source),
-        )
-    })?;
-    let lock_name = format!("{}.{}", product.name, at.spec.source);
-    let from = match os_inputs.get(&format!("source:{lock_name}")) {
-        Some(&node) => node,
-        None => {
-            let node = source_node(
-                g,
-                file,
-                &at.spec.source,
-                &lock_name,
-                source,
-                at.lock,
-                at.board,
-            )?;
-            os_inputs.insert(format!("source:{lock_name}"), node);
-            node
-        }
-    };
-    let buildroot = at.setup.buildroot.clone().ok_or_else(|| {
-        Error::at(
-            file,
-            key.clone(),
-            "the image has an OS, and the host gives no Buildroot setup (make, jobs, download directory)",
-        )
-    })?;
-    // The host plan: what the host tools are built with, from the Buildroot
-    // tree, the config and only the input trees the plan reads or needs
-    // (`OsConfig::plan_inputs`). It does not wait for the others, so it starts
-    // when the Buildroot tree is stored, not when the kernel's source is.
-    let plan_node = g.add(
-        "gaia.os.buildroot.host-plan",
-        format!("{}.host-plan", at.image.name),
-        file,
-        &key,
-    )?;
-    let out = g.first_output(from).unwrap_or("tree");
-    g.edge((from, out), (plan_node, "source"));
-    for (k, input_name) in plan.config.plan_inputs().iter().enumerate() {
-        let Some((_, input)) = plan.inputs.iter().find(|(n, _)| n == input_name) else {
-            return Err(Error::at(
-                file,
-                key.clone(),
-                format!(
-                    "the host plan needs the input {input_name}, which the config does not name"
-                ),
-            ));
-        };
-        let node = os_input_node(g, at, file, &key, input_name, input, os_inputs)?;
-        let out = g.first_output(node).unwrap_or("tree");
-        g.edge((node, out), (plan_node, &format!("inputs{k}")));
-    }
-    host_input(
-        g,
-        host_ports,
-        inputs,
-        &format!("{}.os.host-tools", at.image.name),
-        HostInput::Os(plan.config.clone()),
-        (plan_node, "os"),
-    )?;
-    host_input(
-        g,
-        host_ports,
-        inputs,
-        "buildroot-host",
-        HostInput::Buildroot(buildroot.clone()),
-        (plan_node, "host"),
-    )?;
     // One build per part: `<image>.os` is the root filesystem's,
     // `<image>.kernel` and `<image>.bootloader` the board's.
     // `only`: the inputs the build is given, by name (the host tools take
@@ -2674,6 +2861,7 @@ fn image_os(
         inputs,
     )?;
     g.edge((plan_node, "plan"), (tools, "plan"));
+    g.edge((downloads, "downloads"), (tools, "downloads"));
     g.host_tools.insert(name.to_string(), tools);
     let os = step(
         g,
@@ -2686,6 +2874,7 @@ fn image_os(
         inputs,
     )?;
     g.edge((tools, "seed"), (os, "seed"));
+    g.edge((downloads, "downloads"), (os, "downloads"));
     let kernel = match parts.kernel {
         Some(plan) => {
             let node = step(
@@ -2699,6 +2888,7 @@ fn image_os(
                 inputs,
             )?;
             g.edge((tools, "seed"), (node, "seed"));
+            g.edge((downloads, "downloads"), (node, "downloads"));
             Some(node)
         }
         None => None,
@@ -2716,6 +2906,7 @@ fn image_os(
                 inputs,
             )?;
             g.edge((tools, "seed"), (node, "seed"));
+            g.edge((downloads, "downloads"), (node, "downloads"));
             Some(node)
         }
         None => None,

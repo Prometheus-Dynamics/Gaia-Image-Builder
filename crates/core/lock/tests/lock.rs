@@ -1,4 +1,4 @@
-use gaia_lock::{Entry, Lock, LockError, Want};
+use gaia_lock::{DownloadFile, Entry, Hashed, Lock, LockError, Want};
 
 const COMMIT: &str = "3b9ee52ca0dbddcb64eb835e847f2059a8008ac5";
 
@@ -356,4 +356,58 @@ fn a_fixed_output_round_trips_and_is_checked_by_its_inputs() {
         Lock::parse(&text.replace(&digest("34"), "sha256:34")).is_err(),
         "a digest out of form"
     );
+}
+
+#[test]
+fn buildroot_downloads_round_trip_with_their_places_and_how_they_were_hashed() {
+    let mut lock = Lock::default();
+    let file = |path: &str, byte: &str, hashed| DownloadFile {
+        path: path.into(),
+        urls: vec![
+            format!("https://upstream.example/{path}"),
+            format!("https://sources.buildroot.net/{path}"),
+        ],
+        digest: digest(byte),
+        hashed,
+    };
+    lock.insert(
+        "img.os.downloads",
+        Entry::Downloads {
+            inputs: digest("12"),
+            files: vec![
+                file("busybox/busybox-1.37.0.tar.bz2", "34", Hashed::HashFile),
+                file("gcc/gcc-15.3.0.tar.xz", "56", Hashed::FirstFetch),
+            ],
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"downloads\""), "{text}");
+    assert!(text.contains("hashed = \"first-fetch\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+    let want = |byte: &str| {
+        vec![(
+            "img.os.downloads",
+            Want::Downloads {
+                inputs: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("12")).expect("the same OS description");
+    let error = check(&read, &want("78")).expect_err("another OS description");
+    assert!(error.to_string().contains("img.os.downloads"), "{error}");
+    for (bad, what) in [
+        (
+            text.replace(&digest("56"), "sha256:56"),
+            "a digest out of form",
+        ),
+        (
+            text.replace("https://upstream.example/", "ftp://upstream.example/"),
+            "a place not http(s)",
+        ),
+        (text.replace("first-fetch", "guessed"), "an unknown hashed"),
+    ] {
+        assert!(Lock::parse(&bad).is_err(), "{what}");
+    }
 }

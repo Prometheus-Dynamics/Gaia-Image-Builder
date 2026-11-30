@@ -97,6 +97,7 @@ fn buildroot_host() -> BuildrootHost {
             .find(|p| std::path::Path::new(p).exists())
             .unwrap_or_default()
             .into(),
+        locked: false,
     }
 }
 

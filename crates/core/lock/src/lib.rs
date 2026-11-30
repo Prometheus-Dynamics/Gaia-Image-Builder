@@ -67,6 +67,45 @@ pub enum Entry {
     /// it made, recorded by `gaia lock` running it. A build checks the
     /// tree it makes against `digest`.
     Fixed { inputs: String, digest: String },
+    /// Every file Buildroot downloads for one image's OS config: the
+    /// digest of what the config is made from (its description), and each
+    /// file by its digest, recorded by `gaia lock` asking Buildroot. A
+    /// build fetches them and Buildroot fetches nothing.
+    Downloads {
+        inputs: String,
+        files: Vec<DownloadFile>,
+    },
+}
+
+/// One file of a [`Entry::Downloads`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadFile {
+    /// Under Buildroot's download directory: `<package dir>/<file>`.
+    pub path: String,
+    /// Every http(s) place Buildroot gives for it, upstream first: tried in
+    /// order, the digest decides.
+    pub urls: Vec<String>,
+    pub digest: String,
+    /// Where the digest came from.
+    pub hashed: Hashed,
+}
+
+/// Where a download's digest came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hashed {
+    /// A `sha256` line of Buildroot's own `.hash` files.
+    HashFile,
+    /// No `.hash` line: the file as first fetched by `gaia lock`.
+    FirstFetch,
+}
+
+impl Hashed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Hashed::HashFile => "hash-file",
+            Hashed::FirstFetch => "first-fetch",
+        }
+    }
 }
 
 impl Entry {
@@ -79,12 +118,15 @@ impl Entry {
             Self::Product { .. } => "product",
             Self::Dockerfile { .. } => "dockerfile",
             Self::Fixed { .. } => "fixed",
+            Self::Downloads { .. } => "downloads",
         }
     }
 
-    /// The commit or digest the source resolved to.
+    /// The commit or digest the source resolved to (for a downloads entry,
+    /// the digest of its inputs: its files are resolved each by its own).
     pub fn resolved(&self) -> &str {
         match self {
+            Self::Downloads { inputs, .. } => inputs,
             Self::Git { commit, .. } => commit,
             Self::Download { digest, .. }
             | Self::Image { digest, .. }

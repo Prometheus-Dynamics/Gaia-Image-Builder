@@ -53,29 +53,52 @@ pub struct Options {
     pub scratch: PathBuf,
 }
 
-/// A prefetch to record: the product, its lock entry's name, the lock as
-/// resolved so far (every entry but the prefetches), and the tools and
-/// store `--tool` and `--store` gave.
-#[derive(Debug)]
+/// An entry recorded by running steps (a component's prefetch, an image's
+/// Buildroot downloads): the product, the entry's name and want, the entry
+/// it had (which a recorder may reuse parts of), the lock as resolved so
+/// far (every entry but these), and the tools and store `--tool` and
+/// `--store` gave.
 pub struct Record<'a> {
     pub product: &'a Path,
     pub name: &'a str,
+    pub want: &'a Want,
+    pub old: Option<&'a Entry>,
     pub lock: &'a Lock,
     pub tools: &'a std::collections::BTreeMap<String, String>,
     pub store: Option<&'a Path>,
     /// `--git-local URL=PATH`, in the order given: clones a prefetch's git
     /// sources may be fetched from.
     pub git_local: &'a [(String, String)],
+    /// Fetches a URL as `gaia lock` fetches a download, and gives its
+    /// `sha256:<hex>`.
+    pub fetch: &'a dyn Fn(&str) -> Result<String, String>,
 }
 
-/// Runs a prefetch and gives the digest of the tree it made.
-pub type Recorder<'a> = &'a dyn Fn(&Record<'_>) -> Result<String, String>;
+impl std::fmt::Debug for Record<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Record")
+            .field("product", &self.product)
+            .field("name", &self.name)
+            .field("want", &self.want)
+            .field("old", &self.old)
+            .field("lock", &self.lock)
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs the steps of a [`Record`] and gives its entry.
+pub type Recorder<'a> = &'a dyn Fn(&Record<'_>) -> Result<Entry, String>;
 
 /// The recorder of a lock that cannot run steps: it says which program
 /// can.
-pub fn no_recorder(record: &Record<'_>) -> Result<String, String> {
+pub fn no_recorder(record: &Record<'_>) -> Result<Entry, String> {
+    let what = match record.want {
+        Want::Downloads { .. } => "an image's Buildroot downloads",
+        _ => "a prefetch",
+    };
     Err(format!(
-        "{} is a prefetch, recorded by running it, which `gaia lock` does",
+        "{} is {what}, recorded by running steps, which `gaia lock` does",
         record.name
     ))
 }
@@ -182,10 +205,10 @@ pub fn lock_recording(
     };
     let mut new = Lock::default();
     let mut errors = Vec::new();
-    // The prefetches last: one runs over the lock of everything else.
-    let (fixed, wants): (Vec<_>, Vec<_>) = wants
+    // The recorded entries last: each runs over the lock of everything else.
+    let (recorded, wants): (Vec<_>, Vec<_>) = wants
         .iter()
-        .partition(|(_, want)| matches!(want, Want::Fixed { .. }));
+        .partition(|(_, want)| matches!(want, Want::Fixed { .. } | Want::Downloads { .. }));
     for (name, want) in wants {
         let keep = old
             .get(name)
@@ -215,31 +238,38 @@ pub fn lock_recording(
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    for (name, want) in fixed {
-        let Want::Fixed { inputs } = want else {
-            continue;
+    let fetch = |url: &str| -> Result<String, String> {
+        let want = Want::Download {
+            url: url.to_string(),
         };
-        let keep = old
-            .get(name)
-            .filter(|entry| !options.update.contains(name) && locked_for(entry, want));
+        match resolve(&want, base, &options.tools, &options.scratch)? {
+            Entry::Download { digest, .. } => Ok(digest),
+            other => Err(format!("{url}: resolved as a {}", other.kind())),
+        }
+    };
+    for (name, want) in recorded {
+        let had = old.get(name);
+        let keep = had.filter(|entry| !options.update.contains(name) && locked_for(entry, want));
         let entry = match keep {
             Some(entry) => entry.clone(),
-            None => {
-                let digest = recorder(&Record {
-                    product: &options.product,
-                    name,
-                    lock: &new,
-                    tools,
-                    store,
-                    git_local,
-                })
-                .map_err(|e| format!("{name}: {e}"))?;
-                Entry::Fixed {
-                    inputs: inputs.clone(),
-                    digest,
-                }
-            }
+            None => recorder(&Record {
+                product: &options.product,
+                name,
+                want,
+                old: had,
+                lock: &new,
+                tools,
+                store,
+                git_local,
+                fetch: &fetch,
+            })
+            .map_err(|e| format!("{name}: {e}"))?,
         };
+        if !locked_for(&entry, want) {
+            return Err(format!(
+                "{name}: the recorder gave an entry for something else"
+            ));
+        }
         new.insert(name, entry);
     }
     let mut changes = Vec::new();
@@ -260,26 +290,7 @@ pub fn lock_recording(
 
 /// Whether `entry` was recorded for `want`.
 fn locked_for(entry: &Entry, want: &Want) -> bool {
-    let redact = gaia_lock::redact;
-    match (want, entry) {
-        (
-            Want::Git { url, reference },
-            Entry::Git {
-                url: u,
-                reference: r,
-                ..
-            },
-        ) => redact(url) == *u && reference == r,
-        (Want::Download { url }, Entry::Download { url: u, .. }) => redact(url) == *u,
-        (Want::Image { reference }, Entry::Image { reference: r, .. }) => reference == r,
-        (Want::Tree { path }, Entry::Tree { path: p, .. }) => path == p,
-        (Want::Product { path, digest }, Entry::Product { path: p, digest: d })
-        | (Want::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
-            path == p && digest == d
-        }
-        (Want::Fixed { inputs }, Entry::Fixed { inputs: i, .. }) => inputs == i,
-        _ => false,
-    }
+    want.matches(entry)
 }
 
 /// `changes` as lines: `+ name kind resolved`, `~ name old -> new`,

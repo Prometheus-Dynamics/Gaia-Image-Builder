@@ -570,6 +570,7 @@ fn buildroot_host(
         config_only: false,
         dev_reuse: String::new(),
         bwrap: found("bwrap").unwrap_or_default(),
+        locked: false,
     })
 }
 

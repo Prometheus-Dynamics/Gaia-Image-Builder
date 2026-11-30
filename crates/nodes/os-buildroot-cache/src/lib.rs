@@ -28,15 +28,18 @@
 
 mod downloads;
 pub mod interrupted;
+mod locked;
 mod rebuild;
 
 pub use downloads::{Filled, LockedFile, fill, locked_file, os_buildroot_downloads};
+pub use locked::{check, os_buildroot_locked_downloads, parse};
 pub use rebuild::{reasons, settings};
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 2] = [
+pub const NODES: [&NodeRecord; 3] = [
     &downloads::OS_BUILDROOT_DOWNLOADS_NODE,
+    &locked::OS_BUILDROOT_LOCKED_DOWNLOADS_NODE,
     &rebuild::OS_BUILDROOT_REBUILD_REASON_NODE,
 ];

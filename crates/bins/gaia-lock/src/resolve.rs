@@ -54,6 +54,10 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
             "a prefetch is recorded by running it, which only `gaia lock` of the gaia program does"
                 .into(),
         ),
+        Want::Downloads { .. } => Err(
+            "an image's Buildroot downloads are recorded by asking Buildroot, which only `gaia lock` of the gaia program does"
+                .into(),
+        ),
         // So is a Dockerfile image's: its build inputs are files here.
         Want::Dockerfile { path, digest } => Ok(Entry::Dockerfile {
             path: path.clone(),

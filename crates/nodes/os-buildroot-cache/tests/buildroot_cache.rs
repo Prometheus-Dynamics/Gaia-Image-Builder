@@ -91,6 +91,7 @@ fn fetch_the_lock() {
             url,
             digest,
             "archive",
+            None,
             &Ctx::new(),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -177,6 +178,7 @@ fn offline_build() {
             .find(|p| std::path::Path::new(p).exists())
             .unwrap_or_default()
             .into(),
+        locked: false,
     };
     let (rootfs, _kernel, _dt, _modules, _bootloader, images, config, _kernel_build, _toolchain) =
         build_os(

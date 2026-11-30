@@ -292,6 +292,7 @@ fn fetch(root: &Path, url: &str, digest: &Digest) -> Result<Digest, StepError> {
         url,
         &digest.to_string(),
         "archive",
+        None,
         &Ctx::new(),
     )?;
     assert_eq!(file.kind, ArtifactKind::Archive);
@@ -386,4 +387,44 @@ fn the_nodes_register() {
     registry
         .register_all(&gaia_source_files::NODES)
         .expect("registers");
+}
+
+#[test]
+fn a_dead_place_and_a_wrong_mirror_give_way_to_the_next_mirror() {
+    let body = payload();
+    let want = Digest::of_bytes(&body);
+    let dead = server(|_, _| (404, Vec::new(), 0));
+    let wrong = server(|_, _| (200, b"not it".to_vec(), 6));
+    let served = body.clone();
+    let good = server(move |_, _| (200, served.clone(), served.len()));
+    let root = tempfile::tempdir().expect("tempdir");
+    let fetch = |mirrors: Vec<String>| {
+        let mirrors = mirrors.join("\n");
+        source_download(
+            &store_str(root.path()),
+            "/usr/bin/curl",
+            &dead.url,
+            &want.to_string(),
+            "archive",
+            Some(&mirrors),
+            &Ctx::new(),
+        )
+    };
+    let error = fetch(vec![wrong.url.clone()]).expect_err("no place has it");
+    println!("{error}");
+    let text = error.to_string();
+    assert!(text.contains("every place failed"), "{text}");
+    assert!(
+        text.contains(&dead.url) && text.contains(&wrong.url),
+        "{text}"
+    );
+    assert!(text.contains("digest mismatch"), "{text}");
+    let file = fetch(vec![wrong.url.clone(), good.url.clone()]).expect("the last mirror has it");
+    assert_eq!(digest_of(&file.object), want);
+    assert_eq!(
+        dead.ranges.lock().expect("lock").len(),
+        2,
+        "upstream first, each run"
+    );
+    assert_eq!(good.ranges.lock().expect("lock").len(), 1);
 }

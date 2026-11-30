@@ -139,6 +139,7 @@ impl Fixture {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: self.bwrap.clone(),
+            locked: false,
         }
     }
 

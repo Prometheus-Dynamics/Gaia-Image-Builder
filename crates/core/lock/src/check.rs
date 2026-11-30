@@ -38,11 +38,17 @@ pub enum Want {
     Fixed {
         inputs: String,
     },
+    /// An image's Buildroot downloads: the digest of its OS description.
+    /// The files are known only by asking Buildroot, which `gaia lock`
+    /// does; a check compares the description alone.
+    Downloads {
+        inputs: String,
+    },
 }
 
 impl Want {
     /// Whether `entry` was recorded for this.
-    fn matches(&self, entry: &Entry) -> bool {
+    pub fn matches(&self, entry: &Entry) -> bool {
         match (self, entry) {
             (
                 Self::Git { url, reference },
@@ -59,7 +65,8 @@ impl Want {
             | (Self::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
                 path == p && digest == d
             }
-            (Self::Fixed { inputs }, Entry::Fixed { inputs: i, .. }) => inputs == i,
+            (Self::Fixed { inputs }, Entry::Fixed { inputs: i, .. })
+            | (Self::Downloads { inputs }, Entry::Downloads { inputs: i, .. }) => inputs == i,
             _ => false,
         }
     }

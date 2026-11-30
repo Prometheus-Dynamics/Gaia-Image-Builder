@@ -140,6 +140,7 @@ fn the_demo_product_loads_its_board_and_component() {
         ["hello-rust.root", "hello-rust.src"],
         [
             "zero-3e-demo.buildroot",
+            "zero-3e-demo.os.downloads",
             "zero-3e.linux",
             "zero-3e.rkbin",
             "zero-3e.tf-a",

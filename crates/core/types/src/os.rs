@@ -76,6 +76,13 @@ pub struct BuildrootHost {
     /// build runs at its own path.
     #[serde(default)]
     pub bwrap: String,
+    /// Every download is in the download directory already, put there from
+    /// the lock (`gaia.os.buildroot.locked-downloads`): Buildroot is given
+    /// no site to fetch from, so a file the lock lacks fails the make
+    /// instead of being fetched. Set by the step, from its `downloads`
+    /// input; in no key, as the files are the config's.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// A package Buildroot builds from one of the input trees instead of

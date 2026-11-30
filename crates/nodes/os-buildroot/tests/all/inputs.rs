@@ -87,6 +87,7 @@ impl Fixture {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: String::new(),
+            locked: false,
         };
         let out = build_os(
             &self.store.display().to_string(),
