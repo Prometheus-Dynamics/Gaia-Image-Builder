@@ -31,8 +31,9 @@ Open, in working order:
    Z2 done (Atlas 1ab54a74); C1 blocked on Atlas's pr/C1.
 9. [ ] F9: `gaia lock` records every Buildroot download. Next after the
    pause.
-10. [ ] F15 rest: `gaia plan` no-way-in notice, bootloader USB sign of life,
-    `trial_attempts`. After F9.
+10. [ ] F15 rest: `gaia plan` no-way-in notice (done 92a17bb1), bootloader
+    USB sign of life. `trial_attempts`: closed on Gaia's side 2026-11-30, it
+    belongs to Lemnos's slot-record generator; Gaia has no part. After F9.
 11. [ ] H2 docs/guide. After F15.
 
 Parked (coordinator): (b) dev LTO override (revisit with (a)'s numbers);
@@ -135,7 +136,7 @@ Recipes as data, descriptions to a GraphDocument, and the `gaia` command.
 - [x] [F12](docs/prs/F12.md) The firmware-boot family, and files a tool makes at build time — done 987984b3 + bb98a262 (rpi-ramdisk-boot), 7a5bbb16 (assembled files), c3cef016 (generator in sandbox)
 - [x] [F13](docs/prs/F13.md) A pinned build root — done 08e71181 (Rust toolchain a pinned source); the C compiler is the product's (old row 26 closed 2026-11-23)
 - [ ] [F14](docs/prs/F14.md) A flasher's outputs — partly done: initramfs-boot and rpi-ramdisk-boot recipes, flasher initramfs (rows 41/42); open: an Android boot image for `fastboot boot` (none on next)
-- [ ] [F15](docs/prs/F15.md) Smaller things the board files need — partly done: board `patches` series, `--input` (args.rs), `kernel-module` builder 9f741405; open: `gaia plan` no-way-in notice, bootloader USB sign of life, `trial_attempts` counter (none found on next)
+- [ ] [F15](docs/prs/F15.md) Smaller things the board files need — partly done: board `patches` series, `--input` (args.rs), `kernel-module` builder 9f741405; no-way-in notice 92a17bb1; open: bootloader USB sign of life, `trial_attempts` counter: Lemnos's generator, not Gaia's (2026-11-30)
 
 ## G. Boards
 
