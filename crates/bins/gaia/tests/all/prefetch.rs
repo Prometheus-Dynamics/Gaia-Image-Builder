@@ -185,9 +185,15 @@ fn a_prefetch_is_recorded_by_gaia_lock_and_its_drift_fails_the_build() {
     // fails with both digests.
     let other = format!("sha256:{}", "0".repeat(64));
     let text = std::fs::read_to_string(dir.join("gaia.lock")).expect("lock");
-    write(&dir.join("gaia.lock"), &text.replace(&digest, &other));
+    let stale = text.replace(&digest, &other);
+    write(&dir.join("gaia.lock"), &stale);
     let out = gaia(dir, &["build", "product.toml", "--until", "app.build"]);
     assert!(!out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("gaia.lock")).expect("lock"),
+        stale,
+        "a build never writes the lock"
+    );
     let err = stderr(&out);
     assert!(
         err.contains(&format!("the prefetch made {digest}")),

@@ -89,6 +89,14 @@ digest = "sha256:…"   # the tree it made
   never depend on an image's settings.
 - `gaia lock --check` compares `inputs` only. It stays offline, runs nothing
   and is quick. A description changed since the lock fails it.
+- One `gaia lock` at a time: it holds the lock's directory (`flock`) for its
+  whole run and writes `.gaia.lock.holder` beside it, its pid and command,
+  removed at the end. A `gaia plan` or `gaia build` that starts while it
+  runs fails at once and names it (`gaia.lock: \`gaia lock\` is recording it
+  now (pid 3170712: gaia lock product.toml --update app.prefetch)`); a
+  second `gaia lock` fails the same way. A build holds the lock shared only
+  while it reads it, and `gaia lock` waits for that. A build never writes
+  the lock.
 - `gaia plan` and `gaia build` refuse a prefetch the lock does not record,
   or one recorded from another description, and say to run `gaia lock`.
 - `gaia build` runs the prefetch with the network (once; then it is kept in

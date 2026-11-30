@@ -116,6 +116,18 @@ pub fn run_with(words: &[String], recorder: Recorder<'_>) -> Result<(), (u8, Str
         scratch: scratch.clone(),
     };
     let path = lock_path(&options);
+    // Alone with the lock for the whole run; `--check` only reads it. The
+    // note names the run by its product and what it updates, nothing more.
+    let _guard = if check {
+        gaia_lock::guard::read(&path)
+    } else {
+        let mut command = format!("gaia lock {}", options.product.display());
+        for name in &options.update {
+            command.push_str(&format!(" --update {name}"));
+        }
+        gaia_lock::guard::write(&path, &command)
+    }
+    .map_err(|e| (1, e))?;
 
     let wanted = wants(&options.product).map_err(usage)?;
     if let Some(name) = options

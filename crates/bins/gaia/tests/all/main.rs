@@ -13,6 +13,7 @@ mod git_local;
 mod git_objects;
 mod input;
 mod lib_tests;
+mod lock_guard;
 mod os;
 mod prefetch;
 mod qemu_board_sysfs;

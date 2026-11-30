@@ -42,6 +42,12 @@ impl Project {
             .lock
             .clone()
             .unwrap_or_else(|| dir.join("gaia.lock"));
+        // Read with no `gaia lock` run in progress, held while the project is
+        // opened; a prefetch recorded by `gaia lock` runs under that run's own.
+        let _reading = match options.record {
+            None => Some(gaia_lock::guard::read(&lock_path).map_err(Stop::usage)?),
+            Some(_) => None,
+        };
         let lock = gaia_lock::Lock::read(&lock_path)
             .map_err(|e| Stop::usage(format!("{}: {e}", lock_path.display())))?;
         let recipes_dir = recipes_dir(product, options.recipes.as_deref());

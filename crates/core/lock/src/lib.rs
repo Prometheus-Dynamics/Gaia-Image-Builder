@@ -27,6 +27,7 @@
 //! ```
 
 mod check;
+pub mod guard;
 mod text;
 
 pub use check::{LockError, Want};
