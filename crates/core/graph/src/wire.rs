@@ -2713,6 +2713,7 @@ fn image_os(
         buildroot,
     } = os_front(g, at, os_inputs, host_ports, inputs)?;
     let downloads = locked_downloads(g, at, sources, os_inputs, host_ports, inputs)?;
+    g.notes.extend(os::way_in(&at.image.name, &plan.config));
     let file = &at.loaded.product.file;
     let i = at.index;
     let key = format!("images[{i}].os");

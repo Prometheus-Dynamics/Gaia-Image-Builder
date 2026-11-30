@@ -1100,6 +1100,71 @@ pub(crate) fn split(plan: &OsPlan, board: &Board) -> Parts {
     }
 }
 
+/// The symbols the fragments end with, in order: a later line for a symbol
+/// replaces an earlier one, and `# BR2_X is not set` unsets it.
+fn resolved(config: &OsConfig) -> std::collections::BTreeMap<String, String> {
+    let mut values = std::collections::BTreeMap::new();
+    for fragment in &config.fragments {
+        for line in fragment.text.lines().map(str::trim) {
+            if let Some(name) = line
+                .strip_prefix("# ")
+                .and_then(|rest| rest.strip_suffix(" is not set"))
+            {
+                values.remove(name);
+            } else if let Some((name, value)) = line.split_once('=')
+                && name.starts_with("BR2_")
+                && !line.starts_with('#')
+            {
+                values.insert(name.to_string(), value.trim_matches('"').to_string());
+            }
+        }
+    }
+    values
+}
+
+/// A notice for an image whose OS config gives no way in: no console login
+/// (a getty with root's login), no network bring-up, or neither that nor an
+/// SSH server. The config starts from Buildroot's allnoconfig, so each is
+/// off unless a fragment turns it on. A notice, not an error: a flasher may
+/// want none, and a component may give one the config cannot show.
+pub(crate) fn way_in(image: &str, config: &OsConfig) -> Option<String> {
+    let values = resolved(config);
+    let on = |name: &str| values.get(name).is_some_and(|v| v == "y");
+    let set = |name: &str| values.get(name).is_some_and(|v| !v.is_empty());
+    let console = on("BR2_TARGET_GENERIC_GETTY")
+        && set("BR2_TARGET_GENERIC_GETTY_PORT")
+        && on("BR2_TARGET_ENABLE_ROOT_LOGIN");
+    let network = (set("BR2_SYSTEM_DHCP")
+        && (on("BR2_PACKAGE_IFUPDOWN_SCRIPTS") || on("BR2_PACKAGE_SYSTEMD_NETWORKD")))
+        || ["DHCPCD", "NETWORK_MANAGER", "CONNMAN"]
+            .iter()
+            .any(|p| on(&format!("BR2_PACKAGE_{p}")));
+    let ssh = on("BR2_PACKAGE_DROPBEAR")
+        || on("BR2_PACKAGE_OPENSSH_SERVER")
+        || (on("BR2_PACKAGE_OPENSSH") && !values.contains_key("BR2_PACKAGE_OPENSSH_SERVER"));
+    let mut missing = Vec::new();
+    if !console {
+        missing.push(
+            "no console login (BR2_TARGET_GENERIC_GETTY with a port, and BR2_TARGET_ENABLE_ROOT_LOGIN)",
+        );
+    }
+    if !network {
+        missing.push(
+            "no network bring-up (BR2_SYSTEM_DHCP with ifupdown scripts or systemd-networkd, or dhcpcd, NetworkManager or connman)",
+        );
+    }
+    if !console && !ssh {
+        missing.push("no SSH server either (dropbear or openssh): no way in");
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "way-in  {image}: the OS config has {}. A component may give one; for a flasher, none may be meant (docs/os-config.md)",
+        missing.join("; ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,5 +1227,64 @@ mod tests {
         assert_eq!(symbol_of("  # BR2_X is not set "), Some("BR2_X"));
         assert_eq!(symbol_of("# a comment"), None);
         assert_eq!(symbol_of(""), None);
+    }
+}
+
+#[cfg(test)]
+mod way_in_tests {
+    use super::*;
+
+    fn config(text: &str) -> OsConfig {
+        OsConfig {
+            fragments: vec![
+                ConfigFragment {
+                    name: "board".into(),
+                    text: "BR2_aarch64=y\n".into(),
+                },
+                ConfigFragment {
+                    name: "os".into(),
+                    text: text.into(),
+                },
+            ],
+            inputs: Vec::new(),
+            overrides: Vec::new(),
+            externals: Vec::new(),
+            kernel_contracts: Vec::new(),
+            removed_accounts: Vec::new(),
+        }
+    }
+
+    const ALL: &str = "BR2_TARGET_GENERIC_GETTY=y\nBR2_TARGET_GENERIC_GETTY_PORT=\"ttyS2\"\nBR2_TARGET_ENABLE_ROOT_LOGIN=y\nBR2_SYSTEM_DHCP=\"eth0\"\nBR2_PACKAGE_IFUPDOWN_SCRIPTS=y\nBR2_PACKAGE_DROPBEAR=y\n";
+
+    #[test]
+    fn a_config_with_a_console_a_network_and_ssh_has_no_notice() {
+        assert_eq!(way_in("img", &config(ALL)), None);
+    }
+
+    #[test]
+    fn each_missing_way_in_is_named() {
+        let note = way_in("img", &config("")).expect("a notice");
+        assert!(note.starts_with("way-in  img: "), "{note}");
+        assert!(note.contains("no console login"), "{note}");
+        assert!(note.contains("no network bring-up"), "{note}");
+        assert!(note.contains("no way in"), "{note}");
+        // Network and SSH, no console: a way in, the console named.
+        let text = ALL.replace("BR2_TARGET_GENERIC_GETTY=y\n", "");
+        let note = way_in("img", &config(&text)).expect("a notice");
+        assert!(
+            note.contains("no console login") && !note.contains("no way in"),
+            "{note}"
+        );
+        assert!(!note.contains("network"), "{note}");
+        // A later fragment that unsets a symbol wins.
+        let text = format!("{ALL}# BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set\n");
+        let note = way_in("img", &config(&text)).expect("a notice");
+        assert!(note.contains("no network bring-up"), "{note}");
+        // systemd-networkd brings up the DHCP interface too.
+        let text = ALL.replace(
+            "BR2_PACKAGE_IFUPDOWN_SCRIPTS",
+            "BR2_PACKAGE_SYSTEMD_NETWORKD",
+        );
+        assert_eq!(way_in("img", &config(&text)), None);
     }
 }

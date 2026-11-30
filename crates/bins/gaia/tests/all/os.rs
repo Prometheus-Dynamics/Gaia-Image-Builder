@@ -3348,3 +3348,35 @@ fn the_lock_gives_the_buildroot_downloads_and_an_image_without_them_is_refused()
         "{error}"
     );
 }
+
+/// `gaia plan` notes an OS config with no way in, and is still a plan: the
+/// demo has a console login, a network and dropbear, so no notice; without
+/// the getty and dropbear it has none, and says which.
+#[test]
+fn the_plan_notes_an_os_with_no_way_in() {
+    let dir = project();
+    let out = plan(dir.path(), &[]);
+    assert!(out.status.success());
+    let all = |out: &Output| {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    assert!(!all(&out).contains("way-in"), "{}", all(&out));
+    let fragment = dir
+        .path()
+        .join("examples/products/zero-3e-demo/os.fragment");
+    edit(&fragment, "BR2_TARGET_GENERIC_GETTY=y\n", "");
+    edit(&fragment, "BR2_PACKAGE_DROPBEAR=y\n", "");
+    let out = plan(dir.path(), &[]);
+    assert!(out.status.success(), "a notice, not an error");
+    let text = all(&out);
+    assert!(
+        text.contains("way-in  zero-3e-demo: the OS config has no console login"),
+        "{text}"
+    );
+    assert!(text.contains("no way in"), "{text}");
+    assert!(!text.contains("no network bring-up"), "{text}");
+}
