@@ -1,0 +1,229 @@
+# Descriptions
+
+Gaia reads four kinds of description, each a TOML file:
+
+| Kind | Says |
+|---|---|
+| product | which components go on which boards, the OS each image is built on, and the recipe that lays out each image |
+| component | one piece of software: its sources, how it is built and what it puts in the image |
+| board | what the hardware is and what it needs to boot |
+| family | what several boards share; a board takes it with `extends` |
+
+Every file starts with `version = 1`. A path in a file is relative to
+that file, and a value is what is written: there is no interpolation.
+A key a kind does not have is an error at its line, naming the keys
+there are (or the one meant, when one is close), so a typo never goes
+unread.
+
+`gaia validate` tells a file's kind from its keys: `images` makes a
+product; a board's keys (`target`, `kernel`, `disk`, ...) make a board,
+or a family when it has no `name`; anything else is a component.
+`--kind` names it instead.
+
+This page writes each kind, beside the files of
+[A first image](first-image.md).
+
+<!-- guide: files of first-image.md -->
+
+## Product
+
+```toml file=product.toml
+version = 1
+name = "hello"
+description = "A greeting, as a compressed archive."
+
+[components]
+greeting = "components/greeting/component.toml"
+
+[[images]]
+name = "files"
+board = "boards/pc/board.toml"
+components = ["greeting"]
+recipe = "firmware"
+
+[images.settings]
+level = 9
+```
+
+| Key | Is |
+|---|---|
+| `name`, `description` | the product's name, and a line on what it is |
+| `sources` | sources the product names itself, such as an image's OS tree |
+| `components` | the component files it uses, by the names its images use |
+| `images` | its images, each a table (below) |
+| `extends` | a product it adds to ([../extends.md](../extends.md)) |
+
+Each `[[images]]` table:
+
+| Key | Is |
+|---|---|
+| `name` | names the image's outputs, `<image>.<output>` |
+| `board` | the board file |
+| `components` | names from `[components]` that go in the image |
+| `data`, `initramfs` | components that fill the data partition, or the initramfs, instead ([../data-partition.md](../data-partition.md)) |
+| `os` | the OS it is built on: `provider`, `source` and `fragments` ([../os-config.md](../os-config.md)) |
+| `recipe` | the recipe that lays it out ([recipes.md](recipes.md)) |
+| `settings` | values for the recipe's parameters |
+| `budget` | the most the image may be, such as `"64M"`; a build over it fails |
+| `keep_setid` | paths in the root that keep their setuid and setgid bits |
+| `removed_accounts` | the OS's users and groups the image takes out, each with the reason |
+| `keep_runtime_libs`, `prune_libs` | libraries kept although nothing links them, or removed when nothing does |
+| `assembled` | files made of several owners' parts, in order ([../assembled-files.md](../assembled-files.md)) |
+
+An image without `os` holds its components' build output alone; with
+one, the components are installed into the OS's root.
+
+```console
+$ gaia validate product.toml
+ok  product  product.toml
+```
+
+A key an image does not have:
+
+```toml file=typo/product.toml
+version = 1
+name = "hello"
+
+[components]
+greeting = "../components/greeting/component.toml"
+
+[[images]]
+name = "files"
+board = "../boards/pc/board.toml"
+components = ["greeting"]
+recipe = "firmware"
+size = "64M"
+```
+
+```console fails
+$ gaia validate typo/product.toml
+gaia: typo/product.toml:12: images[0].size: unknown key; the keys here are name, board, components, data, initramfs, os, recipe, budget, keep_setid, removed_accounts, keep_runtime_libs, prune_libs, assembled, settings
+```
+
+## Component
+
+A component that installs one file of its own into the image, with no
+build:
+
+```toml file=components/motd/component.toml
+version = 1
+name = "motd"
+description = "The login message."
+
+[[install]]
+from = { file = "motd" }
+to = "/etc/motd"
+mode = "0644"
+```
+
+```text file=components/motd/motd
+Built by Gaia.
+```
+
+| Key | Is |
+|---|---|
+| `name`, `description` | the component's name, and a line on what it is |
+| `sources` | its sources, by name (below); the lock pins each as `<component>.<source>` |
+| `build` | how it is built: `builder`, `source`, `settings`, `env`, `outputs` |
+| `prefetch` | the one step that may reach the network, its output locked by digest ([../make-builds.md](../make-builds.md)) |
+| `install` | files put into the image (below) |
+| `fragments` | its parts of a file several owners share ([../assembled-files.md](../assembled-files.md)) |
+| `services` | services enabled in the image |
+| `users`, `groups` | accounts it needs in the image |
+| `package` | what it says about itself as a `.deb` or `.ipk` |
+| `requires` | what it needs of the image it is in, such as kernel options |
+| `generate` | files a tool of its own writes from the board's description |
+
+A source is one of:
+
+| Keys | Is |
+|---|---|
+| `path` | a directory beside the file |
+| `git`, `ref` | a git repository at a branch, tag or commit; `subdir` takes one directory of it ([../git-sources.md](../git-sources.md)) |
+| `download` | a file at a URL |
+| `image`, `platform` | a container image, by reference ([../dockerfile-images.md](../dockerfile-images.md)) |
+| `rust`, `targets` | an official Rust release, with the standard library of each target |
+
+`gaia lock` resolves each to what it is now (a digest, a commit) and
+pins it ([lock.md](lock.md)).
+
+An `[[install]]` entry's `from` is a path in the build's output, or
+`{ file = ... }` beside the component file, or `{ source = ..., path = ... }`
+in a source, or `{ input = ... }`, a file the command line gives with
+`--input NAME=PATH`. `to` is an absolute path in the image; `mode`,
+`owner` and `group` are optional.
+
+```console
+$ gaia validate components/motd/component.toml
+ok  component  components/motd/component.toml
+```
+
+```toml file=typo/motd.toml
+version = 1
+name = "motd"
+
+[[install]]
+from = { file = "motd" }
+dest = "/etc/motd"
+```
+
+```console fails
+$ gaia validate typo/motd.toml
+gaia: typo/motd.toml:6: install[0].dest: unknown key; the keys here are from, to, mode, owner, group
+```
+
+## Board and family
+
+A family holds what its boards share, and has no `name`; a board takes
+it with `extends`, and may set any key again:
+
+```toml file=boards/x86/family.toml
+version = 1
+
+[target]
+arch = "x86_64"
+os = "linux"
+```
+
+```toml file=boards/x86/mini/board.toml
+version = 1
+extends = "../family.toml"
+name = "x86-mini"
+description = "A small x86_64 machine."
+```
+
+| Key | Is |
+|---|---|
+| `name`, `description` | the board's name, and a line on what it is |
+| `extends` | the family file it takes |
+| `target` | `arch`, `cpu` and `os`: what the code is built for |
+| `sources` | the kernel's and bootloader's trees, by name |
+| `kernel` | how the kernel is configured: its source, defconfig and fragments |
+| `bootloader` | the bootloader, and where it is written |
+| `firmware` | files installed as the board needs them, such as radio firmware |
+| `partitions` | partitions the board needs whatever the layout, such as the bootloader's raw area |
+| `disk` | the disk image's partition table, for a board written as one disk |
+| `flash` | the flash part, for a board that boots from raw flash |
+| `boot` | how the board's own firmware starts a system |
+| `descriptions` | files that describe the board to other programs, by name |
+
+```console
+$ gaia validate boards/x86/family.toml boards/x86/mini/board.toml
+ok  family  boards/x86/family.toml
+ok  board  boards/x86/mini/board.toml
+```
+
+```toml file=typo/board.toml
+version = 1
+name = "typo"
+
+[target]
+arch = "x86_64"
+os = "linux"
+cpu_count = 4
+```
+
+```console fails
+$ gaia validate typo/board.toml
+gaia: typo/board.toml:7: target.cpu_count: unknown key; the keys here are arch, cpu, os
+```

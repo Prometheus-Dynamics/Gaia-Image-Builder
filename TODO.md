@@ -35,7 +35,7 @@ Open, in working order:
     USB sign of life (`[bootloader] usb_sign_of_life`, docs/usb-sign-of-life.md;
     its board check is owed, below). `trial_attempts`: closed on Gaia's side
     2026-11-30, it belongs to Lemnos's slot-record generator; Gaia has no part.
-11. [ ] H2 docs/guide. On next: the harness, a first image, the lock, the command. To write: descriptions, recipes, nodes.
+11. [x] H2 docs/guide: the harness, a first image, the lock, the command, descriptions, recipes and nodes; every page run by `guide::every_guide_page_runs`, the nodes page checked against the registry by `the_nodes_page_is_the_registry`.
 12. [ ] Size budgets per partition and per component: `gaia.size.budget`
     already checks both (`partitions`, `components`); the product gives only
     `images[n].budget`, the total. Needs a description key. Not started.
@@ -209,5 +209,5 @@ Every board `dev` builds, rebuilt from descriptions and compared file by file wi
 CI, docs, and the lock committed. Replacing `dev` with `next` is the user's call.
 
 - [x] [H1](docs/prs/H1.md) CI and the GitHub action (wave 6; needs F3) — done d51e6d56 (#41, 2026-11-11)
-- [ ] [H2](docs/prs/H2.md) Docs — open: docs/guide/ has a first image and the lock, each run by `guide::every_guide_page_runs`
+- [x] [H2](docs/prs/H2.md) Docs — docs/guide/: a first image, the lock, the command, descriptions, recipes and nodes, each run by `guide::every_guide_page_runs`; nodes.md checked against the registry
 - [ ] [H3](docs/prs/H3.md) Lock and hand-over — waits on the user's word
