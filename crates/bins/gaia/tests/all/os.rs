@@ -1469,6 +1469,8 @@ sets = ["bundle.key_id"]
         "recipe = \"sd-image\"",
         "recipe = \"bundle-test\"",
     );
+    // bundle-test gives no image a budget could hold.
+    edit(&product, "budget = \"1G\"\n", "");
     edit(
         &product,
         "id = \"zero-3e-demo\"",
@@ -1803,7 +1805,9 @@ fn a_ramdisk_boot_takes_the_kernel_the_tree_and_the_named_device_trees() {
         "zero-3e-demo::outer.tree -> zero-3e-demo::serve.tree",
         "zero-3e-demo::fat.image -> zero-3e-demo::serve.file",
         "zero-3e-demo::serve.tree -> host.zero-3e-demo.boot",
-        "zero-3e-demo::fat.image -> host.zero-3e-demo.boot-image",
+        // The product's budget holds the boot image, which goes on unchanged.
+        "zero-3e-demo::fat.image -> zero-3e-demo.budget.image",
+        "zero-3e-demo.budget.image -> host.zero-3e-demo.boot-image",
         // boot.img's mtools.
         "tool mformat = /opt/tools/mformat",
         "tool mcopy = /opt/tools/mcopy",
@@ -2475,6 +2479,9 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     .expect("write");
     std::fs::write(board_dir.join("daemon-board.toml"), "id = \"zero-3e\"\n").expect("write");
     edit(&product, "recipe = \"sd-image\"", "recipe = \"slot-disk\"");
+    // slot-disk's images each go on into the next: none is a last image a
+    // budget could hold.
+    edit(&product, "budget = \"1G\"\n", "");
     edit(
         &product,
         "components = [\"usb-gadget-network\", \"extlinux\", \"hello-rust\"]",
@@ -3536,6 +3543,88 @@ fn a_usb_sign_of_life_refuses_a_u_boot_the_patches_were_not_written_for() {
     );
     assert!(
         err.contains("0000000000000000000000000000000000000001"),
+        "{err}"
+    );
+}
+
+/// An image's `budget` is a step on its image output: the recipe's one
+/// `gaia:image` output, or of several the one no stage takes (sd-image's
+/// disk, not its slot), checked with the merged root's files by owner and
+/// given on unchanged to the same output. An image with no root to count,
+/// or a recipe with no image output, is refused by the key.
+#[test]
+fn an_images_budget_holds_its_image_output_to_it() {
+    let dir = project();
+    let out = plan(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for edge in [
+        "zero-3e-demo.rootfs.tree -> zero-3e-demo.budget.tree",
+        "zero-3e-demo.rootfs.owners -> zero-3e-demo.budget.owners",
+        "zero-3e-demo::disk.image -> zero-3e-demo.budget.image",
+        "zero-3e-demo.budget.image -> host.zero-3e-demo.disk",
+    ] {
+        assert!(text.contains(edge), "no {edge:?} in\n{text}");
+    }
+    assert!(
+        !text.contains("zero-3e-demo::disk.image -> host.zero-3e-demo.disk"),
+        "{text}"
+    );
+    let json = plan(dir.path(), &["--json"]);
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let budget = both["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo.budget")
+        .expect("the budget step");
+    assert_eq!(budget["id"], "gaia.size.budget");
+    assert_eq!(
+        budget["consts"]["budget"]["value"],
+        "{\"total\":1073741824}"
+    );
+
+    let product = dir
+        .path()
+        .join("examples/products/zero-3e-demo/product.toml");
+    let text = std::fs::read_to_string(&product).expect("read");
+    // No budget: the disk goes straight to the host, and no step checks it.
+    std::fs::write(&product, text.replace("budget = \"1G\"\n", "")).expect("write");
+    let out = plan(dir.path(), &[]);
+    let plain = squeezed(&String::from_utf8_lossy(&out.stdout));
+    assert!(
+        plain.contains("zero-3e-demo::disk.image -> host.zero-3e-demo.disk"),
+        "{plain}"
+    );
+    assert!(!plain.contains("gaia.size.budget"), "{plain}");
+
+    // A recipe that gives no disk image has nothing to hold to a budget.
+    std::fs::write(
+        &product,
+        text.replace("recipe = \"sd-image\"", "recipe = \"firmware\"")
+            .replace("[images.settings]\nid = \"zero-3e-demo\"\n", ""),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("images[0].budget: recipe firmware gives no image")
+            && err.contains("the image zero-3e-demo cannot be held to its budget"),
+        "{err}"
+    );
+
+    // No `os`: no root whose files a budget counts.
+    without_os(dir.path());
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("images[0].budget: the image zero-3e-demo has no `os`"),
         "{err}"
     );
 }

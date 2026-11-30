@@ -105,7 +105,11 @@ pub struct ImageSpec {
     pub os: Option<OsSpec>,
     /// The recipe that lays out the image.
     pub recipe: String,
-    /// The most the image may be.
+    /// The most the image may be: the recipe's image output (its one
+    /// `gaia:image` output; of several, the one no stage takes) is checked
+    /// by `gaia.size.budget`, and a build over it fails, naming the size,
+    /// the budget and the largest contributors. Only for an image with an
+    /// `os`.
     pub budget: Option<SizeText>,
     /// Absolute paths in the image's EROFS root that keep their setuid and
     /// setgid bits. Every other such bit is cleared when the root is made,

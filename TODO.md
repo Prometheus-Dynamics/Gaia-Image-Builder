@@ -36,6 +36,17 @@ Open, in working order:
     its board check is owed, below). `trial_attempts`: closed on Gaia's side
     2026-11-30, it belongs to Lemnos's slot-record generator; Gaia has no part.
 11. [ ] H2 docs/guide. Part 1 on next: the harness, a first image, the lock. To write: descriptions, recipes, nodes, the command.
+12. [ ] Size budgets per partition and per component: `gaia.size.budget`
+    already checks both (`partitions`, `components`); the product gives only
+    `images[n].budget`, the total. Needs a description key. Not started.
+13. [ ] LOCK-CHECK-PATHS (coordinator, 2026-11-30; after the budget landing,
+    before H2 part 2): `gaia lock --check` reads no source, so an edited path
+    source still "matches" while CI takes --check to mean the lock is
+    current. Recommendation: --check hashes each path source, as `gaia lock`
+    does (local and cheap; a tree is never kept from the old lock anyway),
+    and fails with "changed since locked: <name>", the old and new digests.
+    Fallback, only if hashing can't be done there: print "N path sources not
+    checked" and have the guide say to run `gaia lock` and diff the lock.
 
 Board checks owed (each needs a board on the bench):
 

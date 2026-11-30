@@ -2075,8 +2075,10 @@ fn image_recipe(
             ));
         }
     }
+    let budget = image_budget(g, at, recipe, &group, &stages)?;
     for (output, at) in &group.outputs {
-        let node = stages[&at.stage];
+        let mut node = stages[&at.stage];
+        let mut port_from = at.port.as_str();
         let id = g.nodes[node as usize].id.clone();
         let decl = g.registry.entry(&id).and_then(|e| {
             e.decl
@@ -2103,10 +2105,120 @@ fn image_recipe(
                 format!("the host port {port} is taken by another input or output"),
             ));
         }
+        if let Some((name, check)) = &budget
+            && name == output
+        {
+            g.edge((node, port_from), (*check, "image"));
+            (node, port_from) = (*check, "image");
+        }
         host_ports.insert(port.clone(), ty);
-        g.edge((node, &at.port), (0, &port));
+        g.edge((node, port_from), (0, &port));
     }
     Ok(())
+}
+
+/// The step that holds the image to its `budget`, and the recipe output it
+/// checks: the recipe's one output of type `gaia:image`, or, of several, the
+/// one no stage takes (an SD image's disk, not the slot inside it). The
+/// step gives the image on unchanged, so the output is the same file; over
+/// budget, it fails, naming the image's size, the budget and the largest
+/// contributors (its partitions, and the components by the files they own
+/// in the root).
+fn image_budget(
+    g: &mut Graph<'_>,
+    at: &ImageIn<'_>,
+    recipe: &gaia_recipe::Recipe,
+    group: &daedalus::layers::graph::GroupDoc,
+    stages: &BTreeMap<String, u32>,
+) -> Result<Option<(String, u32)>, Error> {
+    let (i, image, product_file) = (at.index, at.image, at.product_file);
+    let Some(budget) = &image.budget else {
+        return Ok(None);
+    };
+    let key = format!("images[{i}].budget");
+    let Some(os) = at.os else {
+        return Err(Error::at(
+            product_file,
+            key,
+            format!(
+                "the image {} has no `os`: a budget is checked with the root's files by owner, and this image has no root",
+                image.name
+            ),
+        ));
+    };
+    let taken: Vec<(&str, &str)> = group
+        .connects
+        .iter()
+        .map(|(from, _)| (from.stage.as_str(), from.port.as_str()))
+        .collect();
+    let images: Vec<(&String, bool)> = group
+        .outputs
+        .iter()
+        .filter(|(_, out)| {
+            let id = &g.nodes[stages[&out.stage] as usize].id;
+            g.registry.entry(id).is_some_and(|e| {
+                e.decl.outputs.iter().any(|p| {
+                    p.name == out.port
+                        && matches!(e.port_type(p), TypeRef::Key(k) if k.as_str() == "gaia:image")
+                })
+            })
+        })
+        .map(|(name, out)| {
+            let free = !taken.contains(&(out.stage.as_str(), out.port.as_str()));
+            (name, free)
+        })
+        .collect();
+    // One image: that one, even when a stage also takes it (a boot image
+    // served in a tree). Several: the one no stage takes, the last made.
+    let last: Vec<&String> = match images.as_slice() {
+        [(name, _)] => vec![*name],
+        _ => images
+            .iter()
+            .filter(|(_, free)| *free)
+            .map(|(name, _)| *name)
+            .collect(),
+    };
+    let [output] = last.as_slice() else {
+        let gives = if images.is_empty() {
+            "no image (an output of type `gaia:image`)".to_string()
+        } else if last.is_empty() {
+            format!(
+                "{} images, each taken by another of its stages, so none is the image's last",
+                images.len()
+            )
+        } else {
+            format!(
+                "{} images taken by no stage ({}), and a budget checks one",
+                last.len(),
+                last.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        return Err(Error::at(
+            product_file,
+            key,
+            format!(
+                "recipe {} gives {gives}: the image {} cannot be held to its budget",
+                recipe.name, image.name
+            ),
+        ));
+    };
+    let node = g.add(
+        "gaia.size.budget",
+        format!("{}.budget", image.name),
+        product_file,
+        &key,
+    )?;
+    g.edge((os.owned, "tree"), (node, "tree"));
+    g.edge((os.owned, "owners"), (node, "owners"));
+    g.set(
+        node,
+        "budget",
+        Lit::Str(serde_json::json!({ "total": budget.0.0 }).to_string()),
+    );
+    Ok(Some(((*output).clone(), node)))
 }
 
 /// The tool that makes each EROFS stage of the image, and the plan's words
@@ -2464,6 +2576,9 @@ struct OsNodes {
     kernel: Option<u32>,
     bootloader: Option<u32>,
     merged: u32,
+    /// The merge itself, before the runtime libraries are removed: its tree
+    /// and the owner of each file in it (`owners`).
+    owned: u32,
     /// The root filesystem without the kernel's image and device trees
     /// under /boot: what a slot holds, whose kernel is read from elsewhere.
     /// The same node as `merged` when nothing is under /boot.
@@ -3179,6 +3294,7 @@ fn image_os(
     // The root without the toolchain runtime libraries nothing in it links,
     // and the libraries the product names under the same rule: what the
     // recipe is given as `build` and `system`.
+    let owned = merge;
     let (extra, keep) = runtime_lists(at.image, file, i)?;
     let pruned = |g: &mut Graph<'_>, from: u32, name: &str| -> Result<u32, Error> {
         let node = g.add(
@@ -3240,6 +3356,7 @@ fn image_os(
         kernel,
         bootloader,
         merged: merge,
+        owned,
         system,
         initramfs,
     })

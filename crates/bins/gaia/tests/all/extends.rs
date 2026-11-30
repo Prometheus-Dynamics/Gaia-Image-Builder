@@ -55,7 +55,6 @@ app-tree = "components/app-tree/component.toml"
 
 [[images]]
 name = "data"
-budget = "64M"
 
 [images.settings]
 label = "app"
@@ -81,7 +80,6 @@ name = "data"
 board = "../atlas/boards/generic-test/board.toml"
 data = ["test-tree"]
 recipe = "data-ext4"
-budget = "64M"
 
 [images.settings]
 label = "app"

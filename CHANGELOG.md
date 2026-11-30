@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- An image's `budget` is checked. `gaia plan` puts a `gaia.size.budget` step on the image's image output (the recipe's one output of type `gaia:image`; of several, the one no stage takes: an SD image's disk, not the slot inside it), and a build whose image is over the budget fails, naming its size, the budget and the largest contributors (partitions, and components by the files they own in the root). Until now the key was read and checked by nothing. A budget on an image with no `os`, or with a recipe that gives no such image, is refused by `images[n].budget`.
+
+  **Upgrade step:** a product whose image is over its `budget` now fails to build. Raise the budget, or make the image smaller.
+
 - A guide, [docs/guide/](docs/guide/README.md): a first image from nothing, and the lock. Every file and command on its pages is run by a test (`guide::every_guide_page_runs`), which checks each command's exit status and the lines the page shows it printing, so the guide shows what Gaia prints.
 
 - `gaia plan` refuses what a component states and its place in an image would drop without a word, naming the image, the component and the key:
