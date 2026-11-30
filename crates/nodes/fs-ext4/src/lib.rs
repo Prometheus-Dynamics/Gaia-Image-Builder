@@ -23,6 +23,16 @@
 //! `meta_bg,^resize_inode`; empty for mke2fs's defaults) and `journal_size`
 //! (`-J size=`, in MiB; 0 is 1/64 of the image, 4 to 128 MiB).
 //!
+//! `inode_ratio_for` says what the ratio is over. `image`, the default, is
+//! mke2fs's own `-i`: inodes for the image as made, which every group a
+//! grow adds then copies. So a small image keeps the inodes per group of its
+//! one partial group, and a filesystem grown from it gets far fewer than the
+//! ratio. `full-group` gives each group the inodes of a full group at the
+//! ratio (`-N` of groups × 32768 blocks × 4 KiB / ratio: 8192 at 16 KiB), so a
+//! filesystem grown on the device has one inode per `inode_ratio` bytes
+//! whatever size it was made at. Its inode tables are a full group's from
+//! the start, and a fitted size counts them.
+//!
 //! `mke2fs` and `debugfs` are pinned by path; their versions are in the key.
 //! The key is the tree's `owned_digest`, so an owner change remakes it.
 
@@ -42,6 +52,8 @@ const INODE_BYTES: u64 = 256;
 const MIB: u64 = 1024 * 1024;
 /// Group descriptors, bitmaps and the like.
 const OVERHEAD: u64 = 8 * MIB;
+/// The bytes of a full block group: mke2fs's 32768 blocks of 4 KiB.
+const GROUP: u64 = 32768 * BLOCK;
 /// `E2FSPROGS_FAKE_TIME` takes 0 as unset; the epoch plus one stands in,
 /// and every inode is then set to 0.
 const FAKE_TIME: &str = "1";
@@ -66,7 +78,8 @@ const FAKE_TIME: &str = "1";
         features,
         journal_size,
         fit,
-        max
+        max,
+        inode_ratio_for
     ),
     outputs(image)
 )]
@@ -85,13 +98,16 @@ pub fn fs_ext4(
     journal_size: u64,
     fit: Option<&bool>,
     max: Option<&u64>,
+    inode_ratio_for: Option<&String>,
     cx: &Ctx,
 ) -> Result<Image, StepError> {
     let fit = fit.copied().unwrap_or(false);
     let max = max.copied().unwrap_or(0);
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |e: String| StepError::body(NAME, e);
-    let options = Options::new(journal, inode_ratio, features, journal_size).map_err(fail)?;
+    let ratio_for = inode_ratio_for.map_or("image", String::as_str);
+    let options =
+        Options::new(journal, inode_ratio, ratio_for, features, journal_size).map_err(fail)?;
     if fit && size != 0 {
         return Err(fail(format!(
             "size {size} with fit: a fitted filesystem is sized from its tree"
@@ -121,6 +137,10 @@ pub fn fs_ext4(
     if fit {
         key = key.config("fit", "yes").config("max", max.to_string());
     }
+    // Only when it is not the default: every other key is as it was.
+    if options.full_group {
+        key = key.config("inode ratio for", "full-group");
+    }
     let key = key
         .config("mke2fs", version(mke2fs)?)
         .config("debugfs", version(debugfs)?)
@@ -147,8 +167,7 @@ pub fn fs_ext4(
                         "{bytes} bytes is not a whole number of 4 KiB blocks"
                     )));
                 }
-                if let Some(ratio) = options.inode_ratio {
-                    let inodes = bytes / ratio;
+                if let (Some(ratio), Some(inodes)) = (options.inode_ratio, options.inodes(bytes)) {
                     let needed = inode_count(paths.len());
                     if inodes < needed {
                         return Ok(Err(format!(
@@ -307,6 +326,9 @@ struct Options {
     journal: bool,
     /// `-i`: bytes per inode, or `None` for the tree's count (`-N`).
     inode_ratio: Option<u64>,
+    /// The ratio is over a full group, not the image (`inode_ratio_for =
+    /// "full-group"`): `-N` from the groups.
+    full_group: bool,
     /// `-O` words, the journal's `^has_journal` among them when it has none.
     features: Vec<String>,
     /// `-J size=` in MiB, or `None` for 1/64 of the image.
@@ -317,6 +339,7 @@ impl Options {
     fn new(
         journal: bool,
         inode_ratio: u64,
+        ratio_for: &str,
         features: &str,
         journal_size: u64,
     ) -> Result<Options, String> {
@@ -327,6 +350,20 @@ impl Options {
                 64 * MIB
             ));
         }
+        let full_group = match ratio_for {
+            "image" => false,
+            "full-group" if inode_ratio == 0 => {
+                return Err(
+                    "inode_ratio_for \"full-group\" with no inode_ratio: there is no ratio to give a full group".into(),
+                );
+            }
+            "full-group" => true,
+            other => {
+                return Err(format!(
+                    "inode_ratio_for {other:?} is not \"image\" or \"full-group\""
+                ));
+            }
+        };
         let mut words = Vec::new();
         for word in features.split(',').filter(|w| !w.is_empty()) {
             let name = word.strip_prefix('^').unwrap_or(word);
@@ -362,6 +399,7 @@ impl Options {
         Ok(Options {
             journal,
             inode_ratio: (inode_ratio != 0).then_some(inode_ratio),
+            full_group,
             features: words,
             journal_mib: (journal_size != 0).then_some(journal_size),
         })
@@ -376,12 +414,30 @@ impl Options {
         }
     }
 
+    /// A full group's inodes at the ratio, at least one inode table block.
+    fn per_group(&self) -> Option<u64> {
+        let ratio = self.inode_ratio.filter(|_| self.full_group)?;
+        Some((GROUP / ratio).max(BLOCK / INODE_BYTES))
+    }
+
+    /// The inodes an image of `bytes` has at the ratio: `None` with no
+    /// ratio. Over the image, mke2fs's own count before its rounding.
+    fn inodes(&self, bytes: u64) -> Option<u64> {
+        match self.per_group() {
+            Some(per_group) => Some(bytes.div_ceil(GROUP) * per_group),
+            None => self.inode_ratio.map(|ratio| bytes / ratio),
+        }
+    }
+
     /// mke2fs's inode, feature and journal words for a tree of `paths`
     /// entries in `bytes`.
     fn mke2fs_args(&self, paths: usize, bytes: u64) -> Vec<String> {
-        let mut args = match self.inode_ratio {
-            Some(ratio) => vec!["-i".to_string(), ratio.to_string()],
-            None => vec!["-N".to_string(), inode_count(paths).to_string()],
+        let mut args = match (self.inode_ratio, self.inodes(bytes)) {
+            (Some(_), Some(inodes)) if self.full_group => {
+                vec!["-N".to_string(), inodes.to_string()]
+            }
+            (Some(ratio), _) => vec!["-i".to_string(), ratio.to_string()],
+            (None, _) => vec!["-N".to_string(), inode_count(paths).to_string()],
         };
         if !self.features.is_empty() {
             args.push("-O".into());
@@ -412,9 +468,15 @@ fn auto_bytes(paths: &BTreeMap<String, Found>, margin: u64, options: &Options) -
             .values()
             .map(|f| f.len.map_or(BLOCK, |len| len.div_ceil(BLOCK) * BLOCK))
             .sum::<u64>();
-    let base = match options.inode_ratio {
-        None => content + inode_count(paths.len()) * INODE_BYTES + OVERHEAD + margin,
-        Some(ratio) => {
+    let base = match (options.inode_ratio, options.per_group()) {
+        (_, Some(per_group)) => {
+            // Each group's inode table is a full group's.
+            let rest = content + OVERHEAD + margin;
+            let table = per_group * INODE_BYTES;
+            rest + rest.div_ceil(GROUP.saturating_sub(table).max(BLOCK)) * table
+        }
+        (None, _) => content + inode_count(paths.len()) * INODE_BYTES + OVERHEAD + margin,
+        (Some(ratio), None) => {
             let rest = content + OVERHEAD + margin;
             (rest * ratio).div_ceil(ratio - INODE_BYTES)
         }
@@ -500,9 +562,12 @@ fn lower_bytes(paths: &BTreeMap<String, Found>, options: &Options) -> u64 {
             .values()
             .map(|f| f.len.map_or(BLOCK, |len| len.div_ceil(BLOCK) * BLOCK))
             .sum::<u64>();
-    let base = match options.inode_ratio {
-        None => content + inode_count(paths.len()) * INODE_BYTES,
-        Some(ratio) => (content * ratio).div_ceil(ratio - INODE_BYTES),
+    let base = match (options.inode_ratio, options.per_group()) {
+        // At least the groups the content alone spans, each with a full
+        // group's inode table.
+        (_, Some(per_group)) => content + content.div_ceil(GROUP) * per_group * INODE_BYTES,
+        (None, _) => content + inode_count(paths.len()) * INODE_BYTES,
+        (Some(ratio), None) => (content * ratio).div_ceil(ratio - INODE_BYTES),
     };
     let rounded = base.div_ceil(MIB) * MIB;
     (rounded + options.journal_bytes(rounded)).div_ceil(MIB) * MIB

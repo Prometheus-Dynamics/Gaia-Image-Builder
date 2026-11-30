@@ -51,3 +51,27 @@ max = "1G"      # the most it may be; @data-size@ is this
 Measured on the PV 2027 slot's data tree (163,347,802 B of files):
 fitted 168,820,736 B (161 MiB), and 177,209,344 B (169 MiB) with an 8 MiB
 margin, the numbers worked out by hand for that slot.
+
+## Inodes for the grown filesystem
+
+A data filesystem made small and grown on the device (resize2fs at first
+boot) keeps the inodes per group it was made with: every group the grow adds
+copies them. mke2fs's `-i` counts inodes over the image as made, so a fitted
+image that is one partial group gets that group's share, and the grown
+filesystem gets far fewer inodes than the ratio, a number that depends on the
+size of the first slot.
+
+`data_inode_ratio_for = "full-group"` (slot-disk; `inode_ratio_for` in
+data-ext4) gives each group a full group's inodes at the ratio instead
+(`-N` = groups × 32768 blocks × 4 KiB / `data_inode_ratio`: 8192 a group at
+16 KiB). The grown filesystem then has one inode per `data_inode_ratio`
+bytes, within one group's rounding, whatever size it was made at. The fit
+counts the bigger inode tables. The default, `image`, is mke2fs's own `-i`.
+
+Measured on raze-base's data tree at `-i 16384`, fitted with an 8 MiB margin,
+then resize2fs to 14,830 MiB (`e2fsck -fn` clean both ways):
+
+| `data_inode_ratio_for` | fitted | inodes per group | inodes grown | size / 16384 |
+|---|---|---|---|---|
+| `image` | 37 MiB | 2,368 | 274,688 | 949,120 |
+| `full-group` | 39 MiB | 8,192 | 950,272 | 949,120 |

@@ -2445,7 +2445,7 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     edit(
         &product,
         "id = \"zero-3e-demo\"",
-        "id = \"zero-3e-demo\"\nboard_id = \"zero-3e\"\ndata_label = \"slots-data\"\nslot = \"base\"\ndevice = \"/dev/mmcblk0p3\"\nboot_size = 67108864\nproduct = \"demo\"\nversion = \"1.2.3\"",
+        "id = \"zero-3e-demo\"\nboard_id = \"zero-3e\"\ndata_label = \"slots-data\"\nslot = \"base\"\ndevice = \"/dev/mmcblk0p3\"\nboot_size = 67108864\nproduct = \"demo\"\nversion = \"1.2.3\"\ndata_inode_ratio = 16384\ndata_inode_ratio_for = \"full-group\"",
     );
 
     let out = plan(dir.path(), &[]);
@@ -2497,6 +2497,15 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     assert_eq!(
         consts("zero-3e-demo::datafs")["label"]["value"],
         "slots-data"
+    );
+    // Inodes for the filesystem grown on the device: a full group's.
+    assert_eq!(
+        consts("zero-3e-demo::datafs")["inode_ratio"]["value"],
+        16384
+    );
+    assert_eq!(
+        consts("zero-3e-demo::datafs")["inode_ratio_for"]["value"],
+        "full-group"
     );
     assert_eq!(consts("zero-3e-demo::flash")["board"]["value"], "zero-3e");
     assert_eq!(consts("zero-3e-demo::flash")["format"]["value"], "disk");
