@@ -114,6 +114,7 @@ impl Fixture {
 
 fn config(text: &str) -> OsConfig {
     OsConfig {
+        output: String::new(),
         fragments: vec![ConfigFragment {
             name: "board.kernel".into(),
             text: text.into(),

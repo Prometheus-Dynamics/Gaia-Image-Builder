@@ -275,15 +275,6 @@ Buildroot runs.
 - takes: `store`, `sources`, `host`, `entry`, `files`, `fetched0…`
 - gives: `downloads`
 
-### `gaia.os.buildroot.rebuild-reason`
-
-Names each Buildroot config option whose value changed between the
-previous and the current fragments, as `BR2_X "a" -> "b"`. It changes
-nothing and gives only the reasons.
-
-- takes: `previous`, `current`
-- gives: `reasons`
-
 ### `gaia.os.buildroot.sources`
 
 Lists every file Buildroot would download for a config, with its place

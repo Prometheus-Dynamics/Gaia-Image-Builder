@@ -95,6 +95,7 @@ mod place;
 mod pool;
 mod ppd;
 mod progress;
+pub mod rebuild;
 mod sources;
 mod times;
 mod tools;
@@ -104,7 +105,7 @@ use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, Digest, ErrorKind, KeyBuilder, Step, StepError, Store, Stream, Tool, Work};
 use gaia_types::{Artifact, ArtifactKind, Tree};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -574,6 +575,12 @@ pub fn build_os(
         Some((PathBuf::from(&host.dev_reuse), identity))
     };
     let key = key.finish();
+    let current = built(&prepared, config, host, seed_digest, &key);
+    let record = rebuild::record_path(store.root(), NAME, &config.output, &current);
+    let why = Why {
+        output: &config.output,
+        lines: rebuild::explain(rebuild::read(&record).as_ref(), &current),
+    };
     if warm.is_some() {
         take_clean(
             &store,
@@ -593,16 +600,23 @@ pub fn build_os(
             .ram_work(WORK_BYTES)
             .ram_floor(plant)
             .look_up_or_make(&outputs, |work| {
-                build(work, &prepared, &seed_dir, host, None)
+                build(work, &prepared, &seed_dir, host, None, &why)
             })?,
         // On the store's own disk: the warm directory is there, and the
         // outputs are copied out of it.
         Some((root, identity)) => step.look_up_or_make(&outputs, |work| {
             let warm = dev::Warm::open(root, identity)
                 .map_err(|e| StepError::body(NAME, format!("the dev build's directory: {e}")))?;
-            build(work, &prepared, &seed_dir, host, Some(&warm))
+            build(work, &prepared, &seed_dir, host, Some(&warm), &why)
         })?,
     };
+    // This build is now the one a later build of the output is compared with.
+    if let Err(error) = rebuild::write(&record, &current) {
+        eprintln!(
+            "{NAME}: note: the record of this build ({}): {error}",
+            record.display()
+        );
+    }
     // Read back on a hit too: the entries are part of what the step made.
     let listed = fs::read(store.path(&made.outputs["rootfs-entries"]))
         .map_err(|e| StepError::body(NAME, format!("the root filesystem's entries: {e}")))?;
@@ -630,6 +644,71 @@ pub fn build_os(
         tree("kernel-build"),
         tree("toolchain"),
     ))
+}
+
+/// What an OS build is made from, for the record of its output's last
+/// build (see `rebuild`): the parts of its key a person changes, by kind.
+fn built(
+    prepared: &Prepared,
+    config: &OsConfig,
+    host: &BuildrootHost,
+    seed: Digest,
+    key: &gaia_step::StepKey,
+) -> rebuild::Built {
+    let mut toolchain = BTreeMap::from([
+        ("host tools".to_string(), seed.hex()),
+        ("make".to_string(), host.make.clone()),
+    ]);
+    for fragment in &prepared.defaults {
+        toolchain.insert(format!("defaults.{}", fragment.name), fragment.text.clone());
+    }
+    let mut sources = BTreeMap::from([
+        ("Buildroot source".to_string(), prepared.src_digest.hex()),
+        (
+            "Gaia's Buildroot patches".to_string(),
+            prepared.patch_key.clone().unwrap_or_else(|| "on".into()),
+        ),
+    ]);
+    for (name, _, digest) in &prepared.dirs {
+        sources.insert(format!("input.{name}"), digest.hex());
+    }
+    for o in &config.overrides {
+        sources.insert(format!("override.{}", o.package), o.input.clone());
+    }
+    if !config.externals.is_empty() {
+        sources.insert("externals".into(), config.externals.join(" "));
+    }
+    let mut kept = BTreeMap::from([(
+        "build".to_string(),
+        if host.dev_reuse.is_empty() {
+            "clean"
+        } else {
+            "dev-reuse"
+        }
+        .to_string(),
+    )]);
+    if !config.removed_accounts.is_empty() {
+        kept.insert("removed-accounts".into(), config.removed_accounts.join(" "));
+    }
+    for contract in &config.kernel_contracts {
+        kept.insert(
+            format!("kernel-contract.{}", contract.input),
+            format!("{} {}", contract.path, contract.kind),
+        );
+    }
+    rebuild::Built {
+        key: key.0.hex(),
+        fragments: config.fragments.clone(),
+        config: kept,
+        toolchain,
+        sources,
+    }
+}
+
+/// Why a build that misses starts from nothing, said when it does.
+pub(crate) struct Why<'a> {
+    pub output: &'a str,
+    pub lines: Vec<String>,
 }
 
 /// A dev build of inputs a clean build has made takes the clean build's
@@ -841,6 +920,7 @@ fn build(
     seed: &Path,
     host: &BuildrootHost,
     warm: Option<&dev::Warm>,
+    why: &Why<'_>,
 ) -> Result<(), StepError> {
     let out = match warm {
         Some(warm) => warm.out(),
@@ -850,7 +930,7 @@ fn build(
     let sampler = crate::jobs::sample(&host.make, usize::try_from(host.jobs).unwrap_or(usize::MAX));
     let label = part_label(prepared);
     let result = in_slot(NAME, work, host, label, |work, slot| {
-        build_steps(work, prepared, seed, host, warm, slot)
+        build_steps(work, prepared, seed, host, warm, slot, why)
     });
     if let Some(sampler) = sampler {
         work.detail(crate::jobs::SAMPLE_DETAIL, sampler.finish());
@@ -866,6 +946,7 @@ fn build_steps(
     host: &BuildrootHost,
     warm: Option<&dev::Warm>,
     slot: &jobs::Slot<'_>,
+    why: &Why<'_>,
 ) -> Result<(), StepError> {
     let fail = |why: String| StepError::body(NAME, why);
     let io_fail = |what: &'static str| {
@@ -875,12 +956,13 @@ fn build_steps(
     let dir = work.dir().to_path_buf();
     let (out, resolved, manifest) = match warm {
         None => {
+            rebuild::announce(work, NAME, why.output, &why.lines);
             let out = dir.join("out");
             let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
             (out, resolved, None)
         }
         Some(warm) => {
-            let (resolved, manifest) = warm_out(work, prepared, seed, host, slot, warm)?;
+            let (resolved, manifest) = warm_out(work, prepared, seed, host, slot, warm, why)?;
             (warm.out(), resolved, Some(manifest))
         }
     };
@@ -1216,6 +1298,7 @@ fn warm_out(
     host: &BuildrootHost,
     slot: &jobs::Slot<'_>,
     warm: &dev::Warm,
+    clean_why: &Why<'_>,
 ) -> Result<(String, dev::Manifest), StepError> {
     let fail = |why: String| StepError::body(NAME, why);
     let io_fail = |what: &'static str| {
@@ -1287,6 +1370,12 @@ fn warm_out(
     let dev::Reuse::Clean(why) = reuse else {
         unreachable!("a kept directory returned above")
     };
+    rebuild::announce(
+        work,
+        NAME,
+        clean_why.output,
+        &rebuild::forced(&why, &clean_why.lines),
+    );
     warm.clear().map_err(io_fail("the dev build's directory"))?;
     let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
     let info = host::captured(work, make_tool(host, src, &out, vars, &["show-info"], slot))?;
@@ -1605,6 +1694,7 @@ mod toolchain_tests {
         };
         let identity = |fragments: Vec<ConfigFragment>| {
             let config = OsConfig {
+                output: String::new(),
                 fragments,
                 ..OsConfig::default()
             };
@@ -1821,6 +1911,7 @@ mod bound_tests {
             patch_key: None,
         };
         let on = OsConfig {
+            output: String::new(),
             fragments: vec![fragment("BR2_CCACHE=y\n")],
             ..OsConfig::default()
         };
@@ -1832,6 +1923,7 @@ mod bound_tests {
         let key = |host: &BuildrootHost| prepared.key("test", 1, &on, host).finish();
         assert!(key(&first) == key(&second));
         let off = OsConfig {
+            output: String::new(),
             fragments: vec![fragment("# BR2_CCACHE is not set\n")],
             ..OsConfig::default()
         };

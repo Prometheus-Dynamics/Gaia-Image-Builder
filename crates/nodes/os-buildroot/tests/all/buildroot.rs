@@ -85,6 +85,7 @@ fn build(
         &store_path,
         source.clone(),
         &OsConfig {
+            output: String::new(),
             fragments,
             ..OsConfig::default()
         },
@@ -447,6 +448,7 @@ fn the_fakeroot_stages_work_reaches_the_root_filesystem() {
         &store_path,
         source_tree.clone(),
         &OsConfig {
+            output: String::new(),
             fragments: fragments(&script("etc.sh", "mknod \"$1/etc/gaia-node\" c 1 3\n")),
             ..OsConfig::default()
         },

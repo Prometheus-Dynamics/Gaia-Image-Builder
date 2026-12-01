@@ -2713,7 +2713,11 @@ fn os_front(
             host_ports,
             inputs,
             &format!("{}.os.host-tools", at.image.name),
-            HostInput::Os(plan.config.clone()),
+            // The same value as the host tools' step gives this port.
+            HostInput::Os(gaia_types::OsConfig {
+                output: format!("{}.os.host-tools", at.image.name),
+                ..plan.config.clone()
+            }),
             (plan_node, "os"),
         )?;
         host_input(
@@ -2934,11 +2938,14 @@ fn image_os(
                     id: &str,
                     what: &str,
                     port: String,
-                    plan: os::OsPlan,
+                    mut plan: os::OsPlan,
                     only: Option<Vec<String>>,
                     host_ports: &mut BTreeMap<String, String>,
                     inputs: &mut BTreeMap<String, HostInput>|
      -> Result<u32, Error> {
+        // The output's name, which its last build is recorded under: a
+        // build that starts from nothing says why against it.
+        plan.config.output.clone_from(&port);
         let os = g.add(id, format!("{}.{what}", at.image.name), file, &key)?;
         let out = g.first_output(from).unwrap_or("tree");
         g.edge((from, out), (os, "source"));

@@ -186,6 +186,7 @@ fn offline_build() {
             &store_dir.display().to_string(),
             source,
             &OsConfig {
+                output: String::new(),
                 fragments,
                 ..OsConfig::default()
             },

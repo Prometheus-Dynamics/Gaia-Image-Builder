@@ -87,7 +87,7 @@ const RECORDED: &str = "
     gaia:disk-table bdf819301870eb86
     gaia:disk-partition a9f281ead6a6e53c
     gaia:raw-blob a34597c3a0a074cb
-    gaia:os-config e972c73f06c0b478
+    gaia:os-config 59f1fd9952b3ef44
     gaia:buildroot-fragment 2847827726c91ae9
     gaia:buildroot-host 6ae718d0020f72f0
     gaia:source-override d72cbdcff1dd0ea1

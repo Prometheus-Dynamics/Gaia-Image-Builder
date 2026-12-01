@@ -201,6 +201,7 @@ fn hello_world_builds_against_the_d1_kernel_and_its_vermagic_matches() {
         &store_dir.display().to_string(),
         source_tree,
         &OsConfig {
+            output: String::new(),
             fragments,
             ..OsConfig::default()
         },

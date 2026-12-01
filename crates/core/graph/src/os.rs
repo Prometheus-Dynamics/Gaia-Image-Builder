@@ -1123,6 +1123,7 @@ pub(crate) fn split(plan: &OsPlan, board: &Board) -> Parts {
             .collect();
         OsPlan {
             config: OsConfig {
+                output: String::new(),
                 fragments,
                 inputs: inputs.iter().map(|(name, _)| name.clone()).collect(),
                 overrides,
@@ -1281,6 +1282,7 @@ mod way_in_tests {
 
     fn config(text: &str) -> OsConfig {
         OsConfig {
+            output: String::new(),
             fragments: vec![
                 ConfigFragment {
                     name: "board".into(),

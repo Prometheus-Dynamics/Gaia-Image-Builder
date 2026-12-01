@@ -234,16 +234,62 @@ pub fn build_host(
             key = key.input(&format!("input.{name}"), *digest);
         }
     }
+    let key = key.finish();
+    let current = built(&prepared, host, &goals, &text, &key);
+    let record = crate::rebuild::record_path(store.root(), NAME, &config.output, &current);
+    let why = crate::rebuild::explain(crate::rebuild::read(&record).as_ref(), &current);
     let goals: Vec<&str> = goals.split_whitespace().collect();
-    let made = Step::new(&store, cx, NAME, key.finish())
+    let made = Step::new(&store, cx, NAME, key)
         .ram_work(WORK_BYTES)
         .look_up_or_make(&[("seed", Path::new("seed"))], |work| {
+            crate::rebuild::announce(work, NAME, &config.output, &why);
             build(work, &prepared, &goals, host)
         })?;
+    // This build is now the one a later build of the output is compared with.
+    if let Err(error) = crate::rebuild::write(&record, &current) {
+        eprintln!(
+            "{NAME}: note: the record of this build ({}): {error}",
+            record.display()
+        );
+    }
     Ok(Tree {
         object: made.outputs["seed"].into(),
         entries: Vec::new(),
     })
+}
+
+/// What the host tools are built from, for the record of their last build
+/// (see `crate::rebuild`): the host packages and their values, the make,
+/// the source, the patches and the input trees the values name.
+fn built(
+    prepared: &crate::Prepared,
+    host: &BuildrootHost,
+    goals: &str,
+    values: &str,
+    key: &gaia_step::StepKey,
+) -> crate::rebuild::Built {
+    let mut sources = std::collections::BTreeMap::from([
+        ("Buildroot source".to_string(), prepared.src_digest.hex()),
+        (
+            "Gaia's Buildroot patches".to_string(),
+            prepared.patch_key.clone().unwrap_or_else(|| "on".into()),
+        ),
+    ]);
+    for (name, _, digest) in &prepared.dirs {
+        if values.contains(&format!("@{name}@")) {
+            sources.insert(format!("input.{name}"), digest.hex());
+        }
+    }
+    crate::rebuild::Built {
+        key: key.0.hex(),
+        fragments: Vec::new(),
+        config: std::collections::BTreeMap::from([
+            ("goals".to_string(), goals.to_string()),
+            ("host packages' values".to_string(), values.to_string()),
+        ]),
+        toolchain: std::collections::BTreeMap::from([("make".to_string(), host.make.clone())]),
+        sources,
+    }
 }
 
 /// One make run whose standard output is kept.

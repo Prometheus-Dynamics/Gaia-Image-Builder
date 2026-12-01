@@ -279,6 +279,9 @@ pub(crate) fn build_one(options: &args::Project) -> Result<Run, Stop> {
         .filter_map(|report| std::fs::read_to_string(store.path(report)).ok())
         .collect();
     eprint!("{}", runtime_reports(&reports));
+    for line in timing::clean_build_summary(&run.steps) {
+        eprintln!("{line}");
+    }
     if let Some(pool) = &pool {
         eprintln!("{pool}");
     }
