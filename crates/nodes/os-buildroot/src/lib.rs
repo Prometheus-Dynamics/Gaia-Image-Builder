@@ -97,6 +97,7 @@ mod pool;
 mod ppd;
 mod progress;
 pub mod rebuild;
+pub mod records;
 mod resume;
 mod sources;
 mod times;

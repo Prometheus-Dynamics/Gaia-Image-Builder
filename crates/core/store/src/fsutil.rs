@@ -357,6 +357,21 @@ fn plain_copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::set_permissions(to, fs::metadata(from)?.permissions())
 }
 
+/// Whether a file in `from` is cloned into `to` as a reflink (shares its
+/// blocks), not copied byte for byte: true between two subvolumes of one
+/// btrfs file system, where the device numbers differ, false across file
+/// systems. Tried with a small file of its own, removed after.
+pub fn reflinks(from: &Path, to: &Path) -> bool {
+    static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!(".gaia-reflink.{}.{n}", std::process::id());
+    let (one, two) = (from.join(&name), to.join(&name));
+    let cloned = fs::write(&one, b"gaia reflink probe").is_ok() && clone_file(&one, &two).is_ok();
+    let _ = fs::remove_file(&one);
+    let _ = fs::remove_file(&two);
+    cloned
+}
+
 /// The reflink half of [`copy_file`]: `to` must not exist.
 fn clone_file(from: &Path, to: &Path) -> io::Result<()> {
     let source = fs::File::open(from)?;
@@ -375,6 +390,30 @@ mod tests {
     /// is btrfs where `TMPDIR` says so.
     fn base() -> crate::testdir::TestDir {
         crate::testdir::TestDir::new()
+    }
+
+    #[test]
+    fn a_reflink_probe_leaves_nothing_and_fails_across_file_systems() {
+        let dir = base();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        fs::create_dir_all(&one).expect("one");
+        fs::create_dir_all(&two).expect("two");
+        // Within one directory tree: as the file system allows.
+        let same = reflinks(&one, &two);
+        let probe = one.join("p");
+        fs::write(&probe, b"x").expect("probe");
+        assert_eq!(same, clone_file(&probe, &two.join("p")).is_ok());
+        fs::remove_file(&probe).expect("rm");
+        let _ = fs::remove_file(two.join("p"));
+        if let Ok(shm) = tempfile::Builder::new().tempdir_in("/dev/shm") {
+            assert!(
+                !reflinks(&one, shm.path()),
+                "no reflink from btrfs to tmpfs"
+            );
+            assert_eq!(fs::read_dir(shm.path()).expect("shm").count(), 0);
+        }
+        assert_eq!(fs::read_dir(&one).expect("one").count(), 0);
+        assert_eq!(fs::read_dir(&two).expect("two").count(), 0);
     }
 
     #[test]

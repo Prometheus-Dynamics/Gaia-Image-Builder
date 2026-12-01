@@ -168,11 +168,26 @@ impl Built {
             .filter(|&n| nodes[n].id == step || nodes[n].label.as_deref() == Some(step))
             .collect();
         if todo.is_empty() {
+            // The names `gaia plan` prints first, the one meant when close;
+            // a node id takes every step of it.
+            let mut names: Vec<&str> = nodes
+                .iter()
+                .skip(1)
+                .filter_map(|n| n.label.as_deref())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
             let mut ids: Vec<&str> = nodes.iter().skip(1).map(|n| n.id.as_str()).collect();
             ids.sort_unstable();
             ids.dedup();
+            let all: Vec<&str> = names.iter().chain(ids.iter()).copied().collect();
+            let meant = gaia_recipe::closest(step, &all)
+                .map(|name| format!(" did you mean `{name}`?"))
+                .unwrap_or_default();
             return Err(format!(
-                "the product has no step `{step}`; its steps are {} (or one step by its name, as `gaia plan` lists them)",
+                "the product has no step `{step}`;{meant} its steps, by the names `gaia plan` \
+                 lists, are {}; a node id takes every step of it: {}",
+                names.join(", "),
                 ids.join(", ")
             ));
         }

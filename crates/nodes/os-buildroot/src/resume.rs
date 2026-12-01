@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The store's directory of kept make directories.
-const DIR: &str = "buildroot-resume";
+pub(crate) const DIR: &str = "buildroot-resume";
 /// In a kept output directory: the resolved config, once configured.
 const CONFIGURED: &str = ".gaia-configured";
 

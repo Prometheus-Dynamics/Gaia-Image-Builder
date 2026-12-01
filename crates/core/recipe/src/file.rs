@@ -354,7 +354,9 @@ fn unknown_key(key: String, message: &str) -> (String, String) {
     (key, said)
 }
 
-fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
+/// The one of `known` closest to `name`, when one is close: a few edits
+/// away, for a typo.
+pub fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
     known
         .iter()
         .map(|k| (distance(name, k), *k))

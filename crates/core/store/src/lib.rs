@@ -60,7 +60,7 @@ mod testdir;
 
 pub use digest::{Digest, file_digest, source_tree_digest, tree_digest};
 pub use entry::{StepEntry, StepKey};
-pub use fsutil::{copy_file, used_bytes};
+pub use fsutil::{copy_file, reflinks, used_bytes};
 pub use object::{Kind, ObjectRef};
 pub use placement::{
     MemoryHold, Mode, RESERVE_BYTES, Room, SHM, Settings, held_memory, hold_memory,

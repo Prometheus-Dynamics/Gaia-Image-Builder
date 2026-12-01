@@ -141,11 +141,14 @@ pub(crate) fn seed(wanted: &Wanted, dl: &Path, pool: &Path) -> io::Result<Moved>
 
 /// The line to print when the download directory and the pool are on
 /// different file systems: each file is then copied, and takes its room
-/// twice, which on a full disk matters.
+/// twice, which on a full disk matters. Two subvolumes of one btrfs file
+/// system have different device numbers, yet a copy between them is a
+/// reflink that shares the blocks: no note for those.
 pub(crate) fn copy_note(dl: &Path, pool: &Path) -> io::Result<Option<String>> {
     use std::os::unix::fs::MetadataExt;
     let same = fs::metadata(dl)?.dev() == fs::metadata(pool)?.dev();
-    Ok((!same).then(|| {
+    let copied = !same && !gaia_store::reflinks(pool, dl);
+    Ok(copied.then(|| {
         format!(
             "note: the download pool {} and the download directory {} are on different \
              file systems: downloads are copied between them, not linked \

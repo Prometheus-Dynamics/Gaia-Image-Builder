@@ -120,6 +120,38 @@ fn wrong_input_exits_2_naming_the_file() {
     assert!(out.status.success());
 }
 
+/// `gaia clean` takes the Buildroot build records and kept make directories
+/// of builds it does not keep, and `--dry-run` says so first.
+#[test]
+fn clean_takes_buildroot_records_of_builds_not_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    gaia_store::Store::open(&store).expect("store");
+    let key = "b".repeat(64);
+    std::fs::create_dir_all(store.join("buildroot-builds")).expect("records");
+    std::fs::write(
+        store.join("buildroot-builds/old.json"),
+        format!("{{\"key\": \"{key}\"}}"),
+    )
+    .expect("record");
+    std::fs::create_dir_all(store.join("buildroot-resume").join(&key).join("out"))
+        .expect("kept dir");
+    let out = gaia(dir.path(), &["clean", "--dry-run"]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("would remove 1 Buildroot build records and 1 kept make directories"),
+        "{text}"
+    );
+    assert!(store.join("buildroot-builds/old.json").is_file());
+    let out = gaia(dir.path(), &["clean"]);
+    assert!(out.status.success());
+    assert!(!store.join("buildroot-builds/old.json").exists());
+    assert!(!store.join("buildroot-resume").join(&key).exists());
+    let out = gaia(dir.path(), &["clean"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Buildroot"));
+}
+
 #[test]
 fn lock_check_names_what_the_lock_lacks() {
     let dir = tempfile::tempdir().expect("tempdir");

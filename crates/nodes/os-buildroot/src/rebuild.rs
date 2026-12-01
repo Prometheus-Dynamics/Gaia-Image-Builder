@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 /// The step detail the reasons are recorded under.
 pub const DETAIL: &str = "clean-build";
 /// The store's directory of records, one per output.
-const DIR: &str = "buildroot-builds";
+pub(crate) const DIR: &str = "buildroot-builds";
 const UNSET: &str = "unset";
 
 /// The value each symbol ends at, after `fragments` in order.
