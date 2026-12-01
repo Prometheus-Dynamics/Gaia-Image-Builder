@@ -5,8 +5,8 @@
 //!
 //! Aligns directly with Daedalus's `#![no_std]` `McuSensorCalibSession` guided
 //! 8x6 spatial coverage capture assistant (`grid_mask`, `cells_covered`,
-//! `shots_accepted`, 3-bit `scale_mask`, 4-bit `tilt_mask`) and Eidos's
-//! intrinsics solver (`reprojection_rms_mpx`, `reprojection_max_mpx`, `fx_x10`,
+//! `shots_accepted`, 3-bit `scale_mask`, 4-bit `tilt_mask`) and the camera
+//! calibration intrinsics solver (`reprojection_rms_mpx`, `reprojection_max_mpx`, `fx_x10`,
 //! `fy_x10`, signed `k1_x10000`, `k2_x10000`, `converged`).
 //!
 //! Fails closed when any target violates:

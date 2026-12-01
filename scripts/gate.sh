@@ -316,10 +316,16 @@ else
   echo "no crates yet"
 fi
 
-# Gaia's code names no board, product or camera. Those live in descriptions.
-# The names are in scripts/product-names; scripts/check.sh reads the same file.
+# Gaia's code, recipes and helper scripts name no board, product or camera.
+# Those live in descriptions and examples/. The names are in scripts/product-names;
+# scripts/check.sh reads the same file.
 if compgen -G "crates/*/*/src" > /dev/null; then
-  step "no product names in code" bash -c '! grep -rn -i -E -f scripts/product-names crates/*/*/src'
+  step "no product names in code" bash -c '
+    targets=(crates/*/*/src)
+    [ -d recipes ] && targets+=(recipes)
+    for s in scripts/*.sh; do [ -f "$s" ] && targets+=("$s"); done
+    ! grep -rn -i -E -f scripts/product-names "${targets[@]}"
+  '
 fi
 
 if [ -x scripts/check-boundaries.sh ]; then

@@ -10,7 +10,7 @@
 # each boot says which bytes those were (boot-N.replaced in the state
 # directory, with their SHA-256).
 #
-#   scripts/qemu-rpi-slots.sh helios-...-qemu.img.xz
+#   scripts/qemu-rpi-slots.sh image-...-qemu.img.xz
 #   scripts/qemu-rpi-slots.sh --kernel Image --print board.img.xz
 #   scripts/qemu-rpi-slots.sh --profile board --kernel Image <dir with config.txt and boot.img>
 #
@@ -89,7 +89,7 @@
 # "unknown", from the configuration the kernel embeds (CONFIG_IKCONFIG;
 # unknown without it): systemd's SystemCallFilter= needs it on.
 #
-# Board profile (--profile board): the parts of a Raze-like board that the
+# Board profile (--profile board): the parts of a slot-booted arm64 SBC that the
 # virt machine above leaves out, each from the board's own facts:
 # - the disk is an eMMC (QEMU's emmc on sdhci-pci), as the CM5's is: the
 #   kernel makes mmcblk0 and the hardware areas mmcblk0boot0, mmcblk0boot1
@@ -105,7 +105,7 @@
 #   counting every restart; --boot-count N starts it at N + 1), which the
 #   [boot_count...] sections test too; rsts, 0x1000 on the first boot (a
 #   power-on) and 0x20 after a restart; and partition, the number of the
-#   FAT partition booted. These are the values Atlas read on Raze #1 and #2;
+#   FAT partition booted. These match the values measured on CM5 hardware;
 # - the firmware's watchdog: when the boot's config.txt sets
 #   kernel_watchdog_timeout, the firmware arms the SoC's watchdog before the
 #   kernel starts, and the kernel finds it running. Here a node compatible
@@ -262,10 +262,10 @@ in_netns=0
 profile=virt
 watchdog_scale=100
 usb_host=""
-# The board's dwc2 general-purpose endpoints per direction (Atlas, Raze #2:
-# "dwc2 1000480000.usb: EPs: 8", ep0 among them).
+# The board's dwc2 general-purpose endpoints per direction (measured on CM5
+# hardware: "dwc2 1000480000.usb: EPs: 8", ep0 among them).
 udc_eps=7
-# The CM5's eMMC hardware areas (Atlas, Raze #1 and #2: mmcblk0boot0 and
+# The CM5's eMMC hardware areas (measured on CM5 hardware: mmcblk0boot0 and
 # mmcblk0boot1 4 MiB block devices, mmcblk0rpmb 4 MiB).
 emmc_boot=$((4 << 20))
 emmc_rpmb=$((4 << 20))

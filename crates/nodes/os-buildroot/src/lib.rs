@@ -1623,7 +1623,7 @@ pub(crate) fn make_tool(
 /// How many times in a row a make may print one line. Kconfig, asked for a
 /// symbol that has no value and no default (a hex or string one) with no
 /// terminal to read, prints the prompt and "Error in reading or end of
-/// file." again for ever: one rock-5c U-Boot build wrote 11.7 GB of it in
+/// file." again for ever: one arm64 U-Boot build wrote 11.7 GB of it in
 /// 85 minutes and never failed. A build's own output does not repeat one
 /// line this often.
 pub(crate) const REPEATS: usize = 1000;

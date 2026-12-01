@@ -17,8 +17,8 @@
 #   product and board give them.
 # `boot-image` is boot.img alone.
 #
-# Proven shape: Atlas's RAM stage booted Raze #2 (a CM5, EEPROM-entered
-# USB boot) this way on 2026-11-22. That image was not made by this recipe.
+# Proven shape: an arm64 SBC's EEPROM-entered USB RAM boot loads config.txt
+# then boot.img this way. That reference image was not made by this recipe.
 version = 1
 name = "rpi-ramdisk-boot"
 description = "A Raspberry Pi RAM boot: config.txt with boot_ramdisk=1 beside a FAT16 boot.img of the kernel, the built tree as initramfs, device trees, config.txt and cmdline.txt."
