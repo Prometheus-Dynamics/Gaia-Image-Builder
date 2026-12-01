@@ -190,7 +190,7 @@ Builds a Rust package with cargo, offline, in a sandbox over a pinned
 glibc image and a pinned toolchain. Its outputs are the binaries as
 `bin/<name>` and the libraries as `lib/<name>`, in one tree.
 
-- takes: `store`, `bwrap`, `root`, `toolchain`, `source`, `vendor`, `package`, `features`, `profile`, `triple`, `cpu`, `cc`, `env`, `tools`, `dev`
+- takes: `store`, `bwrap`, `root`, `toolchain`, `source`, `vendor`, `package`, `features`, `profile`, `triple`, `cpu`, `cc`, `env`, `tools`, `dev`, `linker`, `icf`, `strip`, `build_std`, `ignore_rust_version`
 - gives: `tree`, `artifacts`
 
 ### `gaia.build.rust.part`
@@ -839,3 +839,847 @@ entries.
 
 - takes: `value`
 - gives: `copy`
+
+## Firmware, Policy and Telemetry Gates
+
+Deterministic MCU/firmware packaging, signing, budget/repro analysis, fleet policy aggregation, and telemetry gate/verifier nodes.
+
+### `gaia.check.boot-health-pack`
+
+- takes: `store`, `blob`, `manifest`, `app_image`
+- gives: `report`
+
+### `gaia.check.calibration-bundle`
+
+- takes: `store`, `bundle`, `expected_width`, `expected_height`
+- gives: `report`
+
+### `gaia.check.clip-bundle`
+
+- takes: `store`, `bundle`, `expected_name`, `expected_fourcc`, `expected_width`, `expected_height`
+- gives: `report`
+
+### `gaia.check.elf-repro`
+
+- takes: `store`, `first`, `second`, `ignore_sections`, `ignore_non_loadable`, `fail_on_diff`
+- gives: `report`, `summary`
+
+### `gaia.check.elf-strings-audit`
+
+- takes: `store`, `elf`, `forbid_host_paths`, `max_panic_strings`, `max_panic_bytes`, `forbidden_substrings`, `allowlist`, `min_string_len`
+- gives: `report`, `summary`
+
+### `gaia.check.esp-merged`
+
+- takes: `store`, `image`, `expected_bootloader_offset`, `expected_chip_id`, `flash_size_bytes`, `require_partition_table_md5`, `require_app_desc`, `require_app_sha256`
+- gives: `report`
+
+### `gaia.check.firmware-bundle`
+
+- takes: `store`, `bundle`, `names`, `max_total_flash_bytes`, `max_total_ram_bytes`, `images0…`
+- gives: `report`
+
+### `gaia.check.firmware-image`
+
+- takes: `store`, `image`, `format`, `expected_uf2_family_id`
+- gives: `report`
+
+### `gaia.check.flash-image-compose`
+
+- takes: `store`, `bundle`, `expected_flash_size_bytes`, `require_ab_ota`
+- gives: `report`
+
+### `gaia.check.flash-manifest`
+
+- takes: `store`, `tree`, `manifest`
+- gives: `report`
+
+### `gaia.check.fleet-bench`
+
+- takes: `store`, `bench`, `thresholds`
+- gives: `report`, `summary`
+
+### `gaia.check.fleet-budget`
+
+- takes: `store`, `product`, `names`, `baseline`, `max_flash_growth_bytes`, `max_ram_growth_bytes`, `max_total_flash_growth_bytes`, `max_total_ram_growth_bytes`, `max_pct_growth`, `reports0…`
+- gives: `report`, `summary`
+
+### `gaia.check.fleet-policy`
+
+- takes: `store`, `product`, `required_formats`, `fail_on_policy_violation`, `gates0…`
+- gives: `report`, `summary`
+
+### `gaia.check.hardware-proof`
+
+- takes: `store`, `proof`, `release`, `clip_bundle`, `signature`, `trusted`
+- gives: `report`
+
+### `gaia.check.mcu-alert-gate`
+
+- takes: `store`, `receipt`, `require_healthy_for_production`, `require_zero_fatal`, `require_zero_critical`, `max_warning_count`, `forbidden_alert_mask`
+- gives: `report`
+
+### `gaia.check.mcu-arch-audit-gate`
+
+- takes: `store`, `report`, `require_optimal`, `required_active_monitors`, `required_score_permille`, `required_bus_mode`, `required_flash_mhz`, `required_hot_iram_text_bytes`, `max_total_ext_spills`, `max_abs_heap_delta_bytes`, `max_imbalance_permille`, `max_xip_stall_p99_us`
+- gives: `report`
+
+### `gaia.check.mcu-budget-diff`
+
+- takes: `store`, `diff_report`, `max_flash_growth_bytes`, `max_sram_growth_bytes`, `max_psram_growth_bytes`, `forbid_new_bad_symbols`
+- gives: `report`
+
+### `gaia.check.mcu-calib-gate`
+
+- takes: `store`, `receipt`, `blob`, `max_reproj_err_milli_px`, `max_fov_deg`, `max_focal_ratio_x100`
+- gives: `report`
+
+### `gaia.check.mcu-calib-session-gate`
+
+- takes: `store`, `receipt`, `required_cells_covered`, `required_shots`, `require_all_scales`, `require_all_tilts`, `max_reprojection_rms_mpx`, `max_reprojection_max_mpx`, `require_converged`
+- gives: `report`
+
+### `gaia.check.mcu-camera-integrity-gate`
+
+- takes: `store`, `report`, `max_drop_rate_permille`, `max_crc_err_rate_permille`, `max_sof_skip_count`, `max_dma_underrun_count`, `max_jitter_p99_us`, `require_clean_or_degraded`
+- gives: `report`
+
+### `gaia.check.mcu-clock-sync-gate`
+
+- takes: `store`, `receipt`, `require_locked`, `max_residual_p99_us`, `max_residual_us`, `max_rtt_p99_us`, `max_abs_drift_ppm_q8`, `max_trigger_skew_us`, `max_triggers_missed`
+- gives: `report`
+
+### `gaia.check.mcu-compute-efficiency-gate`
+
+- takes: `store`, `report`, `require_optimal`, `required_active_monitors`, `required_score_permille`, `required_bus_mode`, `required_flash_mhz`, `max_xip_stall_us`, `max_core_util_p99_permille`, `max_imbalance_permille`, `max_barrier_wait_p99_us`
+- gives: `report`
+
+### `gaia.check.mcu-core-balance-gate`
+
+- takes: `store`, `report`, `max_imbalance_p99_permille`, `required_parallel_efficiency_permille`, `max_starved_peer_frames`, `max_saturated_frames`
+- gives: `report`
+
+### `gaia.check.mcu-display-health-gate`
+
+- takes: `store`, `report`, `max_underrun_count`, `max_vsync_timeout_count`, `max_vsync_wait_p99_us`, `max_redraw_p99_us`, `required_refresh_fps_x10`, `require_smooth_or_tearing_risk`
+- gives: `report`
+
+### `gaia.check.mcu-display-subsystem-gate`
+
+- takes: `store`, `report`, `require_clean`, `required_active_monitors`, `required_score_permille`, `max_total_underruns`, `max_total_tear_events`, `max_commit_or_wait_p99_us`, `required_spi_overlap_permille`
+- gives: `report`
+
+### `gaia.check.mcu-dma-contention-gate`
+
+- takes: `store`, `report`, `max_bus_util_p99_permille`, `max_stall_p99_us`, `max_stall_max_us`, `require_zero_underruns`, `require_zero_timeouts`
+- gives: `report`
+
+### `gaia.check.mcu-exposure-gate`
+
+- takes: `store`, `report`, `max_exposure_p99_us`, `max_exposure_max_us`, `max_budget_exceeded_frames`, `max_clipped_frames`, `require_zero_fault_frames`
+- gives: `report`
+
+### `gaia.check.mcu-fleet-beacons-gate`
+
+- takes: `store`, `report`, `required_online_nodes`, `required_fleet_health_score_permille`, `max_worst_loop_max_us`, `max_worst_det_max_us`, `require_zero_critical_nodes`
+- gives: `report`
+
+### `gaia.check.mcu-fleet-executive-gate`
+
+- takes: `store`, `report`, `required_ready_nodes`, `required_fleet_score_permille`, `max_degraded_nodes`, `require_zero_blocked_nodes`, `max_stale_nodes`, `max_worst_latency_us`
+- gives: `report`
+
+### `gaia.check.mcu-fleet-manifest`
+
+- takes: `store`, `manifest`, `max_frame_us`, `max_det_us`
+- gives: `report`
+
+### `gaia.check.mcu-fleet-peers-gate`
+
+- takes: `store`, `receipt`, `required_online_peers`, `max_degraded_peers`, `require_coordinator`, `max_rtt_p99_us`, `max_rtt_max_us`, `max_temp_c_x10`
+- gives: `report`
+
+### `gaia.check.mcu-frame-budget-gate`
+
+- takes: `store`, `receipt`, `max_detect_us`, `max_total_us`, `max_overrun_permille`, `require_healthy_camera`, `require_zero_active_faults`, `max_recovery_attempts`
+- gives: `report`
+
+### `gaia.check.mcu-frame-pacer-gate`
+
+- takes: `store`, `receipt`, `required_on_time_permille`, `max_severe_slip_frames`, `max_vsync_timeout_count`, `max_underrun_count`, `max_frame_period_max_us`
+- gives: `report`
+
+### `gaia.check.mcu-full-fleet-health-gate`
+
+- takes: `store`, `report`, `required_fleet_full_score_permille`, `required_total_nodes`, `required_union_active_domains`, `max_degraded_nodes`, `require_zero_faulted_nodes`, `max_stale_nodes`, `max_total_fleet_faults`
+- gives: `report`
+
+### `gaia.check.mcu-full-node-health-gate`
+
+- takes: `store`, `report`, `required_full_score_permille`, `required_active_domains`, `required_domain_score_permille`, `max_degraded_count`, `require_zero_faulted_count`, `max_total_faults`
+- gives: `report`
+
+### `gaia.check.mcu-health-rollup-gate`
+
+- takes: `store`, `report`, `required_health_score_permille`, `max_degraded_count`, `require_zero_critical`, `required_active_subsystems`
+- gives: `report`
+
+### `gaia.check.mcu-image-pack`
+
+- takes: `store`, `bundle`, `max_total_flash_bytes`, `max_sram_bytes`, `max_psram_bytes`, `required_symbol_profiles`
+- gives: `report`
+
+### `gaia.check.mcu-latency-gate`
+
+- takes: `store`, `latency_report`, `max_frame_us`, `p99_frame_us`, `max_det_us`, `max_spike_ratio_x100`
+- gives: `report`
+
+### `gaia.check.mcu-link-health-gate`
+
+- takes: `store`, `receipt`, `max_rtt_us`, `max_loss_permille`, `require_zero_crc_errors`, `require_burst_ok`
+- gives: `report`
+
+### `gaia.check.mcu-max-latency-sla-gate`
+
+- takes: `store`, `report`, `required_compliance_permille`, `max_breach_count`, `max_consecutive_breach_streak`, `require_no_chronic_breach`
+- gives: `report`
+
+### `gaia.check.mcu-media-receipt-gate`
+
+- takes: `store`, `report`, `required_media_score_permille`, `required_active_stages`, `max_degraded_count`, `require_zero_critical_count`, `max_worst_total_max_us`, `max_total_crc_errors`, `max_total_underruns`
+- gives: `report`
+
+### `gaia.check.mcu-memory-headroom-gate`
+
+- takes: `store`, `receipt`, `max_sram_util_permille`, `max_psram_util_permille`, `max_stack_util_permille`, `max_heap_frag_permille`, `require_zero_oom_events`
+- gives: `report`
+
+### `gaia.check.mcu-node-executive-gate`
+
+- takes: `store`, `report`, `required_executive_score_permille`, `required_active_domains`, `max_degraded_domains`, `require_zero_blocked_domains`, `max_worst_latency_us`, `max_total_fault_events`
+- gives: `report`
+
+### `gaia.check.mcu-nvram-health-gate`
+
+- takes: `store`, `receipt`, `require_zero_corrupt`, `require_zero_wdt_starves`, `require_zero_thermal_critical`, `require_zero_ota_rollbacks`, `max_camera_fault_events`, `max_link_failover_events`
+- gives: `report`
+
+### `gaia.check.mcu-ops-health-gate`
+
+- takes: `store`, `report`, `required_ops_score_permille`, `required_active_monitors`, `max_degraded_count`, `require_zero_critical_count`, `max_throttle_level`, `max_total_brownouts`, `max_total_net_conflicts`
+- gives: `report`
+
+### `gaia.check.mcu-optics-gate`
+
+- takes: `store`, `receipt`, `sharpness_floor_x100`, `max_highlight_clip_permille`, `awb_gain_floor_q8`, `awb_gain_ceiling_q8`, `require_peaked`, `require_awb_settled`
+- gives: `report`
+
+### `gaia.check.mcu-ota-rollout-gate`
+
+- takes: `store`, `receipt`, `require_confirmed`, `require_zero_rollbacks`, `max_boot_attempts`
+- gives: `report`
+
+### `gaia.check.mcu-peripherals-health-gate`
+
+- takes: `store`, `report`, `required_peripherals_score_permille`, `required_active_monitors`, `max_degraded_count`, `require_zero_faulted_count`, `max_motion_blur_risk_permille`, `max_total_i2c_errors`, `max_worst_touch_p99_us`
+- gives: `report`
+
+### `gaia.check.mcu-power-rails-gate`
+
+- takes: `store`, `receipt`, `max_poe_utilization_permille`, `require_zero_faulted_rails`, `require_zero_brownouts`
+- gives: `report`
+
+### `gaia.check.mcu-quad-stability-gate`
+
+- takes: `store`, `receipt`, `max_jitter_px`, `max_skew_pct`, `max_pose_flips`, `max_drift_events`
+- gives: `report`
+
+### `gaia.check.mcu-relay-link-gate`
+
+- takes: `store`, `report`, `max_crc_err_rate_permille`, `max_drop_rate_permille`, `max_stale_sinks`, `max_tx_p99_us`, `require_healthy_or_lossy`
+- gives: `report`
+
+### `gaia.check.mcu-reliability-gate`
+
+- takes: `store`, `report`, `required_reliability_score_permille`, `required_active_monitors`, `max_degraded_count`, `require_zero_faulted_count`, `max_wear_permille`, `max_total_rollbacks`, `max_total_unexpected_resets`
+- gives: `report`
+
+### `gaia.check.mcu-stage-profiler-gate`
+
+- takes: `store`, `receipt`, `max_total_p99_us`, `max_total_max_us`, `max_spike_count`, `max_unaccounted_us`
+- gives: `report`
+
+### `gaia.check.mcu-thermal-power-gate`
+
+- takes: `store`, `receipt`, `max_temp_c_x10`, `max_power_mw`, `max_throttle_permille`, `require_zero_critical_entries`, `required_soak_duration_ms`
+- gives: `report`
+
+### `gaia.check.mcu-vision-budget-gate`
+
+- takes: `store`, `report`, `max_overrun_rate_permille`, `max_loop_utilization_permille`, `max_total_p99_us`, `max_total_max_us`, `require_on_budget_or_tight`
+- gives: `report`
+
+### `gaia.check.mcu-vision-compliance-gate`
+
+- takes: `store`, `report`, `required_vision_score_permille`, `required_active_checks`, `max_warn_count`, `require_zero_fail_count`
+- gives: `report`
+
+### `gaia.check.mcu-vision-pacing-gate`
+
+- takes: `store`, `report`, `require_locked`, `required_active_monitors`, `required_headroom_us`, `max_loop_us`, `max_det_us`, `max_spike_frame_count`, `forbid_back_off`
+- gives: `report`
+
+### `gaia.check.mcu-watchdog-gate`
+
+- takes: `store`, `receipt`, `require_zero_starvations`, `require_zero_hung_critical`, `max_critical_utilization_permille`, `required_soak_duration_ms`
+- gives: `report`
+
+### `gaia.check.mcu-work-scheduler-gate`
+
+- takes: `store`, `report`, `max_deadline_overrides`, `max_deferral_p99_frames`, `max_deferral_max_frames`, `max_job_ewma_cost_us`
+- gives: `report`
+
+### `gaia.check.memory-budget`
+
+- takes: `store`, `elf`, `regions_json`
+- gives: `report`, `summary`, `svg`
+
+### `gaia.check.nvs-pack`
+
+- takes: `store`, `nvs_bin`, `manifest`, `calib_dmca_bin`, `boot_dmbh_bin`
+- gives: `report`
+
+### `gaia.check.ota-apply-verify`
+
+- takes: `store`, `receipt`, `base_image`, `delta_patch`, `expected_image`, `delta_manifest`
+- gives: `report`
+
+### `gaia.check.ota-bundle`
+
+- takes: `store`, `bundle`, `expected_board`, `expected_target_triple`
+- gives: `report`
+
+### `gaia.check.ota-delta`
+
+- takes: `store`, `base`, `delta`, `expected_target`
+- gives: `report`
+
+### `gaia.check.ota-manifest`
+
+- takes: `store`, `tree`, `manifest`
+- gives: `report`
+
+### `gaia.check.ota-sector-diff`
+
+- takes: `store`, `bundle`, `base`, `target`
+- gives: `report`
+
+### `gaia.check.ota-verify-chain`
+
+- takes: `store`, `base_image`, `delta`, `target_image`, `target_manifest`, `base_version`, `target_version`, `require_version_bump`
+- gives: `report`, `summary`
+
+### `gaia.check.partition-plan`
+
+- takes: `store`, `plan`, `expected_flash_size_bytes`
+- gives: `report`
+
+### `gaia.check.partition-table`
+
+- takes: `store`, `bundle`, `expected_flash_size_bytes`, `require_ab_ota`
+- gives: `report`
+
+### `gaia.check.release-merkle-seal`
+
+- takes: `store`, `seal`, `names`, `artifacts0…`
+- gives: `report`
+
+### `gaia.check.release-verify`
+
+- takes: `store`, `release`, `signature`, `trusted`
+- gives: `report`
+
+### `gaia.check.sbom`
+
+- takes: `store`, `sbom`, `elf`, `source`, `lockfile_path`, `forbid_git_sources`, `require_registry_checksums`, `require_symbol_audit_pass`
+- gives: `report`
+
+### `gaia.check.stack-budget`
+
+- takes: `store`, `elf`, `max_function_stack_bytes`, `warn_function_stack_bytes`, `require_section`, `top_n`
+- gives: `report`, `summary`, `svg`
+
+### `gaia.check.symbol-audit`
+
+- takes: `store`, `elf`, `profiles`, `forbidden_prefixes`, `forbidden_exact`, `allowlist`
+- gives: `report`, `summary`
+
+### `gaia.check.web-bundle`
+
+- takes: `store`, `bundle`, `max_total_bytes`
+- gives: `report`
+
+### `gaia.firmware.bloat-diff`
+
+- takes: `store`, `baseline`, `candidate`, `max_flash_growth_bytes`, `max_ram_growth_bytes`, `fail_on_regression`, `top_n`
+- gives: `report`, `summary`, `svg`
+
+### `gaia.firmware.boot-health-pack`
+
+- takes: `store`, `app_image`, `initial_slot`, `max_boot_attempts`, `stable_frames_required`
+- gives: `blob`, `report`, `summary`
+
+### `gaia.firmware.calibration-bundle`
+
+- takes: `store`, `spec`
+- gives: `bundle`, `bin`, `manifest`, `const_rs`
+
+### `gaia.firmware.changelog`
+
+- takes: `store`, `baseline_matrix`, `candidate_matrix`, `release_tag`, `bloat_diff`, `baseline_sbom`, `candidate_sbom`, `bench_compare`, `policy_report`
+- gives: `report`, `summary`
+
+### `gaia.firmware.clip-bundle`
+
+- takes: `store`, `frames`, `name`, `width`, `height`, `fourcc`, `frame_count`, `fps_x10`
+- gives: `bundle`, `manifest`
+
+### `gaia.firmware.elf-image`
+
+- takes: `store`, `tree`, `elf`, `pad_byte`, `max_bytes`, `uf2_family_id`
+- gives: `bin`, `hex`, `uf2`, `srec`
+
+### `gaia.firmware.elf-strings-audit`
+
+- takes: `store`, `elf`, `forbid_host_paths`, `max_panic_strings`, `max_panic_bytes`, `forbidden_substrings`, `allowlist`, `min_string_len`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.firmware.espflash`
+
+- takes: `store`, `espflash`, `tree`, `elf`, `chip`, `flash_size`, `flash_mode`, `flash_freq`, `xtal_freq`, `min_chip_rev`, `skip_padding`, `ignore_app_descriptor`, `bootloader`, `partition_table`, `partition_table_offset`, `max_bytes`
+- gives: `image`
+
+### `gaia.firmware.flash-image-compose`
+
+- takes: `store`, `profile`, `bootloader`, `bootloader_offset`, `partition_table`, `table_offset`, `app`, `app_partition`, `data_names`, `flash_size_bytes`, `pad_to_flash_size`, `data_payloads0…`
+- gives: `bundle`, `image`, `manifest`, `summary`
+
+### `gaia.firmware.flash-manifest`
+
+- takes: `store`, `bundle`, `names`, `hints`, `images0…`
+- gives: `manifest`
+
+### `gaia.firmware.image-compose`
+
+- takes: `store`, `bootloader`, `bootloader_offset`, `partition_table`, `app`, `app_partition`, `data_names`, `flash_size_bytes`, `pad_to_flash_size`, `data_payloads0…`
+- gives: `image`, `manifest`
+
+### `gaia.firmware.image-inspect`
+
+- takes: `store`, `image`, `flash_size_bytes`
+- gives: `report`, `summary`, `svg`
+
+### `gaia.firmware.mcu-image-pack`
+
+- takes: `store`, `profile`, `elf`, `web_bundle`, `web_mode`, `total_flash_budget_bytes`, `app_flash_budget_bytes`, `web_flash_budget_bytes`, `sram_budget_bytes`, `psram_budget_bytes`, `symbol_profiles`, `fail_on_violation`
+- gives: `bundle`, `manifest`, `summary`
+
+### `gaia.firmware.memory-budget`
+
+- takes: `store`, `elf`, `regions_json`, `fail_on_violation`
+- gives: `report`, `summary`, `svg`
+
+### `gaia.firmware.nvs-pack`
+
+- takes: `store`, `calib_dmca_bin`, `kv_manifest`, `partition_size_bytes`, `boot_dmbh_bin`
+- gives: `bin`, `report`, `summary`
+
+### `gaia.firmware.ota-apply-verify`
+
+- takes: `store`, `base_image`, `delta_patch`, `expected_image`, `delta_manifest`
+- gives: `report`, `summary`
+
+### `gaia.firmware.ota-bundle`
+
+- takes: `store`, `image`, `board`, `target_triple`, `firmware_version`, `chunk_size`
+- gives: `bundle`, `manifest`
+
+### `gaia.firmware.ota-delta`
+
+- takes: `store`, `base`, `target`, `block_size`
+- gives: `delta`, `manifest`
+
+### `gaia.firmware.ota-header`
+
+- takes: `store`, `image`, `target_id`, `hw_rev_min`, `hw_rev_max`, `firmware_version`, `location`
+- gives: `image`, `header`
+
+### `gaia.firmware.ota-manifest`
+
+- takes: `store`, `bundle`, `names`, `default_version`, `default_chunk_size`, `hints`, `images0…`
+- gives: `manifest`
+
+### `gaia.firmware.ota-sector-diff`
+
+- takes: `store`, `base`, `target`, `sector_size`
+- gives: `bundle`, `patch`, `manifest`, `summary`
+
+### `gaia.firmware.ota-verify-chain`
+
+- takes: `store`, `base_image`, `delta`, `target_image`, `target_manifest`, `base_version`, `target_version`, `require_version_bump`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.firmware.partition-plan`
+
+- takes: `store`, `spec`, `flash_size_bytes`, `table_offset`
+- gives: `plan`, `bin`, `csv`, `manifest`
+
+### `gaia.firmware.partition-table`
+
+- takes: `store`, `profile`, `spec`, `flash_size_bytes`, `table_offset`
+- gives: `bundle`, `bin`, `manifest`, `summary`
+
+### `gaia.firmware.proof-archive-ingest`
+
+- takes: `store`, `archive`, `product`, `strict_manifest`
+- gives: `hardware_proof`, `soak_summary`, `bench_rows`
+
+### `gaia.firmware.proof-ingest`
+
+- takes: `store`, `bundle`, `subdir`, `product`, `strict_manifest`
+- gives: `hardware_proof`, `soak_summary`, `bench_rows`
+
+### `gaia.firmware.release-merkle-seal`
+
+- takes: `store`, `release_version`, `git_rev`, `names`, `artifacts0…`
+- gives: `report`, `summary`
+
+### `gaia.firmware.sbom`
+
+- takes: `store`, `product`, `firmware_version`, `source`, `lockfile_path`, `elf`, `target_triple`, `chip`, `flash_manifest`, `symbol_audit`
+- gives: `sbom`, `summary`
+
+### `gaia.firmware.section-map`
+
+- takes: `store`, `tree`, `elf`, `top_symbols`
+- gives: `report`, `summary`
+
+### `gaia.firmware.soak-summary`
+
+- takes: `store`, `capture`, `subdir`, `min_soak_duration_ms`, `max_heartbeat_gap_ms`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.firmware.stack-budget`
+
+- takes: `store`, `elf`, `max_function_stack_bytes`, `warn_function_stack_bytes`, `require_section`, `top_n`, `fail_on_violation`
+- gives: `report`, `summary`, `svg`
+
+### `gaia.firmware.symbol-audit`
+
+- takes: `store`, `elf`, `profiles`, `forbidden_prefixes`, `forbidden_exact`, `allowlist`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.firmware.web-bundle`
+
+- takes: `store`, `assets`, `subdir`, `max_total_bytes`, `prefer_gzip`, `spa_fallback`
+- gives: `bundle`, `assets_bin`, `manifest`, `index_rs`
+
+### `gaia.report.bench-compare`
+
+- takes: `store`, `product`, `baseline`, `candidate`, `baseline_label`, `candidate_label`, `board_specs`, `max_p99_regression_pct`, `max_fps_drop_pct`
+- gives: `report`, `summary`, `chart`
+
+### `gaia.report.bench-trend`
+
+- takes: `store`, `product`, `labels`, `max_p99_regression_pct`, `max_fps_drop_pct`, `snapshots0…`
+- gives: `report`, `summary`
+
+### `gaia.report.cargo-sbom`
+
+- takes: `store`, `tree`, `lockfile`
+- gives: `sbom`, `summary`
+
+### `gaia.report.firmware`
+
+- takes: `store`, `elf_report`, `image`, `target_triple`, `chip`, `flash_size`, `flash_mode`, `flash_freq`, `xtal_freq`
+- gives: `manifest`
+
+### `gaia.report.firmware-bundle`
+
+- takes: `store`, `product`, `names`, `manifests0…`
+- gives: `bundle`, `summary`
+
+### `gaia.report.firmware-release`
+
+- takes: `store`, `bundle`, `summary`, `verify`, `names`, `sbom`, `flash_manifest`, `ota_manifest`, `section_map`, `clip_bundle_manifest`, `elf_repro`, `web_bundle_manifest`, `image_inspect`, `image_inspect_svg`, `bloat_diff`, `bloat_diff_svg`, `symbol_audit`, `firmware_sbom`, `memory_budget`, `memory_budget_svg`, `stack_budget`, `stack_budget_svg`, `elf_strings_audit`, `images0…`
+- gives: `release`, `sha256sums`
+
+### `gaia.report.fleet-html`
+
+- takes: `store`, `fleet_matrix`, `policy_report`, `hardware_proof`, `bench_compare`, `bench_compare_svg`, `soak_summary`, `sha256sums`, `target_reports0…`
+- gives: `html`
+
+### `gaia.report.fleet-matrix`
+
+- takes: `store`, `release`, `fleet_budget`, `bench_trend`, `target_caps`, `section_maps0…`
+- gives: `report`, `summary`
+
+### `gaia.report.hardware-proof`
+
+- takes: `store`, `product`, `flash_manifest`, `bench_report`, `clip_manifest`, `elf_repro`, `anomaly_report`, `soak_summary`, `fail_on_violation`
+- gives: `report`, `summary`, `html`
+
+### `gaia.report.mcu-alert-gate`
+
+- takes: `store`, `alerts_json`, `product`, `require_healthy_for_production`, `require_zero_fatal`, `require_zero_critical`, `max_warning_count`, `forbidden_alert_mask`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-arch-audit-gate`
+
+- takes: `store`, `product`, `arch_audit`, `require_optimal`, `required_active_monitors`, `required_score_permille`, `required_bus_mode`, `required_flash_mhz`, `required_hot_iram_text_bytes`, `max_total_ext_spills`, `max_abs_heap_delta_bytes`, `max_imbalance_permille`, `max_xip_stall_p99_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-budget-diff`
+
+- takes: `store`, `baseline`, `candidate`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-calib-gate`
+
+- takes: `store`, `calibration_json`, `max_reproj_err_milli_px`, `max_fov_deg`, `max_focal_ratio_x100`
+- gives: `report`, `summary`, `blob`
+
+### `gaia.report.mcu-calib-session-gate`
+
+- takes: `store`, `calib_session_json`, `product`, `required_cells_covered`, `required_shots`, `require_all_scales`, `require_all_tilts`, `max_reprojection_rms_mpx`, `max_reprojection_max_mpx`, `require_converged`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-camera-integrity-gate`
+
+- takes: `store`, `product`, `telemetry`, `max_drop_rate_permille`, `max_crc_err_rate_permille`, `max_sof_skip_count`, `max_dma_underrun_count`, `max_jitter_p99_us`, `require_clean_or_degraded`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-clock-sync-gate`
+
+- takes: `store`, `clock_sync_json`, `product`, `require_locked`, `max_residual_p99_us`, `max_residual_us`, `max_rtt_p99_us`, `max_abs_drift_ppm_q8`, `max_trigger_skew_us`, `max_triggers_missed`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-compute-efficiency-gate`
+
+- takes: `store`, `product`, `compute_efficiency`, `require_optimal`, `required_active_monitors`, `required_score_permille`, `required_bus_mode`, `required_flash_mhz`, `max_xip_stall_us`, `max_core_util_p99_permille`, `max_imbalance_permille`, `max_barrier_wait_p99_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-core-balance-gate`
+
+- takes: `store`, `telemetry`, `product`, `max_imbalance_p99_permille`, `required_parallel_efficiency_permille`, `max_starved_peer_frames`, `max_saturated_frames`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-display-health-gate`
+
+- takes: `store`, `telemetry`, `product`, `max_underrun_count`, `max_vsync_timeout_count`, `max_vsync_wait_p99_us`, `max_redraw_p99_us`, `required_refresh_fps_x10`, `require_smooth_or_tearing_risk`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-display-subsystem-gate`
+
+- takes: `store`, `product`, `display_subsystem`, `require_clean`, `required_active_monitors`, `required_score_permille`, `max_total_underruns`, `max_total_tear_events`, `max_commit_or_wait_p99_us`, `required_spi_overlap_permille`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-dma-contention-gate`
+
+- takes: `store`, `telemetry`, `product`, `max_bus_util_p99_permille`, `max_stall_p99_us`, `max_stall_max_us`, `require_zero_underruns`, `require_zero_timeouts`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-exposure-gate`
+
+- takes: `store`, `telemetry`, `product`, `max_exposure_p99_us`, `max_exposure_max_us`, `max_budget_exceeded_frames`, `max_clipped_frames`, `require_zero_fault_frames`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-fleet-beacons-gate`
+
+- takes: `store`, `telemetry`, `product`, `required_online_nodes`, `required_fleet_health_score_permille`, `max_worst_loop_max_us`, `max_worst_det_max_us`, `require_zero_critical_nodes`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-fleet-executive-gate`
+
+- takes: `store`, `product`, `telemetry`, `required_ready_nodes`, `required_fleet_score_permille`, `max_degraded_nodes`, `require_zero_blocked_nodes`, `max_stale_nodes`, `max_worst_latency_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-fleet-manifest`
+
+- takes: `store`, `product`, `release_version`, `git_rev`, `targets`, `max_frame_us`, `max_det_us`, `fail_on_violation`, `artifacts0…`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-fleet-peers-gate`
+
+- takes: `store`, `fleet_peers_json`, `product`, `required_online_peers`, `max_degraded_peers`, `require_coordinator`, `max_rtt_p99_us`, `max_rtt_max_us`, `max_temp_c_x10`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-frame-budget-gate`
+
+- takes: `store`, `frame_budget_json`, `product`, `max_detect_us`, `max_total_us`, `max_overrun_permille`, `require_healthy_camera`, `require_zero_active_faults`, `max_recovery_attempts`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-frame-pacer-gate`
+
+- takes: `store`, `frame_pacer_json`, `product`, `required_on_time_permille`, `max_severe_slip_frames`, `max_vsync_timeout_count`, `max_underrun_count`, `max_frame_period_max_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-full-fleet-health-gate`
+
+- takes: `store`, `product`, `full_fleet_health`, `required_fleet_full_score_permille`, `required_total_nodes`, `required_union_active_domains`, `max_degraded_nodes`, `require_zero_faulted_nodes`, `max_stale_nodes`, `max_total_fleet_faults`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-full-node-health-gate`
+
+- takes: `store`, `product`, `full_node_health`, `required_full_score_permille`, `required_active_domains`, `required_domain_score_permille`, `max_degraded_count`, `require_zero_faulted_count`, `max_total_faults`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-health-rollup-gate`
+
+- takes: `store`, `telemetry`, `product`, `required_health_score_permille`, `max_degraded_count`, `require_zero_critical`, `required_active_subsystems`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-latency-gate`
+
+- takes: `store`, `product`, `metrics_report`, `max_frame_us`, `p99_frame_us`, `max_det_us`, `max_spike_ratio_x100`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-link-health-gate`
+
+- takes: `store`, `link_health_json`, `product`, `max_rtt_us`, `max_loss_permille`, `require_zero_crc_errors`, `require_burst_ok`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-max-latency-sla-gate`
+
+- takes: `store`, `telemetry`, `product`, `required_compliance_permille`, `max_breach_count`, `max_consecutive_breach_streak`, `require_no_chronic_breach`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-media-receipt-gate`
+
+- takes: `store`, `telemetry`, `product`, `required_media_score_permille`, `required_active_stages`, `max_degraded_count`, `require_zero_critical_count`, `max_worst_total_max_us`, `max_total_crc_errors`, `max_total_underruns`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-memory-headroom-gate`
+
+- takes: `store`, `memory_headroom_json`, `product`, `max_sram_util_permille`, `max_psram_util_permille`, `max_stack_util_permille`, `max_heap_frag_permille`, `require_zero_oom_events`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-node-executive-gate`
+
+- takes: `store`, `product`, `telemetry`, `required_executive_score_permille`, `required_active_domains`, `max_degraded_domains`, `require_zero_blocked_domains`, `max_worst_latency_us`, `max_total_fault_events`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-nvram-health-gate`
+
+- takes: `store`, `nvram_health_json`, `product`, `require_zero_corrupt`, `require_zero_wdt_starves`, `require_zero_thermal_critical`, `require_zero_ota_rollbacks`, `max_camera_fault_events`, `max_link_failover_events`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-ops-health-gate`
+
+- takes: `store`, `product`, `ops_health`, `required_ops_score_permille`, `required_active_monitors`, `max_degraded_count`, `require_zero_critical_count`, `max_throttle_level`, `max_total_brownouts`, `max_total_net_conflicts`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-optics-gate`
+
+- takes: `store`, `optics_json`, `product`, `sharpness_floor_x100`, `max_highlight_clip_permille`, `awb_gain_floor_q8`, `awb_gain_ceiling_q8`, `require_peaked`, `require_awb_settled`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-ota-rollout-gate`
+
+- takes: `store`, `ota_rollout_json`, `product`, `require_confirmed`, `require_zero_rollbacks`, `max_boot_attempts`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-peripherals-health-gate`
+
+- takes: `store`, `product`, `peripherals_health`, `required_peripherals_score_permille`, `required_active_monitors`, `max_degraded_count`, `require_zero_faulted_count`, `max_motion_blur_risk_permille`, `max_total_i2c_errors`, `max_worst_touch_p99_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-power-rails-gate`
+
+- takes: `store`, `power_rails_json`, `product`, `max_poe_utilization_permille`, `require_zero_faulted_rails`, `require_zero_brownouts`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-quad-stability-gate`
+
+- takes: `store`, `product`, `stability_json`, `max_jitter_px`, `max_skew_pct`, `max_pose_flips`, `max_drift_events`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-relay-link-gate`
+
+- takes: `store`, `product`, `telemetry`, `max_crc_err_rate_permille`, `max_drop_rate_permille`, `max_stale_sinks`, `max_tx_p99_us`, `require_healthy_or_lossy`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-reliability-gate`
+
+- takes: `store`, `product`, `reliability`, `required_reliability_score_permille`, `required_active_monitors`, `max_degraded_count`, `require_zero_faulted_count`, `max_wear_permille`, `max_total_rollbacks`, `max_total_unexpected_resets`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-stage-profiler-gate`
+
+- takes: `store`, `stage_profiler_json`, `product`, `max_total_p99_us`, `max_total_max_us`, `max_spike_count`, `max_unaccounted_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-thermal-power-gate`
+
+- takes: `store`, `thermal_power_json`, `product`, `max_temp_c_x10`, `max_power_mw`, `max_throttle_permille`, `require_zero_critical_entries`, `required_soak_duration_ms`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-vision-budget-gate`
+
+- takes: `store`, `telemetry`, `product`, `max_overrun_rate_permille`, `max_loop_utilization_permille`, `max_total_p99_us`, `max_total_max_us`, `require_on_budget_or_tight`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-vision-compliance-gate`
+
+- takes: `store`, `telemetry`, `product`, `required_vision_score_permille`, `required_active_checks`, `max_warn_count`, `require_zero_fail_count`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-vision-pacing-gate`
+
+- takes: `store`, `product`, `vision_pacing`, `require_locked`, `required_active_monitors`, `required_headroom_us`, `max_loop_us`, `max_det_us`, `max_spike_frame_count`, `forbid_back_off`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-watchdog-gate`
+
+- takes: `store`, `watchdog_json`, `product`, `require_zero_starvations`, `require_zero_hung_critical`, `max_critical_utilization_permille`, `required_soak_duration_ms`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.mcu-work-scheduler-gate`
+
+- takes: `store`, `telemetry`, `product`, `max_deadline_overrides`, `max_deferral_p99_frames`, `max_deferral_max_frames`, `max_job_ewma_cost_us`, `fail_on_violation`
+- gives: `report`, `summary`
+
+### `gaia.report.release-diff`
+
+- takes: `store`, `baseline`, `current`
+- gives: `diff`, `summary`, `deltas`
+
+### `gaia.report.release-html`
+
+- takes: `store`, `release`, `policy_report`, `fleet_budget`, `section_map`, `bench_trend`, `clip_bundle_manifest`, `elf_repro`, `bench_compare_svg`, `hardware_proof`, `soak_summary`, `web_bundle_manifest`, `image_inspect`, `image_inspect_svg`, `bloat_diff`, `bloat_diff_svg`, `symbol_audit`, `partition_table`, `mcu_image_pack`, `flash_image_compose`, `ota_sector_diff`, `mcu_budget_diff`, `mcu_latency_gate`, `ota_apply_verify`, `mcu_calib_gate`, `nvs_pack`, `mcu_fleet_manifest`, `release_merkle_seal`, `mcu_quad_stability_gate`, `boot_health_pack`, `mcu_link_health_gate`, `mcu_optics_gate`, `mcu_clock_sync_gate`, `mcu_frame_budget_gate`, `mcu_ota_rollout_gate`, `mcu_watchdog_gate`, `mcu_thermal_power_gate`, `mcu_nvram_health_gate`, `mcu_alert_gate`, `mcu_calib_session_gate`, `mcu_power_rails_gate`, `mcu_fleet_peers_gate`, `mcu_stage_profiler_gate`, `mcu_frame_pacer_gate`, `mcu_memory_headroom_gate`, `mcu_exposure_gate`, `mcu_max_latency_sla_gate`, `mcu_core_balance_gate`, `mcu_dma_contention_gate`, `mcu_health_rollup_gate`, `mcu_work_scheduler_gate`, `mcu_fleet_beacons_gate`, `mcu_vision_compliance_gate`, `mcu_vision_budget_gate`, `mcu_camera_integrity_gate`, `mcu_relay_link_gate`, `mcu_display_health_gate`, `mcu_media_receipt_gate`, `mcu_node_executive_gate`, `mcu_fleet_executive_gate`, `mcu_ops_health_gate`, `mcu_reliability_gate`, `mcu_peripherals_health_gate`, `mcu_full_node_health_gate`, `mcu_full_fleet_health_gate`, `mcu_vision_pacing_gate`, `mcu_compute_efficiency_gate`, `mcu_display_subsystem_gate`, `mcu_arch_audit_gate`
+- gives: `html`
+
+### `gaia.report.sbom-diff`
+
+- takes: `store`, `baseline`, `current`, `fail_on_new_git_deps`, `fail_on_added_crates`
+- gives: `diff`, `summary`
+
+### `gaia.size.diff`
+
+- takes: `store`, `baseline`, `current`, `max_flash_regression_bytes`, `max_ram_regression_bytes`, `top_symbols`
+- gives: `diff`, `summary`
+
+### `gaia.size.elf`
+
+- takes: `store`, `tree`, `elf`, `target_triple`, `expected_float_abi`, `forbid_symbols`, `section_caps`, `max_flash_bytes`, `max_ram_bytes`, `top_symbols`
+- gives: `report`, `summary`
+
+### `gaia.size.fleet-diff`
+
+- takes: `store`, `baseline`, `current`, `max_total_flash_regression_bytes`, `max_total_ram_regression_bytes`, `max_image_flash_regression_bytes`
+- gives: `diff`, `summary`
+
+### `gaia.verify.key`
+
+- takes: `store`, `artifact`, `signature`, `trusted`
+- gives: `artifact`
