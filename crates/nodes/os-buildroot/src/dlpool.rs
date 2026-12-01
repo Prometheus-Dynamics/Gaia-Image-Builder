@@ -46,7 +46,7 @@ pub(crate) fn wanted(src: &Path) -> io::Result<Wanted> {
     let mut wanted = Wanted::default();
     let mut dirs = vec![src.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in fs::read_dir(&dir).map_err(|e| at(e, "read", &dir, &dir))? {
             let entry = entry?;
             let kind = entry.file_type()?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -169,7 +169,9 @@ fn put(from: &Path, to: &Path) -> io::Result<bool> {
     match fs::hard_link(from, to) {
         Ok(()) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) if e.kind() != io::ErrorKind::CrossesDevices => return Err(e),
+        Err(e) if e.kind() != io::ErrorKind::CrossesDevices => {
+            return Err(at(e, "link", from, to));
+        }
         Err(_) => {}
     }
     let name = to
@@ -179,10 +181,10 @@ fn put(from: &Path, to: &Path) -> io::Result<bool> {
     static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temp: PathBuf = to.with_file_name(format!(".{name}.{}.{copy}", std::process::id()));
-    gaia_store::copy_file(from, &temp)?;
+    gaia_store::copy_file(from, &temp).map_err(|e| at(e, "copy", from, &temp))?;
     match fs::hard_link(&temp, to) {
         Ok(()) => {
-            fs::remove_file(&temp)?;
+            fs::remove_file(&temp).map_err(|e| at(e, "remove", &temp, &temp))?;
             Ok(true)
         }
         Err(e) => {
@@ -190,10 +192,21 @@ fn put(from: &Path, to: &Path) -> io::Result<bool> {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 Ok(false)
             } else {
-                Err(e)
+                Err(at(e, "link", &temp, to))
             }
         }
     }
+}
+
+/// `e`, saying what was being done to which file: a pool pass's error is
+/// otherwise reported by the pool's path alone, whichever file it was.
+fn at(e: io::Error, doing: &str, from: &Path, to: &Path) -> io::Error {
+    let what = if from == to {
+        format!("{doing} {}", from.display())
+    } else {
+        format!("{doing} {} to {}", from.display(), to.display())
+    };
+    io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
 /// Before a step's makes: what the download directory has that the pool
@@ -595,5 +608,27 @@ mod tests {
             )
         );
         assert!(Mismatches::default().named().is_none());
+    }
+
+    /// A pool pass's error says which file and what was being done to it:
+    /// the step reports it under the pool's path, which alone named no file.
+    #[test]
+    fn a_pool_error_names_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (from, to) = (dir.path().join("gone"), dir.path().join("pool-file"));
+        let e = put(&from, &to).expect_err("no source");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(
+            e.to_string()
+                .starts_with(&format!("link {} to {}: ", from.display(), to.display())),
+            "{e}"
+        );
+        let src = dir.path().join("no-buildroot");
+        let e = wanted(&src).expect_err("no tree");
+        assert!(
+            e.to_string()
+                .starts_with(&format!("read {}: ", src.display())),
+            "{e}"
+        );
     }
 }
