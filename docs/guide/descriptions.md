@@ -225,5 +225,5 @@ cpu_count = 4
 
 ```console fails
 $ gaia validate typo/board.toml
-gaia: typo/board.toml:7: target.cpu_count: unknown key; the keys here are arch, cpu, os
+gaia: typo/board.toml:7: target.cpu_count: unknown key; the keys here are arch, cpu, os, triple
 ```
