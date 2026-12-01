@@ -520,7 +520,10 @@ without the symbolic links that led to them.
 
 Gives a root without the toolchain runtime libraries that no ELF file
 needs. The list is fixed, plus the libraries a product names, and the
-step gives a report of what it removed and what it kept.
+step gives a report of what it removed and what it kept. The native
+libraries inside each `.jar` count as ELF files when they are built for
+the root's architecture, and the report names the jar and member that
+keep a library (`needed by opt/app/app.jar!linux/arm64/libjni.so`).
 
 - takes: `store`, `tree`, `extra`, `keep`
 - gives: `tree`, `report`

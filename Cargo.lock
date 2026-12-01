@@ -1308,6 +1308,7 @@ dependencies = [
  "daedalus-cpu-author",
  "daedalus-registry",
  "daedalus-types",
+ "flate2",
  "gaia-step",
  "gaia-store",
  "gaia-types",

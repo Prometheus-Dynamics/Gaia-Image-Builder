@@ -11,13 +11,15 @@
 //!   unused libraries (and the symlinks that led to them).
 //! - **`gaia.strip.runtime-libs`**: a root without the toolchain runtime
 //!   libraries (a fixed list, and the libraries a product names) that no ELF
-//!   file in it needs, with a report of each removed and kept. What an image
+//!   file in it needs (a jar's native libraries included), with a report of
+//!   each removed and kept. What an image
 //!   with an OS is made from goes through it.
 //!
 //! Only what the tree holds is read. Nothing is looked up on the build host,
 //! and nothing is run except the strip tool.
 
 mod elf;
+mod jar;
 mod libs;
 pub mod runtime;
 mod strip;

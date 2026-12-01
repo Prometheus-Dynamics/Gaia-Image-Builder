@@ -23,7 +23,11 @@
 //!
 //! A listed library is removed when no ELF file left in the root has it in
 //! its `DT_NEEDED`: every ELF counts, a program, a library or a plugin,
-//! wherever it is. That is decided in rounds until nothing more goes, so a
+//! wherever it is, and so does each native library inside a `.jar` (a JNI
+//! library a Java program unpacks and loads at run time) built for an
+//! architecture of the root's ELF files; the report names such a needer
+//! `<jar>!<member>`. A jar that cannot be read keeps every listed library,
+//! and the report says why. That is decided in rounds until nothing more goes, so a
 //! listed library that only another removed one needed goes too. The product
 //! can `keep` a runtime by name, with its reason, when something loads it by
 //! name.
@@ -31,7 +35,7 @@
 //! The report says each library removed, why, its files and their bytes, each
 //! one that stays and what needs it, and the bytes saved.
 //!
-//! Known limits, both on the side of keeping:
+//! Known limits, on the side of keeping unless said:
 //!
 //! - Two listed libraries that need each other, and that nothing else needs,
 //!   both stay: each has an ELF left in the root that needs it, in every
@@ -42,8 +46,13 @@
 //!   library kept somewhere else is not found: it is neither removed nor
 //!   counted, and a list that names it fails as "the root has no" such
 //!   library.
+//! - A jar's members are read when their name is a shared library's
+//!   (`*.so`, `*.so.*`), and a jar inside a jar is not opened: a native under
+//!   another name, or in a nested jar, is not counted (on the side of
+//!   removing).
 
 use crate::elf::{self, Elf};
+use crate::jar;
 use crate::tree::{self, Kind};
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -142,7 +151,7 @@ pub fn runtime_libs(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let key = KeyBuilder::new(ID, 1)
+    let key = KeyBuilder::new(ID, 2)
         .input("tree", object.digest)
         .config("extra", show(&extra))
         .config("keep", show(&keep))
@@ -223,6 +232,7 @@ fn plan(root: &Path, extra: &[Named], keep: &[Named]) -> Result<Plan, String> {
     // Each ELF file's needed names, and each library's files by its name.
     let mut elfs: BTreeMap<String, Elf> = BTreeMap::new();
     let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
+    let mut jars: Vec<(String, Vec<u8>)> = Vec::new();
     for (relative, kind) in &entries {
         if *kind != Kind::File {
             continue;
@@ -232,6 +242,33 @@ fn plan(root: &Path, extra: &[Named], keep: &[Named]) -> Result<Plan, String> {
         sizes.insert(relative.clone(), bytes.len() as u64);
         if let Some(elf) = elf::parse(&bytes).map_err(|e| format!("{relative}: {e}"))? {
             elfs.insert(relative.clone(), elf);
+        } else if relative.ends_with(".jar") {
+            jars.push((relative.clone(), bytes));
+        }
+    }
+    // A jar's natives for the root's architectures need as a file does:
+    // `<jar>!<member>`. A jar that cannot be read keeps every listed library.
+    let machines: BTreeSet<u16> = elfs.values().map(|elf| elf.machine).collect();
+    let mut unread: Option<String> = None;
+    for (relative, bytes) in jars {
+        let members = match jar::libraries(&bytes) {
+            Ok(members) => members,
+            Err(e) => {
+                unread.get_or_insert(format!("{relative} (a jar that could not be read: {e})"));
+                continue;
+            }
+        };
+        for (member, contents) in members {
+            let path = format!("{relative}!{member}");
+            match elf::parse(&contents) {
+                Ok(Some(elf)) if machines.contains(&elf.machine) => {
+                    elfs.insert(path, elf);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    unread.get_or_insert(format!("{path} (could not be read: {e})"));
+                }
+            }
         }
     }
     // The listed libraries, in name order, with why each is listed.
@@ -295,6 +332,9 @@ fn plan(root: &Path, extra: &[Named], keep: &[Named]) -> Result<Plan, String> {
     let mut removed: BTreeSet<String> = BTreeSet::new();
     let needer = |lib: &str, removed: &BTreeSet<String>| -> Option<String> {
         let names = names_of(lib);
+        if let Some(why) = &unread {
+            return Some(why.clone());
+        }
         let own: BTreeSet<&String> = files[lib].iter().copied().collect();
         elfs.iter()
             .filter(|(path, _)| !removed.contains(*path) && !own.contains(path))

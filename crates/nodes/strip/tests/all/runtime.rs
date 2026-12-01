@@ -316,3 +316,127 @@ fn a_list_that_names_what_is_not_there_or_not_allowed_fails_by_name() {
         assert!(error.contains(says), "{says}: {error}");
     }
 }
+
+/// A zip of `members`, stored: the shape of a jar.
+fn jar(members: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    let le16 = |n: usize| (n as u16).to_le_bytes();
+    let le32 = |n: usize| (n as u32).to_le_bytes();
+    for (name, data) in members {
+        let offset = out.len();
+        out.extend(0x0403_4b50u32.to_le_bytes());
+        out.extend([20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend(le32(data.len()));
+        out.extend(le32(data.len()));
+        out.extend(le16(name.len()));
+        out.extend([0, 0]);
+        out.extend(name.as_bytes());
+        out.extend(data);
+        central.extend(0x0201_4b50u32.to_le_bytes());
+        central.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        central.extend(le32(data.len()));
+        central.extend(le32(data.len()));
+        central.extend(le16(name.len()));
+        central.extend([0; 12]);
+        central.extend(le32(offset));
+        central.extend(name.as_bytes());
+    }
+    let at = out.len();
+    out.extend(&central);
+    out.extend(0x0605_4b50u32.to_le_bytes());
+    out.extend([0; 4]);
+    out.extend(le16(members.len()));
+    out.extend(le16(members.len()));
+    out.extend(le32(central.len()));
+    out.extend(le32(at));
+    out.extend([0, 0]);
+    out
+}
+
+#[test]
+fn a_jars_native_for_the_roots_architecture_keeps_what_it_needs() {
+    let Some(cc) = cc() else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The natives, built apart: one for the root's architecture that needs
+    // libstdc++, one for another architecture that needs libgfortran.
+    let natives = dir.path().join("natives");
+    library(
+        &cc,
+        &natives,
+        "libstdc++.so.6",
+        "libstdc++.so.6",
+        "cxx",
+        &[],
+    );
+    library(
+        &cc,
+        &natives,
+        "libgfortran.so.5",
+        "libgfortran.so.5",
+        "fortran",
+        &[],
+    );
+    library(
+        &cc,
+        &natives,
+        "libjni.so",
+        "libjni.so",
+        "jni",
+        &["libstdc++.so.6"],
+    );
+    library(
+        &cc,
+        &natives,
+        "libforeign.so",
+        "libforeign.so",
+        "foreign",
+        &["libgfortran.so.5"],
+    );
+    let read = |name: &str| std::fs::read(natives.join("tree/usr/lib").join(name)).expect("read");
+    let mut foreign = read("libforeign.so");
+    let machine = u16::from_le_bytes([foreign[18], foreign[19]]);
+    let other: u16 = if machine == 183 { 62 } else { 183 };
+    foreign[18..20].copy_from_slice(&other.to_le_bytes());
+    let app = dir.path().join("tree/opt/app");
+    std::fs::create_dir_all(&app).expect("mkdir");
+    std::fs::write(
+        app.join("app.jar"),
+        jar(&[
+            ("org/app/Main.class", b"\xca\xfe\xba\xbe".to_vec()),
+            ("linux/host/libjni.so", read("libjni.so")),
+            ("linux/other/libforeign.so", foreign),
+        ]),
+    )
+    .expect("jar");
+    let (store, tree) = root(&cc, dir.path(), &[]);
+    let extra = [("libgpiodcxx", "nothing here uses the C++ binding")];
+    let (out, _, report) = pruned(&store, &tree, &extra, &[]).expect("prunes");
+    println!("{report}");
+    // Without the jar only the C++ binding needed libstdc++; the jar's
+    // native keeps it, named by jar and member.
+    assert!(has(&out, "libstdc++.so.6.0.34") && has(&out, "libstdc++.so.6"));
+    assert!(
+        report.contains("kept    libstdc++: needed by opt/app/app.jar!linux/host/libjni.so\n"),
+        "{report}"
+    );
+    // A native for another architecture is never loaded here.
+    assert!(!has(&out, "libgfortran.so.5.0.0"), "{report}");
+
+    // A jar that cannot be read keeps every listed library, and says why.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = dir.path().join("tree/opt/app");
+    std::fs::create_dir_all(&app).expect("mkdir");
+    std::fs::write(app.join("broken.jar"), b"not a zip").expect("jar");
+    let (store, tree) = root(&cc, dir.path(), &[]);
+    let (out, _, report) = pruned(&store, &tree, &[], &[]).expect("prunes");
+    println!("{report}");
+    assert!(has(&out, "libgfortran.so.5.0.0") && has(&out, "libgomp.so.1.0.0"));
+    assert!(
+        report.contains(
+            "kept    libgfortran: needed by opt/app/broken.jar (a jar that could not be read: not a zip: no end of central directory)\n"
+        ),
+        "{report}"
+    );
+}
