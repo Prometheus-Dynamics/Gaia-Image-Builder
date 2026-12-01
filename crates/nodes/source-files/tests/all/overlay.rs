@@ -257,3 +257,34 @@ fn a_keep_list_takes_comments_and_refuses_paths_outside_or_nothing() {
         .expect_err("empty");
     assert!(err.contains("the keep list names no file"), "{err}");
 }
+
+/// A kept file keeps its mode: a script the build runs directly stays
+/// executable, over the source's plain file of the same name.
+#[test]
+fn a_kept_file_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let uboot = f.tree("u-boot", &[("arch/riscv/cpu/k230/ddr.sh", "old\n")], &[]);
+    let sdk_dir = f.root.join("sdk");
+    write(&sdk_dir.join("arch/riscv/cpu/k230/ddr.sh"), "#!/bin/sh\n");
+    write(&sdk_dir.join("arch/riscv/cpu/k230/ddr.c"), "c\n");
+    let script = sdk_dir.join("arch/riscv/cpu/k230/ddr.sh");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let store = Store::open(&f.store).expect("store");
+    let sdk = Tree {
+        object: store.put_tree(&sdk_dir).expect("put").into(),
+        entries: Vec::new(),
+    };
+    let out = f
+        .overlaid(&uboot, &sdk, "", "arch/riscv/cpu/**\n")
+        .expect("overlays");
+    let mode = |p: &str| {
+        std::fs::metadata(out.join(p))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    assert_eq!(mode("arch/riscv/cpu/k230/ddr.sh"), 0o755);
+    assert_eq!(mode("arch/riscv/cpu/k230/ddr.c"), 0o644);
+}

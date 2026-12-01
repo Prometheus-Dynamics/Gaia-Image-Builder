@@ -43,8 +43,10 @@ include/configs/k230d.h
 The kept files are copied over the source, each at its path relative to
 `path`, replacing what is there, before the board's patches apply:
 source, then overlay, then patches (the board's, then Gaia's own), then
-the config fragments. Nothing else of the overlay is used. A link is kept
-as a link; directories are made as needed. A line that matches no file
+the config fragments. Nothing else of the overlay is used. A file keeps its
+mode (a git source's file is 0755 when git marks it executable, so a
+script the build runs directly stays runnable); a link is kept as a link;
+directories are made as needed. A line that matches no file
 fails the build, naming its line number, so a list that went stale with a
 new SDK says so instead of taking nothing; a kept file where the source
 has a directory fails too.
