@@ -62,7 +62,7 @@ pub fn os_buildroot_sources(
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |why: String| StepError::body(NAME, why);
     let mut prepared = prepare_plan(&store, &source, os, &inputs, host).map_err(fail)?;
-    let mode = crate::patches::mode_from_env().map_err(fail)?;
+    let mode = crate::patches::mode_of(host).map_err(fail)?;
     crate::patches::apply_to(&store, cx, &mut prepared, mode)?;
     let key = prepared.key(NAME, KEY_VERSION, os, host).finish();
     let made = Step::new(&store, cx, NAME, key)

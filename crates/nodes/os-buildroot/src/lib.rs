@@ -557,7 +557,7 @@ pub fn build_os(
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |why: String| StepError::body(NAME, why);
     let mut prepared = prepare(&store, &source, config, inputs, host).map_err(fail)?;
-    let mode = patches::mode_from_env().map_err(fail)?;
+    let mode = patches::mode_of(host).map_err(fail)?;
     patches::apply_to(&store, cx, &mut prepared, mode)?;
     let (seed_dir, seed_digest) = in_store(&store, seed, "the host tools").map_err(fail)?;
     let key = step_key(&prepared, config, host, seed_digest);
@@ -1654,6 +1654,7 @@ mod toolchain_tests {
             dev_reuse: String::new(),
             bwrap: String::new(),
             locked: false,
+            patches: String::new(),
             ccache_dir: String::new(),
             mirror: String::new(),
         }
@@ -1753,6 +1754,7 @@ mod bound_tests {
             dev_reuse: String::new(),
             bwrap: String::new(),
             locked: false,
+            patches: String::new(),
         }
     }
 

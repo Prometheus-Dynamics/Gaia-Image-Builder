@@ -146,6 +146,7 @@ fn host() -> BuildrootHost {
             .unwrap_or_default()
             .into(),
         locked: false,
+        patches: String::new(),
     }
 }
 

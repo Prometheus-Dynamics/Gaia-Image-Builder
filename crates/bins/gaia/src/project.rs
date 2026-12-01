@@ -571,6 +571,7 @@ fn buildroot_host(
         dev_reuse: String::new(),
         bwrap: found("bwrap").unwrap_or_default(),
         locked: false,
+        patches: std::env::var("GAIA_BUILDROOT_PATCHES").unwrap_or_default(),
     })
 }
 

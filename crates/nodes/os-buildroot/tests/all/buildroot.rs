@@ -204,6 +204,7 @@ fn a_minimal_aarch64_buildroot_build_and_its_rebuilds() {
             .unwrap_or_default()
             .into(),
         locked: false,
+        patches: String::new(),
     };
     let dir = tempfile::tempdir().expect("tempdir");
     let store_dir = dir.path().join("store");
@@ -336,6 +337,7 @@ fn the_fakeroot_stages_work_reaches_the_root_filesystem() {
             .unwrap_or_default()
             .into(),
         locked: false,
+        patches: String::new(),
     };
     let dir = tempfile::tempdir().expect("tempdir");
     let users = dir.path().join("users.table");
@@ -577,6 +579,7 @@ fn a_new_store_takes_its_downloads_from_the_pool() {
             .unwrap_or_default()
             .into(),
         locked: false,
+        patches: String::new(),
     };
     // The toolchain a product's download directory commonly holds, as in
     // the fakeroot test.

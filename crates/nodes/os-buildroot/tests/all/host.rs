@@ -140,6 +140,7 @@ impl Fixture {
             dev_reuse: String::new(),
             bwrap: self.bwrap.clone(),
             locked: false,
+            patches: "off".into(),
         }
     }
 

@@ -83,6 +83,13 @@ pub struct BuildrootHost {
     /// input; in no key, as the files are the config's.
     #[serde(default)]
     pub locked: bool,
+    /// What `GAIA_BUILDROOT_PATCHES` says of Gaia's own Buildroot patches:
+    /// empty or `on` applies the ones made for the source's version, `off`
+    /// builds the upstream source (for debugging, and for a stand-in
+    /// Buildroot in a test); anything else fails the step. Not in a key
+    /// itself: the patches' key entry says which.
+    #[serde(default)]
+    pub patches: String,
 }
 
 /// A package Buildroot builds from one of the input trees instead of

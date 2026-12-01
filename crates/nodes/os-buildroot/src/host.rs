@@ -143,7 +143,7 @@ pub fn build_plan(
     let store = Store::open(store).map_err(StepError::store(PLAN))?;
     let mut prepared = prepare_plan(&store, &source, config, inputs, host)
         .map_err(|why| StepError::body(PLAN, why))?;
-    let mode = crate::patches::mode_from_env().map_err(|why| StepError::body(PLAN, why))?;
+    let mode = crate::patches::mode_of(host).map_err(|why| StepError::body(PLAN, why))?;
     crate::patches::apply_to(&store, cx, &mut prepared, mode)?;
     let plan_key = prepared.key(PLAN, KEY_VERSION, config, host).finish();
     let planned = Step::new(&store, cx, PLAN, plan_key)
@@ -178,7 +178,7 @@ pub fn build_host(
     // trees. The others are at their placeholder paths, as in the plan.
     let mut prepared = prepare_given(&store, &source, config, &config.host_inputs(), inputs, host)
         .map_err(|why| StepError::body(NAME, why))?;
-    let mode = crate::patches::mode_from_env().map_err(|why| StepError::body(NAME, why))?;
+    let mode = crate::patches::mode_of(host).map_err(|why| StepError::body(NAME, why))?;
     crate::patches::apply_to(&store, cx, &mut prepared, mode)?;
 
     // What Buildroot would build for the host, and with what: the plan

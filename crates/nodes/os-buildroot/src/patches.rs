@@ -202,9 +202,9 @@ pub(crate) fn mode(value: Option<&str>) -> Result<Mode, String> {
     }
 }
 
-/// The mode the process's environment asks for.
-pub(crate) fn mode_from_env() -> Result<Mode, String> {
-    mode(std::env::var(ENV).ok().as_deref())
+/// The mode `host` asks for: what the command read from [`ENV`].
+pub(crate) fn mode_of(host: &gaia_types::BuildrootHost) -> Result<Mode, String> {
+    mode(Some(host.patches.as_str()))
 }
 
 /// A patched source: the tree in the store, and the names of the patches

@@ -813,6 +813,7 @@ t%:
             dev_reuse: String::new(),
             bwrap: BWRAP.into(),
             locked: false,
+            patches: String::new(),
         };
         let slot = pool.admit(&|| false).expect("a slot");
         let make = build_make(&out, &slot, pool.jobs, "all");
@@ -1405,6 +1406,7 @@ a% b%:
             dev_reuse: String::new(),
             bwrap: String::new(),
             locked: false,
+            patches: String::new(),
         };
         let store = gaia_step::Store::open(dir.path().join("store")).expect("store");
         let cx = gaia_step::Ctx::new();
