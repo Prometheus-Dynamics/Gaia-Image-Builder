@@ -112,17 +112,23 @@ jobs:
           PRODUCT: ${{ matrix.product }}
           EXPECT: ${{ matrix.expect }}
         run: |
+          # The step's shell is `bash -e`: the build's status is taken with
+          # `||`, so a failed build reaches the check of how it failed.
           set -uo pipefail
           gaia="$RUNNER_TEMP/bin/gaia"
           chmod +x "$gaia"
           mkdir -p "$GAIA_BUILDROOT_DL"
           cd "examples/products/$PRODUCT"
           start=$(date +%s)
+          code=0
           "$gaia" build product.toml --recipes "$GITHUB_WORKSPACE/recipes" \
-            --until "$PRODUCT.bootloader" 2> "$RUNNER_TEMP/build.err"
-          code=$?
+            --until "$PRODUCT.bootloader" 2> "$RUNNER_TEMP/build.err" || code=$?
           echo "build exit $code after $(( $(date +%s) - start )) s"
+          # gaia's stderr, after every build: a red is read here, and an
+          # expected failure is shown as gaia printed it, not only matched.
+          echo "--- the last 60 lines gaia wrote to stderr ---"
           tail -n 60 "$RUNNER_TEMP/build.err"
+          echo "---"
           if [[ -z "$EXPECT" ]]; then
             exit "$code"
           fi
