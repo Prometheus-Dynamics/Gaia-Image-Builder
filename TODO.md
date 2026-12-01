@@ -170,6 +170,7 @@ Turning artifacts into filesystems, disks, packages and proofs about them.
 - [x] [E13](docs/prs/E13.md) Size budgets (wave 6; needs E6) — done 086a34de (#46, 2026-11-12)
 - [x] [E14](docs/prs/E14.md) Reports (wave 6; needs E6) — done e46adce3 (#49, 2026-11-12)
 - [x] [E15](docs/prs/E15.md) Packages for other installers (wave 4; needs E1, E8) — done aff8f666 (#38, 2026-11-11)
+- [ ] E16 The runtime-lib strip reads the ELF files inside jars (coordinator 2026-11-30, after pv1495): `gaia.strip.runtime-libs` removes a toolchain runtime library when no ELF in the root needs it, and a jar's JNI natives (extracted at run time) are not seen, so a product with JNI in a jar loses what they need. PV 2027's pv1494 lost libatomic.so.1 (21 WPILib/apriltag natives) and libstdc++.so.6 (85) and PhotonVision died on Raze #1 (`libwpiutiljni.so: libatomic.so.1: cannot open shared object file`); pv1495 keeps them by hand (`keep_runtime_libs`). The strip should read the DT_NEEDED of the root architecture's natives in each `.jar` (zip) it finds, and the report name the jar that kept a library
 
 ## F. Recipes, graph, command
 
