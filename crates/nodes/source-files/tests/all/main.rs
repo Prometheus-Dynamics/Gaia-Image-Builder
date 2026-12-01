@@ -3,6 +3,7 @@
 
 mod input;
 mod libs;
+mod overlay;
 mod patch;
 mod source_files;
 mod text;

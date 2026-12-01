@@ -3628,3 +3628,85 @@ fn an_images_budget_holds_its_image_output_to_it() {
         "{err}"
     );
 }
+
+/// The rk35xx family's `[bootloader]` with an overlay of rkbin's `tools`
+/// directory, kept by `keep` (a file beside the family).
+fn overlay(dir: &Path, keep: &str) {
+    let family = dir.join("examples/boards/rk35xx");
+    std::fs::write(family.join("assets/u-boot.keep"), keep).expect("keep");
+    edit(
+        &family.join("family.toml"),
+        "fragments = [\"assets/u-boot.fragment\"]",
+        "fragments = [\"assets/u-boot.fragment\"]\noverlay = { source = \"rkbin\", path = \"tools\", keep = \"assets/u-boot.keep\" }",
+    );
+}
+
+#[test]
+fn an_overlay_is_laid_on_u_boot_before_its_patches_and_the_plan_says_what_came_in() {
+    let dir = project();
+    overlay(
+        dir.path(),
+        "# what the board takes\nboot_merger\n*.ini # loader configs\n",
+    );
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        "overlay zero-3e.u-boot: zero-3e.rkbin at f43a462e7a1429a9d407ae52b4745033034a6cf9 (tools), the 2 patterns of",
+        "zero-3e-demo.os.zero-3e.u-boot.overlaid gaia.source.overlay",
+        "zero-3e.u-boot.tree -> zero-3e-demo.os.zero-3e.u-boot.overlaid.source",
+        "zero-3e.rkbin.tree -> zero-3e-demo.os.zero-3e.u-boot.overlaid.overlay",
+        // No patches: the build takes the overlaid tree itself.
+        "zero-3e-demo.os.zero-3e.u-boot.overlaid.tree -> zero-3e-demo.bootloader.inputs",
+    ] {
+        assert!(
+            text.contains(&squeezed(line)),
+            "the plan has no line {line:?}\n{text}"
+        );
+    }
+    // With patches (Gaia's own here), they apply to the overlaid tree.
+    sign_of_life(dir.path(), "true");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        "zero-3e-demo.os.zero-3e.u-boot.overlaid.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.source",
+        "zero-3e-demo.os.zero-3e.u-boot.patched.tree -> zero-3e-demo.bootloader.inputs",
+    ] {
+        assert!(
+            text.contains(&squeezed(line)),
+            "the plan has no line {line:?}\n{text}"
+        );
+    }
+    let json = plan(dir.path(), &["--json"]);
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let node = both["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo.os.zero-3e.u-boot.overlaid")
+        .expect("the overlay node");
+    assert_eq!(node["consts"]["path"]["value"], "tools");
+    assert_eq!(
+        node["consts"]["keep"]["value"],
+        "# what the board takes\nboot_merger\n*.ini # loader configs\n"
+    );
+}
+
+#[test]
+fn an_overlay_without_its_keep_list_or_with_an_empty_one_fails_by_key() {
+    let dir = project();
+    overlay(dir.path(), "# nothing kept\n");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("bootloader.overlay.keep"), "{err}");
+    assert!(err.contains("u-boot.keep names no file"), "{err}");
+    std::fs::remove_file(dir.path().join("examples/boards/rk35xx/assets/u-boot.keep")).expect("rm");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("bootloader.overlay.keep"), "{err}");
+}

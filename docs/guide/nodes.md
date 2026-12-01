@@ -96,6 +96,16 @@ using `-p1 --fuzz=0`. The order comes from a `series` file, or from the
 - takes: `store`, `patch`, `source`, `paths`, `patches0…`
 - gives: `tree`
 
+### `gaia.source.overlay`
+
+Copies the files of a second tree that a keep list names (a path or glob
+a line) over a source tree, replacing what is there; the rest of the
+second tree is not used. A line that matches no file fails. See
+[../bootloader-overlay.md](../bootloader-overlay.md).
+
+- takes: `store`, `source`, `overlay`, `path`, `keep`
+- gives: `tree`
+
 ### `gaia.source.path`
 
 Copies a local directory into a stored tree, with its modes. The key is

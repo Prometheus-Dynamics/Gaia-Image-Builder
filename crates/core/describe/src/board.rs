@@ -170,6 +170,26 @@ pub struct Bootloader {
     /// as without it. A board's value replaces its family's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usb_sign_of_life: Option<bool>,
+    /// Files of another source copied over the bootloader's source before
+    /// its patches apply: the ones the keep list names, nothing else. A
+    /// board's replaces its family's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<Overlay>,
+}
+
+/// Files of a second source laid over a source tree: those under `path` in
+/// `source` that the keep list `keep` (a file beside the board file: a path
+/// or glob a line, `#` comments) names, each at its path relative to `path`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overlay {
+    /// One of the board's sources, by name.
+    pub source: String,
+    /// The directory in it the overlay is; empty or unset: the whole source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The keep list.
+    pub keep: RelPath,
 }
 
 /// Trusted firmware built for the bootloader to carry.
@@ -556,6 +576,9 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
         for patch in bootloader.patches.iter_mut().flatten() {
             patch.resolve(dir);
         }
+        if let Some(overlay) = &mut bootloader.overlay {
+            overlay.keep.resolve(dir);
+        }
         if let Some(tf) = &mut bootloader.trusted_firmware {
             for patch in tf.patches.iter_mut().flatten() {
                 patch.resolve(dir);
@@ -608,6 +631,9 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
     if let Some(bootloader) = &file.bootloader {
         for (index, fragment) in bootloader.fragments.iter().flatten().enumerate() {
             local.push((format!("bootloader.fragments[{index}]"), fragment.path()));
+        }
+        if let Some(overlay) = &bootloader.overlay {
+            local.push(("bootloader.overlay.keep".into(), overlay.keep.path()));
         }
         for (name, blob) in &bootloader.blobs {
             if let FileRef::Local { file } = blob {
@@ -1026,6 +1052,7 @@ fn merge(board: BoardFile, family: BoardFile) -> BoardFile {
                 patches: join_patches(b.patches, f.patches, b.inherit_patches),
                 inherit_patches: None,
                 usb_sign_of_life: b.usb_sign_of_life.or(f.usb_sign_of_life),
+                overlay: b.overlay.or(f.overlay),
                 trusted_firmware: match (b.trusted_firmware, f.trusted_firmware) {
                     (Some(b), Some(f)) => Some(TrustedFirmware {
                         source: b.source.or(f.source),

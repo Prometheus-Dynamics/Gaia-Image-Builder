@@ -52,7 +52,7 @@
 
 use crate::Error;
 use crate::usb_sign_of_life;
-use gaia_describe::{Board, FileRef, OsSpec, RelPath, Source};
+use gaia_describe::{Board, FileRef, OsSpec, Overlay, RelPath, Source};
 use gaia_lock::{Entry, Lock};
 use gaia_types::{Arch, ConfigFragment, OsConfig, SourceOverride};
 use std::fs;
@@ -67,6 +67,17 @@ pub(crate) enum InputFrom {
     Patched {
         base: Box<(String, InputFrom)>,
         patches: Vec<(String, InputFrom, String)>,
+    },
+    /// A source with the files of another laid over it
+    /// (`gaia.source.overlay`): the source and the overlay's source, each
+    /// by its input name, the directory in the overlay, the keep list's
+    /// text, and the line `gaia plan` prints for it.
+    Overlaid {
+        base: Box<(String, InputFrom)>,
+        overlay: Box<(String, InputFrom)>,
+        path: String,
+        keep: String,
+        note: String,
     },
     /// A locked source, written in `file` under `sources.<name>`.
     Source {
@@ -231,6 +242,7 @@ pub(crate) fn plan(
                 name,
                 "kernel.source",
                 kernel.patches.as_deref(),
+                None,
                 &[],
                 lock,
                 "BR2_LINUX_KERNEL",
@@ -415,6 +427,7 @@ pub(crate) fn plan(
                 name,
                 "bootloader.source",
                 boot.patches.as_deref(),
+                boot.overlay.as_ref(),
                 builtin,
                 lock,
                 "BR2_TARGET_UBOOT",
@@ -509,6 +522,7 @@ pub(crate) fn plan(
                     name,
                     "bootloader.trusted_firmware.source",
                     tf.patches.as_deref(),
+                    None,
                     &[],
                     lock,
                     "BR2_TARGET_ARM_TRUSTED_FIRMWARE",
@@ -833,21 +847,91 @@ fn locked_source(
     name: &str,
     key: &str,
     patches: Option<&[FileRef]>,
+    overlay: Option<&Overlay>,
     builtin: &[(&'static str, &'static str)],
     lock: &Lock,
     prefix: &str,
     package: &str,
 ) -> Result<Vec<String>, Error> {
     let patches = patches.unwrap_or_default();
-    let (input, from) = board_source(board, name, key)?;
+    let (input, source_from) = board_source(board, name, key)?;
+    let field = key.strip_suffix(".source").unwrap_or(key);
+    // An overlay is laid on the source first; the patches then apply to
+    // what it leaves.
+    let (base, from) = match overlay {
+        None => (input.clone(), source_from),
+        Some(overlay) => {
+            let at = format!("{field}.overlay");
+            let (tree_name, tree) = board_source(board, &overlay.source, &format!("{at}.source"))?;
+            let rev = match lock.get(&tree_name) {
+                Some(Entry::Git { commit, .. }) => commit.clone(),
+                Some(Entry::Download { digest, .. }) => digest.clone(),
+                Some(Entry::Tree { digest, .. }) => digest.clone(),
+                Some(_) => {
+                    return Err(Error::at(
+                        &board.file,
+                        format!("{at}.source"),
+                        format!("`{}` is not a source tree", overlay.source),
+                    ));
+                }
+                None => {
+                    return Err(Error::at(
+                        &board.file,
+                        format!("sources.{}", overlay.source),
+                        format!("{tree_name} is not in the lock; lock it first"),
+                    ));
+                }
+            };
+            let keep_file = overlay.keep.path();
+            let keep = fs::read_to_string(keep_file).map_err(|e| {
+                Error::at(
+                    &board.file,
+                    format!("{at}.keep"),
+                    format!("{}: {e}", keep_file.display()),
+                )
+            })?;
+            let patterns = keep
+                .lines()
+                .map(|line| line.split('#').next().unwrap_or_default().trim())
+                .filter(|line| !line.is_empty())
+                .count();
+            if patterns == 0 {
+                return Err(Error::at(
+                    &board.file,
+                    format!("{at}.keep"),
+                    format!("{} names no file", keep_file.display()),
+                ));
+            }
+            let note = format!(
+                "overlay {}: {tree_name} at {rev}{}, the {patterns} pattern{} of {}",
+                input,
+                if overlay.path.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", overlay.path)
+                },
+                if patterns == 1 { "" } else { "s" },
+                keep_file.display()
+            );
+            (
+                format!("{input}.overlaid"),
+                InputFrom::Overlaid {
+                    base: Box::new((input.clone(), source_from)),
+                    overlay: Box::new((tree_name, tree)),
+                    path: overlay.path.clone(),
+                    keep,
+                    note,
+                },
+            )
+        }
+    };
     // With patches, the build takes the source as they leave it: a tree of
     // its own, under a name of its own; the lock still names the source.
     // Gaia's own patches (`builtin`, a file name and its text) follow the
     // board's.
     let input_used = if patches.is_empty() && builtin.is_empty() {
-        plan.input(input.clone(), from)
+        plan.input(base, from)
     } else {
-        let field = key.strip_suffix(".source").unwrap_or(key);
         let mut trees = Vec::new();
         for (n, patch) in patches.iter().enumerate() {
             let at = format!("{field}.patches[{n}]");
@@ -902,7 +986,7 @@ fn locked_source(
         plan.input(
             format!("{input}.patched"),
             InputFrom::Patched {
-                base: Box::new((input.clone(), from)),
+                base: Box::new((base, from)),
                 patches: trees,
             },
         )

@@ -199,7 +199,7 @@ description = "A small x86_64 machine."
 | `target` | `arch`, `cpu` and `os`: what the code is built for |
 | `sources` | the kernel's and bootloader's trees, by name |
 | `kernel` | how the kernel is configured: its source, defconfig and fragments |
-| `bootloader` | the bootloader, and where it is written |
+| `bootloader` | the bootloader, and where it is written; `overlay` lays files of a second source over its source ([../bootloader-overlay.md](../bootloader-overlay.md)) |
 | `firmware` | files installed as the board needs them, such as radio firmware |
 | `partitions` | partitions the board needs whatever the layout, such as the bootloader's raw area |
 | `disk` | the disk image's partition table, for a board written as one disk |

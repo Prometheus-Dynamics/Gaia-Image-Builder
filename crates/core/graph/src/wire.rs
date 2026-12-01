@@ -4384,6 +4384,40 @@ fn os_input_node(
                 }
             }
         }
+        InputFrom::Overlaid {
+            base,
+            overlay,
+            path,
+            keep,
+            note,
+        } => {
+            let once = format!("overlaid:{name}");
+            match os_inputs.get(&once) {
+                Some(&node) => (once, node),
+                None => {
+                    let (base_name, base_from) = &**base;
+                    let base_node =
+                        os_input_node(g, at, file, key, base_name, base_from, os_inputs)?;
+                    let (overlay_name, overlay_from) = &**overlay;
+                    let overlay_node =
+                        os_input_node(g, at, file, key, overlay_name, overlay_from, os_inputs)?;
+                    let node = g.add(
+                        "gaia.source.overlay",
+                        format!("{}.os.{name}", at.image.name),
+                        file,
+                        key,
+                    )?;
+                    let out = g.first_output(base_node).unwrap_or("tree");
+                    g.edge((base_node, out), (node, "source"));
+                    let out = g.first_output(overlay_node).unwrap_or("tree");
+                    g.edge((overlay_node, out), (node, "overlay"));
+                    g.set(node, "path", Lit::Str(path.clone()));
+                    g.set(node, "keep", Lit::Str(keep.clone()));
+                    g.notes.push(note.clone());
+                    (once, node)
+                }
+            }
+        }
         InputFrom::Source {
             file: described,
             name: source_name,
