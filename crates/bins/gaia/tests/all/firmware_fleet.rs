@@ -5528,6 +5528,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6411,6 +6412,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7428,6 +7430,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9142,6 +9145,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -13118,6 +13122,26 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w vision pacing");
+    std::fs::write(
+        files_dir.join("compute-efficiency.json"),
+        r#"{
+  "endpoint": "/v1/runtime/compute-efficiency",
+  "overall": "optimal",
+  "active_mask": 3,
+  "compute_efficiency_score_permille": 1000,
+  "actual_bus_mode": "quad",
+  "actual_flash_mhz": 80,
+  "xip_stall_p99_us": 180,
+  "xip_stall_max_us": 240,
+  "core0_util_p99_permille": 540,
+  "core1_util_p99_permille": 500,
+  "imbalance_max_permille": 85,
+  "barrier_wait_p99_us": 220,
+  "primary_bottleneck_tag": "none"
+}
+"#,
+    )
+    .expect("w compute efficiency");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13370,12 +13394,15 @@ partition_spec = '''{part_spec}'''
         "mcu.vision_pacing_report",
         "mcu.vision_pacing_summary",
         "mcu.vision_pacing_verify",
+        "mcu.compute_efficiency_report",
+        "mcu.compute_efficiency_summary",
+        "mcu.compute_efficiency_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 160);
+    assert_eq!(repro_keys.len(), 163);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13387,8 +13414,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 52);
-    assert_eq!(pol.total_gates, 52);
+    assert_eq!(pol.passed_gates, 53);
+    assert_eq!(pol.total_gates, 53);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13485,7 +13512,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (52/52)"), "{html}");
+    assert!(html.contains("POLICY PASS (53/53)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13619,6 +13646,16 @@ partition_spec = '''{part_spec}'''
         html.contains(
             "V-PACE: PASS (locked, hdrm 10833 us, loop 24800 us, det 6800 us, 0 spk, hold)"
         ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "COMPUTE-EFF: PASS (optimal, score 100.0%, quad@80MHz, stall 240 us, core 54.0%, imb 8.5%, bar 220 us, none)"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU Compute Efficiency Receipt Gate"),
         "{html}"
     );
     assert!(html.contains("MCU Vision Pacing Receipt Gate"), "{html}");
@@ -27111,6 +27148,397 @@ recipe = "vision-pacing-proof"
     for (tag, payload, needle) in invariant_cases {
         std::fs::write(
             files_dir.join("vision-pacing.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-inv-{tag}")));
+        assert!(!res.status.success(), "{tag} invariant must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn mcu_compute_efficiency_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_ce = serde_json::json!({
+        "endpoint": "/v1/runtime/compute-efficiency",
+        "overall": "optimal",
+        "active_mask": 3,
+        "compute_efficiency_score_permille": 1000,
+        "actual_bus_mode": "quad",
+        "actual_flash_mhz": 80,
+        "xip_stall_p99_us": 180,
+        "xip_stall_max_us": 240,
+        "core0_util_p99_permille": 540,
+        "core1_util_p99_permille": 500,
+        "imbalance_max_permille": 85,
+        "barrier_wait_p99_us": 220,
+        "primary_bottleneck_tag": "none"
+    });
+    std::fs::write(
+        files_dir.join("compute-efficiency.json"),
+        serde_json::to_vec_pretty(&good_ce).expect("ser"),
+    )
+    .expect("w compute efficiency");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/compute-efficiency-proof.toml"),
+        r#"version = 1
+name = "compute-efficiency-proof"
+description = "Standalone MCU /v1/runtime/compute-efficiency gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-compute-efficiency-gate"
+verify = "gaia.check.mcu-compute-efficiency-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "compute-efficiency.json"
+"art.kind" = "report"
+"gate.product" = "mcu-compute-eff-demo"
+"gate.require_optimal" = true
+"gate.required_active_monitors" = 2
+"gate.required_score_permille" = 850
+"gate.required_bus_mode" = "quad"
+"gate.required_flash_mhz" = 80
+"gate.max_xip_stall_us" = 500
+"gate.max_core_util_p99_permille" = 850
+"gate.max_imbalance_permille" = 250
+"gate.max_barrier_wait_p99_us" = 1000
+"gate.fail_on_violation" = true
+"verify.require_optimal" = true
+"verify.required_active_monitors" = 2
+"verify.required_score_permille" = 850
+"verify.required_bus_mode" = "quad"
+"verify.required_flash_mhz" = 80
+"verify.max_xip_stall_us" = 500
+"verify.max_core_util_p99_permille" = 850
+"verify.max_imbalance_permille" = 250
+"verify.max_barrier_wait_p99_us" = 1000
+"policy.product" = "mcu-compute-eff-demo"
+"policy.required_formats" = "gaia.mcu-compute-efficiency-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.compute_efficiency"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+compute_efficiency_report = "gate.report"
+compute_efficiency_summary = "gate.summary"
+compute_efficiency_verify = "verify.report"
+compute_efficiency_policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-compute-eff-demo"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "compute-efficiency-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("PATH", "")
+            .env("GAIA_STORE", store)
+            .args(["build", "product.toml"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_out = |stdout: &[u8]| {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Cross-store byte-for-byte reproducibility under PATH=""
+    let a = run(&root.join("store-a"));
+    assert!(
+        a.status.success(),
+        "run a failed: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    let b = run(&root.join("store-b"));
+    assert!(
+        b.status.success(),
+        "run b failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let out_a = parse_out(&a.stdout);
+    let out_b = parse_out(&b.stdout);
+    for key in [
+        "mcu.compute_efficiency_report",
+        "mcu.compute_efficiency_summary",
+        "mcu.compute_efficiency_verify",
+        "mcu.compute_efficiency_policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must be byte-identical across clean stores under PATH=\"\""
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.compute_efficiency_report"]).expect("r"))
+            .expect("parse report");
+    assert_eq!(report_json["format"], "gaia.mcu-compute-efficiency-gate");
+    assert_eq!(report_json["passed"], true);
+    assert_eq!(report_json["worst_overall"], "optimal");
+    assert_eq!(report_json["floor_active_monitors"], 2);
+    assert_eq!(report_json["floor_score_permille"], 1000);
+    assert_eq!(report_json["floor_bus_mode"], "quad");
+    assert_eq!(report_json["floor_flash_mhz"], 80);
+    assert_eq!(report_json["worst_xip_stall_max_us"], 240);
+    assert_eq!(report_json["worst_core_util_p99_permille"], 540);
+    assert_eq!(report_json["worst_imbalance_max_permille"], 85);
+    assert_eq!(report_json["worst_barrier_wait_p99_us"], 220);
+    assert_eq!(report_json["primary_bottleneck_tag"], "none");
+
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.compute_efficiency_verify"]).expect("v"))
+            .expect("parse verify");
+    assert_eq!(
+        verify_json["format"],
+        "gaia.mcu-compute-efficiency-gate-verify"
+    );
+    assert_eq!(verify_json["verified"], true);
+
+    let policy_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.compute_efficiency_policy"]).expect("p"))
+            .expect("parse policy");
+    assert_eq!(policy_json["format"], "gaia.fleet-policy");
+    assert_eq!(policy_json["passed"], true);
+    assert_eq!(policy_json["total_gates"], 1);
+
+    // 2. Fail-closed on all policy thresholds (including dual @ 40 MHz regression)
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "bottlenecked",
+            {
+                let mut p = good_ce.clone();
+                p["overall"] = serde_json::json!("bottlenecked");
+                p["primary_bottleneck_tag"] = serde_json::json!("xip_bw");
+                p
+            },
+            "require_optimal",
+        ),
+        (
+            "saturated",
+            {
+                let mut p = good_ce.clone();
+                p["overall"] = serde_json::json!("saturated");
+                p["primary_bottleneck_tag"] = serde_json::json!("core_sat");
+                p
+            },
+            "overall verdict is `saturated`",
+        ),
+        (
+            "active-monitors",
+            {
+                let mut p = good_ce.clone();
+                p["active_mask"] = serde_json::json!(1);
+                p
+            },
+            "required_active_monitors",
+        ),
+        (
+            "low-score",
+            {
+                let mut p = good_ce.clone();
+                p["compute_efficiency_score_permille"] = serde_json::json!(750);
+                p
+            },
+            "required_score_permille",
+        ),
+        (
+            "dual-bus-regression",
+            {
+                let mut p = good_ce.clone();
+                p["actual_bus_mode"] = serde_json::json!("dual");
+                p
+            },
+            "required_bus_mode",
+        ),
+        (
+            "flash-40mhz-regression",
+            {
+                let mut p = good_ce.clone();
+                p["actual_flash_mhz"] = serde_json::json!(40);
+                p
+            },
+            "required_flash_mhz",
+        ),
+        (
+            "xip-stall",
+            {
+                let mut p = good_ce.clone();
+                p["xip_stall_max_us"] = serde_json::json!(650);
+                p
+            },
+            "max_xip_stall_us",
+        ),
+        (
+            "core-util",
+            {
+                let mut p = good_ce.clone();
+                p["core1_util_p99_permille"] = serde_json::json!(920);
+                p
+            },
+            "max_core_util_p99_permille",
+        ),
+        (
+            "imbalance",
+            {
+                let mut p = good_ce.clone();
+                p["imbalance_max_permille"] = serde_json::json!(310);
+                p
+            },
+            "max_imbalance_permille",
+        ),
+        (
+            "barrier-wait",
+            {
+                let mut p = good_ce.clone();
+                p["barrier_wait_p99_us"] = serde_json::json!(1400);
+                p
+            },
+            "max_barrier_wait_p99_us",
+        ),
+    ];
+
+    for (tag, payload, needle) in cases {
+        std::fs::write(
+            files_dir.join("compute-efficiency.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-{tag}")));
+        assert!(!res.status.success(), "{tag} violation must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Fail-closed on structural invariants and forbidden `min` keys
+    let invariant_cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "stall-non-monotonic",
+            {
+                let mut p = good_ce.clone();
+                p["xip_stall_p99_us"] = serde_json::json!(300);
+                p["xip_stall_max_us"] = serde_json::json!(240);
+                p
+            },
+            "non-monotonic XIP stall timings",
+        ),
+        (
+            "bad-bus-mode",
+            {
+                let mut p = good_ce.clone();
+                p["actual_bus_mode"] = serde_json::json!("triple");
+                p
+            },
+            "invalid `actual_bus_mode`",
+        ),
+        (
+            "bad-bottleneck-tag",
+            {
+                let mut p = good_ce.clone();
+                p["primary_bottleneck_tag"] = serde_json::json!("unknown");
+                p
+            },
+            "invalid `primary_bottleneck_tag`",
+        ),
+        (
+            "bad-mask",
+            {
+                let mut p = good_ce.clone();
+                p["active_mask"] = serde_json::json!(4);
+                p
+            },
+            "exceeds 2-monitor range 0x03",
+        ),
+        (
+            "score-over-1000",
+            {
+                let mut p = good_ce.clone();
+                p["compute_efficiency_score_permille"] = serde_json::json!(1001);
+                p
+            },
+            "exceeds 1000 permille",
+        ),
+        (
+            "forbidden-min",
+            {
+                let mut p = good_ce;
+                p["min_flash_mhz"] = serde_json::json!(80);
+                p
+            },
+            "forbidden `min`",
+        ),
+    ];
+
+    for (tag, payload, needle) in invariant_cases {
+        std::fs::write(
+            files_dir.join("compute-efficiency.json"),
             serde_json::to_vec_pretty(&payload).expect("s"),
         )
         .expect("w");

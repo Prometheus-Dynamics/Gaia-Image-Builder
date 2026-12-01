@@ -2,9 +2,9 @@
 #
 # Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
 # `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
-# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, `memory-headroom.json`, `exposure-telemetry.json`, `max-latency-sla.json`, `core-balance.json`, `dma-contention.json`, `health-rollup.json`, `work-scheduler.json`, `fleet-beacons.json`, `vision-compliance.json`, `vision-budget.json`, `camera-integrity.json`, `relay-link.json`, `display-health.json`, `media-receipt.json`, `node-executive.json`, `fleet-executive.json`, `ops-health.json`, `reliability-health.json`, `peripherals-health.json`, `full-node-health.json`, `full-fleet-health.json`, `vision-pacing.json`, and `web/` static UI assets) plus declarative
+# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, `memory-headroom.json`, `exposure-telemetry.json`, `max-latency-sla.json`, `core-balance.json`, `dma-contention.json`, `health-rollup.json`, `work-scheduler.json`, `fleet-beacons.json`, `vision-compliance.json`, `vision-budget.json`, `camera-integrity.json`, `relay-link.json`, `display-health.json`, `media-receipt.json`, `node-executive.json`, `fleet-executive.json`, `ops-health.json`, `reliability-health.json`, `peripherals-health.json`, `full-node-health.json`, `full-fleet-health.json`, `vision-pacing.json`, `compute-efficiency.json`, and `web/` static UI assets) plus declarative
 # partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
-# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, SRAM/PSRAM/stack memory headroom/fragmentation/OOM, AE/AWB exposure telemetry, hard worst-case MAX latency SLA guard, dual-core load balance & parallel efficiency, concurrent DMA bus contention & underrun, 16-subsystem health rollup, anti-collision periodic work scheduler, multi-MCU fleet health beacons, 6-monitor vision compliance, 5-stage vision budget, camera frame integrity, multi-sink relay link health, display pipeline commit & VSYNC health, 4-stage media pipeline receipt, 4-domain node executive receipt, multi-node fleet executive rollup, 4-monitor operations health receipt, 3-monitor persistence & reliability receipt, 3-monitor peripherals health receipt, 7-domain full-node health crown receipt, 7-domain full-fleet health rollup receipt, vision pacing receipt, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
+# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, SRAM/PSRAM/stack memory headroom/fragmentation/OOM, AE/AWB exposure telemetry, hard worst-case MAX latency SLA guard, dual-core load balance & parallel efficiency, concurrent DMA bus contention & underrun, 16-subsystem health rollup, anti-collision periodic work scheduler, multi-MCU fleet health beacons, 6-monitor vision compliance, 5-stage vision budget, camera frame integrity, multi-sink relay link health, display pipeline commit & VSYNC health, 4-stage media pipeline receipt, 4-domain node executive receipt, multi-node fleet executive rollup, 4-monitor operations health receipt, 3-monitor persistence & reliability receipt, 3-monitor peripherals health receipt, 7-domain full-node health crown receipt, 7-domain full-fleet health rollup receipt, vision pacing receipt, compute efficiency receipt, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
 #  1. `gaia.size.elf` (ELF target-arch & footprint report)
 #  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
 #     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
@@ -232,6 +232,8 @@ pick_full_fleet_health = "gaia.tree.pick"
 art_full_fleet_health = "gaia.tree.artifact"
 pick_vision_pacing = "gaia.tree.pick"
 art_vision_pacing = "gaia.tree.artifact"
+pick_compute_efficiency = "gaia.tree.pick"
+art_compute_efficiency = "gaia.tree.artifact"
 partition_table = "gaia.firmware.partition-table"
 partition_verify = "gaia.check.partition-table"
 web_bundle = "gaia.firmware.web-bundle"
@@ -333,6 +335,8 @@ mcu_full_fleet_health_gate = "gaia.report.mcu-full-fleet-health-gate"
 mcu_full_fleet_health_verify = "gaia.check.mcu-full-fleet-health-gate"
 mcu_vision_pacing_gate = "gaia.report.mcu-vision-pacing-gate"
 mcu_vision_pacing_verify = "gaia.check.mcu-vision-pacing-gate"
+mcu_compute_efficiency_gate = "gaia.report.mcu-compute-efficiency-gate"
+mcu_compute_efficiency_verify = "gaia.check.mcu-compute-efficiency-gate"
 fw_manifest = "gaia.report.firmware"
 bundle = "gaia.report.firmware-bundle"
 bundle_verify = "gaia.check.firmware-bundle"
@@ -387,6 +391,7 @@ release_html = "gaia.report.release-html"
 "art_full_node_health.kind" = "report"
 "art_full_fleet_health.kind" = "report"
 "art_vision_pacing.kind" = "report"
+"art_compute_efficiency.kind" = "report"
 "size.expected_float_abi" = ""
 "size.forbid_symbols" = ""
 "size.section_caps" = ""
@@ -578,6 +583,10 @@ to = "art_full_fleet_health.tree"
 [[connects]]
 from = "pick_vision_pacing.tree"
 to = "art_vision_pacing.tree"
+
+[[connects]]
+from = "pick_compute_efficiency.tree"
+to = "art_compute_efficiency.tree"
 
 [[connects]]
 from = "partition_table.bundle"
@@ -1400,6 +1409,18 @@ from = "mcu_vision_pacing_verify.report"
 to = "policy.gates51"
 
 [[connects]]
+from = "art_compute_efficiency.artifact"
+to = "mcu_compute_efficiency_gate.compute_efficiency"
+
+[[connects]]
+from = "mcu_compute_efficiency_gate.report"
+to = "mcu_compute_efficiency_verify.report"
+
+[[connects]]
+from = "mcu_compute_efficiency_verify.report"
+to = "policy.gates52"
+
+[[connects]]
 from = "release.release"
 to = "release_html.release"
 
@@ -1603,8 +1624,12 @@ to = "release_html.mcu_full_fleet_health_gate"
 from = "mcu_vision_pacing_gate.report"
 to = "release_html.mcu_vision_pacing_gate"
 
+[[connects]]
+from = "mcu_compute_efficiency_gate.report"
+to = "release_html.mcu_compute_efficiency_gate"
+
 [inputs]
-source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "pick_core_balance.tree", "pick_dma_contention.tree", "pick_health_rollup.tree", "pick_work_scheduler.tree", "pick_fleet_beacons.tree", "pick_vision_compliance.tree", "pick_vision_budget.tree", "pick_camera_integrity.tree", "pick_relay_link.tree", "pick_display_health.tree", "pick_media_receipt.tree", "pick_node_executive.tree", "pick_fleet_executive.tree", "pick_ops_health.tree", "pick_reliability.tree", "pick_peripherals_health.tree", "pick_full_node_health.tree", "pick_full_fleet_health.tree", "pick_vision_pacing.tree", "web_bundle.assets"]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "pick_core_balance.tree", "pick_dma_contention.tree", "pick_health_rollup.tree", "pick_work_scheduler.tree", "pick_fleet_beacons.tree", "pick_vision_compliance.tree", "pick_vision_budget.tree", "pick_camera_integrity.tree", "pick_relay_link.tree", "pick_display_health.tree", "pick_media_receipt.tree", "pick_node_executive.tree", "pick_fleet_executive.tree", "pick_ops_health.tree", "pick_reliability.tree", "pick_peripherals_health.tree", "pick_full_node_health.tree", "pick_full_fleet_health.tree", "pick_vision_pacing.tree", "pick_compute_efficiency.tree", "web_bundle.assets"]
 
 [outputs]
 flash_bundle = "flash_compose.bundle"
@@ -1765,6 +1790,9 @@ full_fleet_health_verify = "mcu_full_fleet_health_verify.report"
 vision_pacing_report = "mcu_vision_pacing_gate.report"
 vision_pacing_summary = "mcu_vision_pacing_gate.summary"
 vision_pacing_verify = "mcu_vision_pacing_verify.report"
+compute_efficiency_report = "mcu_compute_efficiency_gate.report"
+compute_efficiency_summary = "mcu_compute_efficiency_gate.summary"
+compute_efficiency_verify = "mcu_compute_efficiency_verify.report"
 release = "release.release"
 release_verify = "release_verify.report"
 policy_report = "policy.report"
@@ -1774,8 +1802,8 @@ release_html = "release_html.html"
 [parameters.product_name]
 type = "string"
 default = "mcu-factory-ota"
-description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-vision-budget-gate, mcu-camera-integrity-gate, mcu-relay-link-gate, mcu-display-health-gate, mcu-media-receipt-gate, mcu-node-executive-gate, mcu-fleet-executive-gate, mcu-ops-health-gate, mcu-reliability-gate, mcu-peripherals-health-gate, mcu-full-node-health-gate, mcu-full-fleet-health-gate, mcu-vision-pacing-gate, mcu-fleet-manifest, and policy scorecard."
-sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_core_balance_gate.product", "mcu_dma_contention_gate.product", "mcu_health_rollup_gate.product", "mcu_work_scheduler_gate.product", "mcu_fleet_beacons_gate.product", "mcu_vision_compliance_gate.product", "mcu_vision_budget_gate.product", "mcu_camera_integrity_gate.product", "mcu_relay_link_gate.product", "mcu_display_health_gate.product", "mcu_media_receipt_gate.product", "mcu_node_executive_gate.product", "mcu_fleet_executive_gate.product", "mcu_ops_health_gate.product", "mcu_reliability_gate.product", "mcu_peripherals_health_gate.product", "mcu_full_node_health_gate.product", "mcu_full_fleet_health_gate.product", "mcu_vision_pacing_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-vision-budget-gate, mcu-camera-integrity-gate, mcu-relay-link-gate, mcu-display-health-gate, mcu-media-receipt-gate, mcu-node-executive-gate, mcu-fleet-executive-gate, mcu-ops-health-gate, mcu-reliability-gate, mcu-peripherals-health-gate, mcu-full-node-health-gate, mcu-full-fleet-health-gate, mcu-vision-pacing-gate, mcu-compute-efficiency-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_core_balance_gate.product", "mcu_dma_contention_gate.product", "mcu_health_rollup_gate.product", "mcu_work_scheduler_gate.product", "mcu_fleet_beacons_gate.product", "mcu_vision_compliance_gate.product", "mcu_vision_budget_gate.product", "mcu_camera_integrity_gate.product", "mcu_relay_link_gate.product", "mcu_display_health_gate.product", "mcu_media_receipt_gate.product", "mcu_node_executive_gate.product", "mcu_fleet_executive_gate.product", "mcu_ops_health_gate.product", "mcu_reliability_gate.product", "mcu_peripherals_health_gate.product", "mcu_full_node_health_gate.product", "mcu_full_fleet_health_gate.product", "mcu_vision_pacing_gate.product", "mcu_compute_efficiency_gate.product", "mcu_fleet_manifest.product", "policy.product"]
 
 [parameters.image_name]
 type = "string"
@@ -3726,9 +3754,75 @@ default = true
 description = "When true, any overall verdict, active-monitor, headroom, loop-max, det-max, spike-count, or back-off violation fails gaia.report.mcu-vision-pacing-gate."
 sets = ["mcu_vision_pacing_gate.fail_on_violation"]
 
+[parameters.compute_efficiency_path]
+type = "string"
+default = "compute-efficiency.json"
+description = "Path inside the device source tree to the verbatim /v1/runtime/compute-efficiency JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_compute_efficiency.path"]
+
+[parameters.compute_efficiency_require_optimal]
+type = "bool"
+default = true
+description = "When true, overall verdict must be `optimal` (neither `bottlenecked` nor `saturated`) for gaia.report.mcu-compute-efficiency-gate and gaia.check.mcu-compute-efficiency-gate."
+sets = ["mcu_compute_efficiency_gate.require_optimal", "mcu_compute_efficiency_verify.require_optimal"]
+
+[parameters.compute_efficiency_required_active_monitors]
+type = "int"
+default = 2
+description = "Required floor on active compute-efficiency monitor count per target (0..=2 across flash XIP and dual-core barrier; 0 disables; default 2)."
+sets = ["mcu_compute_efficiency_gate.required_active_monitors", "mcu_compute_efficiency_verify.required_active_monitors"]
+
+[parameters.compute_efficiency_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on compute_efficiency_score_permille per target (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_compute_efficiency_gate.required_score_permille", "mcu_compute_efficiency_verify.required_score_permille"]
+
+[parameters.compute_efficiency_required_bus_mode]
+type = "string"
+default = "quad"
+description = "Required floor on Flash XIP bus mode per target (empty disables; spi|dual|quad|octal; default `quad` catches dual/spi regressions)."
+sets = ["mcu_compute_efficiency_gate.required_bus_mode", "mcu_compute_efficiency_verify.required_bus_mode"]
+
+[parameters.compute_efficiency_required_flash_mhz]
+type = "int"
+default = 80
+description = "Required floor on actual_flash_mhz per target (0 disables; default 80 MHz catches 40 MHz regressions)."
+sets = ["mcu_compute_efficiency_gate.required_flash_mhz", "mcu_compute_efficiency_verify.required_flash_mhz"]
+
+[parameters.compute_efficiency_max_xip_stall_us]
+type = "int"
+default = 500
+description = "Maximum permitted worst-case xip_stall_max_us per target (0 disables; default 500 us)."
+sets = ["mcu_compute_efficiency_gate.max_xip_stall_us", "mcu_compute_efficiency_verify.max_xip_stall_us"]
+
+[parameters.compute_efficiency_max_core_util_p99_permille]
+type = "int"
+default = 850
+description = "Maximum permitted core0/core1 P99 utilization permille per target (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_compute_efficiency_gate.max_core_util_p99_permille", "mcu_compute_efficiency_verify.max_core_util_p99_permille"]
+
+[parameters.compute_efficiency_max_imbalance_permille]
+type = "int"
+default = 250
+description = "Maximum permitted imbalance_max_permille per target (0..=1000; 0 disables; default 250 = 25.0%)."
+sets = ["mcu_compute_efficiency_gate.max_imbalance_permille", "mcu_compute_efficiency_verify.max_imbalance_permille"]
+
+[parameters.compute_efficiency_max_barrier_wait_p99_us]
+type = "int"
+default = 1000
+description = "Maximum permitted barrier_wait_p99_us per target (0 disables; default 1000 us)."
+sets = ["mcu_compute_efficiency_gate.max_barrier_wait_p99_us", "mcu_compute_efficiency_verify.max_barrier_wait_p99_us"]
+
+[parameters.fail_on_compute_efficiency_violation]
+type = "bool"
+default = true
+description = "When true, any verdict, active-monitor, score, bus-mode, flash-MHz, XIP-stall, core-util, imbalance, or barrier-wait violation fails gaia.report.mcu-compute-efficiency-gate."
+sets = ["mcu_compute_efficiency_gate.fail_on_violation"]
+
 [parameters.required_formats]
 type = "string"
-default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.mcu-core-balance-gate-verify,gaia.mcu-dma-contention-gate-verify,gaia.mcu-health-rollup-gate-verify,gaia.mcu-work-scheduler-gate-verify,gaia.mcu-fleet-beacons-gate-verify,gaia.mcu-vision-compliance-gate-verify,gaia.mcu-vision-budget-gate-verify,gaia.mcu-camera-integrity-gate-verify,gaia.mcu-relay-link-gate-verify,gaia.mcu-display-health-gate-verify,gaia.mcu-media-receipt-gate-verify,gaia.mcu-node-executive-gate-verify,gaia.mcu-fleet-executive-gate-verify,gaia.mcu-ops-health-gate-verify,gaia.mcu-reliability-gate-verify,gaia.mcu-peripherals-health-gate-verify,gaia.mcu-full-node-health-gate-verify,gaia.mcu-full-fleet-health-gate-verify,gaia.mcu-vision-pacing-gate-verify,gaia.release-verify"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.mcu-core-balance-gate-verify,gaia.mcu-dma-contention-gate-verify,gaia.mcu-health-rollup-gate-verify,gaia.mcu-work-scheduler-gate-verify,gaia.mcu-fleet-beacons-gate-verify,gaia.mcu-vision-compliance-gate-verify,gaia.mcu-vision-budget-gate-verify,gaia.mcu-camera-integrity-gate-verify,gaia.mcu-relay-link-gate-verify,gaia.mcu-display-health-gate-verify,gaia.mcu-media-receipt-gate-verify,gaia.mcu-node-executive-gate-verify,gaia.mcu-fleet-executive-gate-verify,gaia.mcu-ops-health-gate-verify,gaia.mcu-reliability-gate-verify,gaia.mcu-peripherals-health-gate-verify,gaia.mcu-full-node-health-gate-verify,gaia.mcu-full-fleet-health-gate-verify,gaia.mcu-vision-pacing-gate-verify,gaia.mcu-compute-efficiency-gate-verify,gaia.release-verify"
 description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
 sets = ["policy.required_formats"]
 

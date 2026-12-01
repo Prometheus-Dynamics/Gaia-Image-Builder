@@ -39,6 +39,7 @@ mod mcu_calib_gate;
 mod mcu_calib_session_gate;
 mod mcu_camera_integrity_gate;
 mod mcu_clock_sync_gate;
+mod mcu_compute_efficiency_gate;
 mod mcu_core_balance_gate;
 mod mcu_display_health_gate;
 mod mcu_dma_contention_gate;
@@ -216,6 +217,15 @@ pub use mcu_clock_sync_gate::{
     evaluate_mcu_clock_sync_gate, fmt_abs_ppm_q8_1dp, fmt_drift_ppm_q8_1dp,
     reject_clock_forbidden_min_keys, render_mcu_clock_sync_gate_markdown,
     report_mcu_clock_sync_gate, verify_mcu_clock_sync_gate_bytes,
+};
+pub use mcu_compute_efficiency_gate::{
+    MCU_COMPUTE_EFFICIENCY_GATE_FORMAT, MCU_COMPUTE_EFFICIENCY_GATE_VERIFY_FORMAT,
+    MCU_COMPUTE_EFFICIENCY_GATE_VERSION, McuComputeEfficiencyGateReport,
+    McuComputeEfficiencyGateVerifyReceipt, McuComputeEfficiencyPolicy,
+    McuComputeEfficiencyTargetSummary, check_mcu_compute_efficiency_gate,
+    evaluate_mcu_compute_efficiency_payload, reject_compute_efficiency_forbidden_min_keys,
+    render_mcu_compute_efficiency_markdown, report_mcu_compute_efficiency_gate,
+    verify_mcu_compute_efficiency_gate_report,
 };
 pub use mcu_core_balance_gate::{
     CoreBalanceCountsRow, CoreBalanceDistRow, CoreBalanceHealthState, MCU_CORE_BALANCE_GATE_FORMAT,
@@ -631,7 +641,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 116] = [
+pub const NODES: [&NodeRecord; 118] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -671,6 +681,8 @@ pub const NODES: [&NodeRecord; 116] = [
     &mcu_camera_integrity_gate::CHECK_MCU_CAMERA_INTEGRITY_GATE_NODE,
     &mcu_clock_sync_gate::REPORT_MCU_CLOCK_SYNC_GATE_NODE,
     &mcu_clock_sync_gate::CHECK_MCU_CLOCK_SYNC_GATE_NODE,
+    &mcu_compute_efficiency_gate::REPORT_MCU_COMPUTE_EFFICIENCY_GATE_NODE,
+    &mcu_compute_efficiency_gate::CHECK_MCU_COMPUTE_EFFICIENCY_GATE_NODE,
     &mcu_core_balance_gate::REPORT_MCU_CORE_BALANCE_GATE_NODE,
     &mcu_core_balance_gate::CHECK_MCU_CORE_BALANCE_GATE_NODE,
     &mcu_display_health_gate::REPORT_MCU_DISPLAY_HEALTH_GATE_NODE,

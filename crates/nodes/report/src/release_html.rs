@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 56;
+const RECIPE_VERSION: u32 = 57;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -251,6 +251,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_full_node_health_gate: Option<&'a Value>,
     pub mcu_full_fleet_health_gate: Option<&'a Value>,
     pub mcu_vision_pacing_gate: Option<&'a Value>,
+    pub mcu_compute_efficiency_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -2131,6 +2132,60 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             "<span class=\"pill {cls}\">V-PACE: {txt} ({}, hdrm {hdrm} us, loop {loop_max} us, det {det_max} us, {spikes} spk, {})</span> ",
             escape_html(overall),
             escape_html(action),
+        );
+    }
+    if let Some(ce) = inputs.mcu_compute_efficiency_gate {
+        let ok = ce.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = ce
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ce
+            .get("floor_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bus = ce
+            .get("floor_bus_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let mhz = ce
+            .get("floor_flash_mhz")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stall = ce
+            .get("worst_xip_stall_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let core_p99 = ce
+            .get("worst_core_util_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb = ce
+            .get("worst_imbalance_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bar = ce
+            .get("worst_barrier_wait_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bn = ce
+            .get("primary_bottleneck_tag")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">COMPUTE-EFF: {txt} ({}, score {}.{}%, {}@{mhz}MHz, stall {stall} us, core {}.{}%, imb {}.{}%, bar {bar} us, {})</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            escape_html(bus),
+            core_p99 / 10,
+            core_p99 % 10,
+            imb / 10,
+            imb % 10,
+            escape_html(bn),
         );
     }
     out.push_str("</div></header>\n");
@@ -9482,6 +9537,143 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bg) MCU Compute Efficiency Receipt Gate (/v1/runtime/compute-efficiency)
+    if let Some(ce) = inputs.mcu_compute_efficiency_gate {
+        let ok = ce.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = ce
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ce
+            .get("floor_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bus = ce
+            .get("floor_bus_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let mhz = ce
+            .get("floor_flash_mhz")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stall_p99 = ce
+            .get("worst_xip_stall_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let stall_max = ce
+            .get("worst_xip_stall_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let core_p99 = ce
+            .get("worst_core_util_p99_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb = ce
+            .get("worst_imbalance_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bar = ce
+            .get("worst_barrier_wait_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bn = ce
+            .get("primary_bottleneck_tag")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let active = ce
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU Compute Efficiency Receipt Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Verdict: <code>{}</code> &middot; Score floor: <strong>{}.{}%</strong> &middot; Flash XIP bus floor: <code>{} @ {mhz} MHz</code> &middot; XIP stall P99/MAX: <strong>{stall_p99}/{stall_max} us</strong> &middot; Peak core P99: <strong>{}.{}%</strong> &middot; Imbalance MAX: <strong>{}.{}%</strong> &middot; Barrier P99: <strong>{bar} us</strong> &middot; Bottleneck: <code>{}</code> &middot; Active: <strong>{active}/2</strong></p>",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            escape_html(bus),
+            core_p99 / 10,
+            core_p99 % 10,
+            imb / 10,
+            imb % 10,
+            escape_html(bn),
+        );
+        if let Some(targets) = ce.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Score</th><th>Bus @ MHz</th><th>Peak (kB/s)</th><th>XIP Stall P99/MAX (us)</th><th>Core0/Core1 P99</th><th>Imbalance MAX</th><th>Barrier P99 (us)</th><th>Bottleneck</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tsc = t
+                    .get("compute_efficiency_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tbus = t
+                    .get("actual_bus_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let tmhz = t
+                    .get("actual_flash_mhz")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tpeak = t
+                    .get("theoretical_xip_peak_kb_s")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsp99 = t
+                    .get("xip_stall_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsmax = t
+                    .get("xip_stall_max_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tc0 = t
+                    .get("core0_util_p99_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tc1 = t
+                    .get("core1_util_p99_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let timb = t
+                    .get("imbalance_max_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tbar = t
+                    .get("barrier_wait_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tbn = t
+                    .get("primary_bottleneck_tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}.{}%</td><td><code>{} @ {tmhz} MHz</code></td><td>{tpeak}</td><td>{tsp99}/{tsmax}</td><td>{}.{}%/{}.{}%</td><td>{}.{}%</td><td>{tbar}</td><td><code>{}</code></td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(tbus),
+                    tc0 / 10,
+                    tc0 % 10,
+                    tc1 / 10,
+                    tc1 % 10,
+                    timb / 10,
+                    timb % 10,
+                    escape_html(tbn),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -9575,7 +9767,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_peripherals_health_gate,
         mcu_full_node_health_gate,
         mcu_full_fleet_health_gate,
-        mcu_vision_pacing_gate
+        mcu_vision_pacing_gate,
+        mcu_compute_efficiency_gate
     ),
     outputs(html)
 )]
@@ -9647,6 +9840,7 @@ pub fn report_release_html(
     mcu_full_node_health_gate: Option<&Artifact>,
     mcu_full_fleet_health_gate: Option<&Artifact>,
     mcu_vision_pacing_gate: Option<&Artifact>,
+    mcu_compute_efficiency_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -9728,6 +9922,7 @@ pub fn report_release_html(
     let full_node_obj = opt_obj("mcu_full_node_health_gate", mcu_full_node_health_gate)?;
     let full_fleet_obj = opt_obj("mcu_full_fleet_health_gate", mcu_full_fleet_health_gate)?;
     let vision_pacing_obj = opt_obj("mcu_vision_pacing_gate", mcu_vision_pacing_gate)?;
+    let compute_eff_obj = opt_obj("mcu_compute_efficiency_gate", mcu_compute_efficiency_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -9921,6 +10116,9 @@ pub fn report_release_html(
     }
     if let Some(o) = vision_pacing_obj {
         key = key.input("mcu_vision_pacing_gate", o.digest);
+    }
+    if let Some(o) = compute_eff_obj {
+        key = key.input("mcu_compute_efficiency_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -10772,6 +10970,17 @@ pub fn report_release_html(
                 crate::mcu_vision_pacing_gate::reject_vision_pacing_forbidden_min_keys(vp, "")
                     .map_err(fail)?;
             }
+            let compute_eff_val = load_checked_json(
+                "mcu_compute_efficiency_gate",
+                compute_eff_obj,
+                "gaia.mcu-compute-efficiency-gate",
+            )?;
+            if let Some(ref ce) = compute_eff_val {
+                crate::mcu_compute_efficiency_gate::reject_compute_efficiency_forbidden_min_keys(
+                    ce, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -10849,6 +11058,7 @@ pub fn report_release_html(
                 mcu_full_node_health_gate: full_node_val.as_ref(),
                 mcu_full_fleet_health_gate: full_fleet_val.as_ref(),
                 mcu_vision_pacing_gate: vision_pacing_val.as_ref(),
+                mcu_compute_efficiency_gate: compute_eff_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -12828,6 +13038,47 @@ mod tests {
                 )
                 .expect("vision pacing json"),
             ),
+            mcu_compute_efficiency_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-compute-efficiency-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "optimal",
+                        "floor_active_monitors": 2,
+                        "floor_score_permille": 1000,
+                        "floor_bus_mode": "quad",
+                        "floor_bus_width_bits": 4,
+                        "floor_flash_mhz": 80,
+                        "worst_xip_stall_p99_us": 180,
+                        "worst_xip_stall_max_us": 240,
+                        "worst_core_util_p99_permille": 540,
+                        "worst_imbalance_max_permille": 85,
+                        "worst_barrier_wait_p99_us": 220,
+                        "primary_bottleneck_tag": "none",
+                        "targets": [{
+                            "target": "mcu0",
+                            "overall": "optimal",
+                            "active_mask": 3,
+                            "active_monitors": 2,
+                            "compute_efficiency_score_permille": 1000,
+                            "actual_bus_mode": "quad",
+                            "actual_bus_width_bits": 4,
+                            "actual_flash_mhz": 80,
+                            "theoretical_xip_peak_kb_s": 40000,
+                            "xip_stall_p99_us": 180,
+                            "xip_stall_max_us": 240,
+                            "core0_util_p99_permille": 540,
+                            "core1_util_p99_permille": 500,
+                            "imbalance_max_permille": 85,
+                            "barrier_wait_p99_us": 220,
+                            "primary_bottleneck_tag": "none",
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("compute efficiency json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -12933,6 +13184,10 @@ mod tests {
         assert!(html.contains(
             "V-PACE: PASS (locked, hdrm 10833 us, loop 24800 us, det 6800 us, 0 spk, hold)"
         ));
+        assert!(html.contains(
+            "COMPUTE-EFF: PASS (optimal, score 100.0%, quad@80MHz, stall 240 us, core 54.0%, imb 8.5%, bar 220 us, none)"
+        ));
+        assert!(html.contains("MCU Compute Efficiency Receipt Gate"));
         assert!(html.contains("MCU Vision Pacing Receipt Gate"));
         assert!(html.contains("MCU 7-Domain Full-Fleet Health Gate"));
         assert!(html.contains("MCU 7-Domain Full-Node Health Gate"));
@@ -13124,6 +13379,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,
