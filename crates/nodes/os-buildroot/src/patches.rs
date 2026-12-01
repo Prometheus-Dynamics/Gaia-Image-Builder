@@ -55,7 +55,9 @@
 //! build then differs from the default one. A patch that changes outputs
 //! (`changes_outputs`) adds its digest when it applies.
 //!
-//! `GAIA_BUILDROOT_PATCHES=off` builds the upstream source, for debugging.
+//! `GAIA_BUILDROOT_PATCHES=off` builds the source as it is, and only a
+//! stand-in Buildroot (a test's, with no `BR2_VERSION`): a real Buildroot
+//! source with it fails the step, so no build drops Gaia's patches quietly.
 
 use gaia_step::{Ctx, Digest, KeyBuilder, Step, StepError, Store, Tool, Work};
 use std::fs;
@@ -522,6 +524,19 @@ fn patch_command(tree: &Path, file: &Path) -> Command {
     command
 }
 
+/// Whether [`Mode::Off`] may build `src`: only a stand-in Buildroot, one
+/// whose Makefile sets no `BR2_VERSION`. A real source would be built with
+/// every patch dropped, which no build is to do quietly.
+pub(crate) fn off_allowed(src: &Path) -> Result<(), String> {
+    match buildroot_version(src) {
+        Err(_) => Ok(()),
+        Ok(version) => Err(format!(
+            "{ENV}=off is for a stand-in Buildroot in a test, and this source is Buildroot {version}: \
+             unset {ENV} to build it with the patches made for it"
+        )),
+    }
+}
+
 /// Makes `prepared`'s source the patched copy (or leaves the upstream one
 /// for [`Mode::Off`]), and sets the key entry the choice makes. Every
 /// Buildroot step of a build calls this before it keys or runs anything.
@@ -532,6 +547,7 @@ pub(crate) fn apply_to(
     mode: Mode,
 ) -> Result<(), StepError> {
     if mode == Mode::Off {
+        off_allowed(&prepared.src).map_err(|why| StepError::body(NAME, why))?;
         prepared.patch_key = key_entry(mode, &[]);
         return Ok(());
     }
@@ -1218,6 +1234,27 @@ mod tests {
             );
             assert_eq!(kernel_parser_hosts(version, false, &[]), "", "{version}");
         }
+    }
+
+    #[test]
+    fn off_is_refused_for_a_real_buildroot_and_allowed_for_a_stand_in() {
+        for version in ["2026.02.3", "2026.08"] {
+            let real = tempfile::tempdir().expect("tempdir");
+            let makefile = format!("export BR2_VERSION := {version}\n");
+            fs::write(real.path().join("Makefile"), makefile).expect("Makefile");
+            let why = off_allowed(real.path()).expect_err("a real source");
+            assert_eq!(
+                why,
+                format!(
+                    "{ENV}=off is for a stand-in Buildroot in a test, and this source is Buildroot {version}: \
+                     unset {ENV} to build it with the patches made for it"
+                )
+            );
+        }
+        let stand_in = tempfile::tempdir().expect("tempdir");
+        assert_eq!(off_allowed(stand_in.path()), Ok(()));
+        fs::write(stand_in.path().join("Makefile"), "all:\n\ttrue\n").expect("Makefile");
+        assert_eq!(off_allowed(stand_in.path()), Ok(()));
     }
 
     #[test]
