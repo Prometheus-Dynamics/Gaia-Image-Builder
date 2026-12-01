@@ -183,12 +183,12 @@ Recipes as data, descriptions to a GraphDocument, and the `gaia` command.
 - [x] [F6](docs/prs/F6.md) `gaia lock` (wave 6; needs F3, C1, C2, C3) — done 01f2793c (#40, 2026-11-11)
 - [x] [F7](docs/prs/F7.md) SD/eMMC disk image recipe — done 10beed87 (#72, 2026-11-13)
 - [x] [F8](docs/prs/F8.md) The OS and the board in the graph — done 5afedf67 (#69, 2026-11-13)
-- [ ] [F9](docs/prs/F9.md) Buildroot's downloads in the lock, and D2's caches on the os step — partly done: shared downloads by sha256 db9f61f1, ccache 67c82036, resume f8888603; open: `gaia lock` recording every Buildroot download (not found on next)
+- [ ] [F9](docs/prs/F9.md) Buildroot's downloads in the lock, and D2's caches on the os step — partly done: shared downloads by sha256 db9f61f1, ccache 67c82036, resume f8888603; the lock records every Buildroot download (`<image>.os.downloads`, proven end to end 2026-11-30 on rock-5c-demo: a package added is refused naming its files and `gaia lock --update`, the re-lock adds them, a changed digest fails the fetch), and a locked make fetches nothing (BR2_PRIMARY_SITE_ONLY to an empty site); open: the clean-build reason, `gaia.os.buildroot.rebuild-reason`, is a node no graph wires, so no run prints it
 - [x] [F10](docs/prs/F10.md) A disk that boots from the slot — done 0f11917e (recipes/slot-disk.toml), bootloader areas c0d084fa (#152)
 - [x] [F11](docs/prs/F11.md) A small OS change is a short rebuild — done 265f9a63 (--dev-reuse Buildroot), host seed 7d34b4bd, dev erofs c7198359, Rust target eb5c9bd2
 - [x] [F12](docs/prs/F12.md) The firmware-boot family, and files a tool makes at build time — done 987984b3 + bb98a262 (rpi-ramdisk-boot), 7a5bbb16 (assembled files), c3cef016 (generator in sandbox)
 - [x] [F13](docs/prs/F13.md) A pinned build root — done 08e71181 (Rust toolchain a pinned source); the C compiler is the product's (old row 26 closed 2026-11-23)
-- [ ] [F14](docs/prs/F14.md) A flasher's outputs — partly done: initramfs-boot and rpi-ramdisk-boot recipes, flasher initramfs (rows 41/42); open: an Android boot image for `fastboot boot` (none on next)
+- [~] [F14](docs/prs/F14.md) A flasher's outputs — partly done: initramfs-boot and rpi-ramdisk-boot recipes, flasher initramfs (rows 41/42); parked (coordinator 2026-11-30): an Android boot image for `fastboot boot`, as no product or bench board needs one
 - [x] [F15](docs/prs/F15.md) Smaller things the board files need — done: board `patches` series, `--input` (args.rs), `kernel-module` builder 9f741405; no-way-in notice 92a17bb1; bootloader USB sign of life (board check owed); `trial_attempts` counter: Lemnos's generator, not Gaia's (2026-11-30)
 
 ## G. Boards
