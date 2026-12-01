@@ -135,6 +135,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-vision-budget-gate-verify",
     "gaia.mcu-vision-compliance-gate",
     "gaia.mcu-vision-compliance-gate-verify",
+    "gaia.mcu-vision-pacing-gate",
+    "gaia.mcu-vision-pacing-gate-verify",
     "gaia.mcu-watchdog-gate",
     "gaia.mcu-watchdog-gate-verify",
     "gaia.mcu-work-scheduler-gate",
@@ -5020,6 +5022,113 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 "verified {overall}, score {}.{}%, {active}/4 0x{mask:02x}, lat {lat_us} us, {faults} faults",
                                 score / 10,
                                 score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-vision-pacing-gate" => {
+            if let Err(err) =
+                crate::mcu_vision_pacing_gate::reject_vision_pacing_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let action = val
+                            .get("worst_action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let hdrm = val
+                            .get("floor_headroom_us")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        let loop_max = val
+                            .get("worst_loop_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let det_max = val
+                            .get("worst_det_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spikes = val
+                            .get("total_spike_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, hdrm {hdrm} us, loop {loop_max} us, det {det_max} us, {spikes} spk, {action}",
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "passed=false".into());
+                        (PolicyGateStatus::Fail, detail)
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-vision-pacing-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_vision_pacing_gate::reject_vision_pacing_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let action = val
+                            .get("worst_action")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let hdrm = val
+                            .get("floor_headroom_us")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        let loop_max = val
+                            .get("worst_loop_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let det_max = val
+                            .get("worst_det_max_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spikes = val
+                            .get("total_spike_frames")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, hdrm {hdrm} us, loop {loop_max} us, det {det_max} us, {spikes} spk, {action}",
                             ),
                         )
                     }

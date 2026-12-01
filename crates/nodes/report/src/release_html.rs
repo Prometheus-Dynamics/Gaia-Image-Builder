@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 55;
+const RECIPE_VERSION: u32 = 56;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -250,6 +250,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_peripherals_health_gate: Option<&'a Value>,
     pub mcu_full_node_health_gate: Option<&'a Value>,
     pub mcu_full_fleet_health_gate: Option<&'a Value>,
+    pub mcu_vision_pacing_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -2095,6 +2096,41 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             escape_html(overall),
             score / 10,
             score % 10,
+        );
+    }
+    if let Some(vp) = inputs.mcu_vision_pacing_gate {
+        let ok = vp.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = vp
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let action = vp
+            .get("worst_action")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let hdrm = vp
+            .get("floor_headroom_us")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let loop_max = vp
+            .get("worst_loop_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let det_max = vp
+            .get("worst_det_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spikes = vp
+            .get("total_spike_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">V-PACE: {txt} ({}, hdrm {hdrm} us, loop {loop_max} us, det {det_max} us, {spikes} spk, {})</span> ",
+            escape_html(overall),
+            escape_html(action),
         );
     }
     out.push_str("</div></header>\n");
@@ -9337,6 +9373,115 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bf) MCU Vision Pacing Receipt Gate (gaia.mcu-vision-pacing-gate)
+    if let Some(vp) = inputs.mcu_vision_pacing_gate {
+        let ok = vp.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let overall = vp
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let action = vp
+            .get("worst_action")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let hdrm = vp
+            .get("floor_headroom_us")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let loop_p99 = vp
+            .get("worst_loop_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let loop_max = vp
+            .get("worst_loop_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let det_p99 = vp
+            .get("worst_det_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let det_max = vp
+            .get("worst_det_max_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spikes = vp
+            .get("total_spike_frames")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = vp
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        out.push_str("<section class=\"card\">\n");
+        let _ = writeln!(
+            out,
+            "<h2>MCU Vision Pacing Receipt Gate <span class=\"pill {cls}\">{txt}</span></h2>"
+        );
+        let _ = writeln!(
+            out,
+            "<div class=\"meta\">Overall: <code>{}</code> &bull; Action: <code>{}</code> &bull; Floor headroom: <strong>{hdrm} us</strong> &bull; Loop P99/MAX: <strong>{loop_p99}/{loop_max} us</strong> &bull; Det P99/MAX: <strong>{det_p99}/{det_max} us</strong> &bull; Spikes: <strong>{spikes}</strong> &bull; Active monitors: <strong>{active}/2</strong></div>",
+            escape_html(overall),
+            escape_html(action),
+        );
+        if let Some(targets) = vp.get("targets").and_then(Value::as_array) {
+            out.push_str(
+                "<table><thead><tr><th>Target</th><th>Overall</th><th>Action (VTS)</th><th>Period (us)</th><th>Headroom (us)</th><th>Loop P99/MAX (us)</th><th>Det P99/MAX (us)</th><th>Dominant</th><th>Spike Stage</th><th>Spikes</th><th>Status</th></tr></thead><tbody>\n",
+            );
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("default");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tact = t
+                    .get("recommended_action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let tcvts = t.get("current_vts").and_then(Value::as_u64).unwrap_or(0);
+                let trvts = t
+                    .get("recommended_vts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tper = t
+                    .get("current_period_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let thdrm = t.get("headroom_us").and_then(Value::as_i64).unwrap_or(0);
+                let tlp99 = t.get("loop_p99_us").and_then(Value::as_u64).unwrap_or(0);
+                let tlmax = t.get("loop_max_us").and_then(Value::as_u64).unwrap_or(0);
+                let tdp99 = t.get("det_p99_us").and_then(Value::as_u64).unwrap_or(0);
+                let tdmax = t.get("det_max_us").and_then(Value::as_u64).unwrap_or(0);
+                let tdom = t
+                    .get("dominant_stage_tag")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                let tspk_st = t
+                    .get("worst_spike_stage_tag")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
+                let tspk = t
+                    .get("spike_frame_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>{}</code> ({tcvts}&rarr;{trvts})</td><td>{tper}</td><td>{thdrm}</td><td>{tlp99}/{tlmax}</td><td>{tdp99}/{tdmax}</td><td><code>{}</code></td><td><code>{}</code></td><td>{tspk}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    escape_html(tact),
+                    escape_html(tdom),
+                    escape_html(tspk_st),
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -9429,7 +9574,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_reliability_gate,
         mcu_peripherals_health_gate,
         mcu_full_node_health_gate,
-        mcu_full_fleet_health_gate
+        mcu_full_fleet_health_gate,
+        mcu_vision_pacing_gate
     ),
     outputs(html)
 )]
@@ -9500,6 +9646,7 @@ pub fn report_release_html(
     mcu_peripherals_health_gate: Option<&Artifact>,
     mcu_full_node_health_gate: Option<&Artifact>,
     mcu_full_fleet_health_gate: Option<&Artifact>,
+    mcu_vision_pacing_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -9580,6 +9727,7 @@ pub fn report_release_html(
     let periph_obj = opt_obj("mcu_peripherals_health_gate", mcu_peripherals_health_gate)?;
     let full_node_obj = opt_obj("mcu_full_node_health_gate", mcu_full_node_health_gate)?;
     let full_fleet_obj = opt_obj("mcu_full_fleet_health_gate", mcu_full_fleet_health_gate)?;
+    let vision_pacing_obj = opt_obj("mcu_vision_pacing_gate", mcu_vision_pacing_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -9770,6 +9918,9 @@ pub fn report_release_html(
     }
     if let Some(o) = full_fleet_obj {
         key = key.input("mcu_full_fleet_health_gate", o.digest);
+    }
+    if let Some(o) = vision_pacing_obj {
+        key = key.input("mcu_vision_pacing_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -10612,6 +10763,15 @@ pub fn report_release_html(
                 )
                 .map_err(fail)?;
             }
+            let vision_pacing_val = load_checked_json(
+                "mcu_vision_pacing_gate",
+                vision_pacing_obj,
+                "gaia.mcu-vision-pacing-gate",
+            )?;
+            if let Some(ref vp) = vision_pacing_val {
+                crate::mcu_vision_pacing_gate::reject_vision_pacing_forbidden_min_keys(vp, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -10688,6 +10848,7 @@ pub fn report_release_html(
                 mcu_peripherals_health_gate: periph_val.as_ref(),
                 mcu_full_node_health_gate: full_node_val.as_ref(),
                 mcu_full_fleet_health_gate: full_fleet_val.as_ref(),
+                mcu_vision_pacing_gate: vision_pacing_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -12629,6 +12790,44 @@ mod tests {
                 )
                 .expect("full fleet health json"),
             ),
+            mcu_vision_pacing_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-vision-pacing-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "locked",
+                        "worst_action": "hold",
+                        "floor_active_monitors": 2,
+                        "floor_headroom_us": 10833,
+                        "worst_loop_p99_us": 22500,
+                        "worst_loop_max_us": 24800,
+                        "worst_det_p99_us": 6200,
+                        "worst_det_max_us": 6800,
+                        "total_spike_frames": 0,
+                        "targets": [{
+                            "target": "cam0",
+                            "overall": "locked",
+                            "active_mask": 3,
+                            "active_monitors": 2,
+                            "current_vts": 1120,
+                            "current_period_us": 33333,
+                            "recommended_action": "hold",
+                            "recommended_vts": 1120,
+                            "dominant_stage_tag": "detect",
+                            "worst_spike_stage_tag": "",
+                            "loop_p99_us": 22500,
+                            "loop_max_us": 24800,
+                            "det_p99_us": 6200,
+                            "det_max_us": 6800,
+                            "headroom_us": 10833,
+                            "spike_frame_count": 0,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("vision pacing json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -12731,6 +12930,10 @@ mod tests {
                 "FULL-FLEET: PASS (nominal, score 100.0%, 3N/0D/0F/0S, 7/7 dom, 0 faults)"
             )
         );
+        assert!(html.contains(
+            "V-PACE: PASS (locked, hdrm 10833 us, loop 24800 us, det 6800 us, 0 spk, hold)"
+        ));
+        assert!(html.contains("MCU Vision Pacing Receipt Gate"));
         assert!(html.contains("MCU 7-Domain Full-Fleet Health Gate"));
         assert!(html.contains("MCU 7-Domain Full-Node Health Gate"));
         assert!(html.contains("MCU 3-Monitor Peripherals Health Gate"));
@@ -12921,6 +13124,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

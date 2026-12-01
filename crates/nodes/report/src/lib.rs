@@ -72,6 +72,7 @@ mod mcu_stage_profiler_gate;
 mod mcu_thermal_power_gate;
 mod mcu_vision_budget_gate;
 mod mcu_vision_compliance_gate;
+mod mcu_vision_pacing_gate;
 mod mcu_watchdog_gate;
 mod mcu_work_scheduler_gate;
 mod model;
@@ -511,6 +512,14 @@ pub use mcu_vision_compliance_gate::{
     render_mcu_vision_compliance_gate_markdown, report_mcu_vision_compliance_gate,
     verify_mcu_vision_compliance_gate_bytes,
 };
+pub use mcu_vision_pacing_gate::{
+    MCU_VISION_PACING_GATE_FORMAT, MCU_VISION_PACING_GATE_VERIFY_FORMAT,
+    MCU_VISION_PACING_GATE_VERSION, McuVisionPacingGateReport, McuVisionPacingGateVerifyReceipt,
+    McuVisionPacingPolicy, McuVisionPacingTargetSummary, check_mcu_vision_pacing_gate,
+    evaluate_mcu_vision_pacing_payload, reject_vision_pacing_forbidden_min_keys,
+    render_mcu_vision_pacing_markdown, report_mcu_vision_pacing_gate,
+    verify_mcu_vision_pacing_gate_report,
+};
 pub use mcu_watchdog_gate::{
     MCU_WATCHDOG_GATE_FORMAT, MCU_WATCHDOG_GATE_VERIFY_FORMAT, MCU_WATCHDOG_GATE_VERIFY_VERSION,
     MCU_WATCHDOG_GATE_VERSION, McuWatchdogCeilings, McuWatchdogGateReport,
@@ -622,7 +631,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 114] = [
+pub const NODES: [&NodeRecord; 116] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -728,6 +737,8 @@ pub const NODES: [&NodeRecord; 114] = [
     &mcu_vision_budget_gate::CHECK_MCU_VISION_BUDGET_GATE_NODE,
     &mcu_vision_compliance_gate::REPORT_MCU_VISION_COMPLIANCE_GATE_NODE,
     &mcu_vision_compliance_gate::CHECK_MCU_VISION_COMPLIANCE_GATE_NODE,
+    &mcu_vision_pacing_gate::REPORT_MCU_VISION_PACING_GATE_NODE,
+    &mcu_vision_pacing_gate::CHECK_MCU_VISION_PACING_GATE_NODE,
     &mcu_watchdog_gate::REPORT_MCU_WATCHDOG_GATE_NODE,
     &mcu_watchdog_gate::CHECK_MCU_WATCHDOG_GATE_NODE,
     &mcu_work_scheduler_gate::REPORT_MCU_WORK_SCHEDULER_GATE_NODE,
