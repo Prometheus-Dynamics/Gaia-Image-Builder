@@ -138,7 +138,13 @@ files.firmware  /…/store/objects/file/…
 
 `gaia show <image>.<output>` reads the latest build's record, and says
 where the output is, its size, the step that made it and every step it
-was made from:
+was made from. It says where the build came from too, as its record
+keeps it: the gaia that ran, the command line, the revision of the git
+repository holding the product (and `dirty` when a tracked file differed
+from it), the lock and each `--input` by digest, the `--setting`,
+`--git-local`, `--recipes` and `--tool` flags, and the environment
+variables the graph reads (a signing key's file) by name and whether
+they were set, never their values:
 
 ```console
 $ gaia show files.firmware
@@ -146,6 +152,11 @@ files.firmware  gaia:artifact
 object  file:sha256:…
 path  /…/store/objects/file/…
 build  /…/runs/….json (…/product.toml)
+gaia  gaia … (…)
+command  … build product.toml …
+product repo …
+lock  /…/gaia.lock sha256:…
+tool  python=/usr/bin/python3
 size  … bytes
 step  gaia.compress.zstd …
 from:

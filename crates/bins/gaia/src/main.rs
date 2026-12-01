@@ -21,6 +21,7 @@ mod dev;
 mod image_sizes;
 mod lock_record;
 mod project;
+mod provenance;
 mod record;
 mod rootfs_sizes;
 mod show;

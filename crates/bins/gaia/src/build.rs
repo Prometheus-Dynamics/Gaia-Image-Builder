@@ -121,6 +121,7 @@ pub(crate) fn build_one(options: &args::Project) -> Result<Run, Stop> {
     // a build that dies leaves a record that says so.
     let product = std::path::absolute(&project.product).unwrap_or(project.product.clone());
     let mut run = Run::started(product, u64::try_from(start_ns).unwrap_or(u64::MAX));
+    run.provenance = Some(crate::provenance::of(options, &project.built.doc));
     run.write(&store)?;
     let watch = Watch::start(gaia_progress::Options::for_stderr(
         logs_dir(&store),

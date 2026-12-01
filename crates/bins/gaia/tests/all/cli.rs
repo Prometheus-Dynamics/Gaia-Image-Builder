@@ -236,6 +236,96 @@ fn a_package_is_built_from_component_files_with_its_control_fed() {
     assert_ne!(first, second, "a changed [package] kept the key");
 }
 
+/// A build's record says where it came from: the command, the product's
+/// repository and its HEAD (dirty when a tracked file changed), and the lock
+/// by digest; `gaia show` prints it.
+#[test]
+fn a_build_records_where_it_came_from() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/packages");
+    copy_dir(&examples, dir.path());
+    let _ = std::fs::remove_file(dir.path().join("gaia.lock"));
+    assert!(gaia(dir.path(), &["lock", "product.toml"]).status.success());
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=gaia",
+                "-c",
+                "user.email=gaia@example.invalid",
+            ])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let Some(_) = git(&["init", "-q"]) else {
+        println!("git is not available; provenance not compared");
+        return;
+    };
+    std::fs::write(dir.path().join(".gitignore"), "store/\nruns/\n").expect("ignore");
+    git(&["add", "-A"]).expect("add");
+    git(&["commit", "-q", "-m", "product"]).expect("commit");
+    let head = git(&["rev-parse", "HEAD"]).expect("head");
+
+    let latest = |dir: &Path| -> serde_json::Value {
+        let runs = dir.join("runs");
+        let mut names: Vec<_> = std::fs::read_dir(&runs)
+            .expect("runs")
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        serde_json::from_slice(&std::fs::read(names.last().expect("a record")).expect("read"))
+            .expect("json")
+    };
+    let out = gaia(dir.path(), &["build", "product.toml", "--jobs", "2"]);
+    assert!(out.status.success());
+    let run = latest(dir.path());
+    let p = &run["provenance"];
+    assert_eq!(p["command"][1], "build", "{p}");
+    assert_eq!(p["command"][2], "product.toml", "{p}");
+    assert_eq!(p["product_repo"]["head"], head.as_str(), "{p}");
+    assert_eq!(p["product_repo"]["dirty"], false, "{p}");
+    let lock = std::fs::read(dir.path().join("gaia.lock")).expect("lock");
+    let digest = format!("sha256:{}", gaia_store::Digest::of_bytes(&lock).hex());
+    assert_eq!(p["lock"]["digest"], digest.as_str(), "{p}");
+    assert!(
+        p["gaia"].as_str().is_some_and(|g| g.starts_with("gaia ")),
+        "{p}"
+    );
+
+    let out = gaia(dir.path(), &["show", "robot-status.ipk"]);
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    for want in [
+        format!(
+            "product repo {}",
+            dir.path().canonicalize().expect("dir").display()
+        ),
+        format!("at {head}"),
+        "command ".to_string(),
+        format!("lock    {}", dir.path().join("gaia.lock").display()),
+    ] {
+        assert!(text.contains(&want), "no `{want}` in:\n{text}");
+    }
+
+    // A tracked file changed: the record says dirty.
+    let readme = dir.path().join("product.toml");
+    let text = std::fs::read_to_string(&readme).expect("read");
+    std::fs::write(&readme, format!("{text}\n# a note\n")).expect("write");
+    assert!(
+        gaia(dir.path(), &["build", "product.toml"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        latest(dir.path())["provenance"]["product_repo"]["dirty"],
+        true
+    );
+}
+
 /// The commit part of a `gaia <version> (<commit>)` line, or `None` when the
 /// line is not that shape: a 40-hex commit with an optional `-dirty`,
 /// `unknown`, or `gate` (what the gate builds with).

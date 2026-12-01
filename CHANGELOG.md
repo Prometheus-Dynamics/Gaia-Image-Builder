@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- A build's record says where the build came from, and `gaia show` prints it: the gaia that ran (version and commit), the command line as given and its directory, the git repository that holds the product with its HEAD and whether a tracked file differed from it, the lock and each `--input` by path and sha256, the `--setting`, `--git-local`, `--recipes` and `--tool` flags, and the environment variables the graph reads by name (a signing key's file: `ATLAS_BENCH_SEED_FILE set`), never their values. Until now a record held the product's path alone, and an image's inputs had to be put together again by hand from logs (PV 2027's pv1494, whose plan log was gone). The record's `provenance` field; records written before it read as before, and `gaia show` says theirs was not recorded.
+
 - `gaia clean` removes the Buildroot build records and kept make directories of builds it does not keep. A record (`buildroot-builds/`) goes when none of the kept builds made its output; a kept make directory (`buildroot-resume/`) goes when its output's last attempt is older than the oldest kept build, or when nothing names it. `--dry-run` says what it would remove (`would remove 1 Buildroot build records and 1 kept make directories of builds no longer kept: … MiB`). Until now both only grew.
 
 - `gaia build --until` with a name that is no step says the steps by the names `gaia plan` lists, and the node ids apart, with the closest name: ``the product has no step `hello-b.buid`; did you mean `hello-b.build`? its steps, by the names `gaia plan` lists, are …; a node id takes every step of it: …``. Until now it listed node ids as steps.

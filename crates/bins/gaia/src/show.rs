@@ -29,6 +29,14 @@ pub fn show(options: &args::Show) -> Result<(), Stop> {
     println!("object  {}", output.object);
     println!("path    {}", path.display());
     println!("build   {} ({})", latest.display(), run.product.display());
+    match &run.provenance {
+        Some(provenance) => {
+            for line in crate::provenance::lines(provenance) {
+                println!("{line}");
+            }
+        }
+        None => println!("provenance not recorded (a record from before gaia recorded it)"),
+    }
     match output.object.kind {
         Kind::File => {
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
