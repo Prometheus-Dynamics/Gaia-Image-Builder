@@ -240,6 +240,58 @@ fn a_changed_file_in_a_tree_beside_the_product_changes_its_digest() {
     assert!(lines[0].contains("c.files"), "{lines:?}");
 }
 
+/// `--check` hashes each directory source: a changed file, or a file made
+/// executable, fails it by the source's name with the digest locked and the one
+/// now, until `gaia lock` records it.
+#[test]
+fn a_changed_tree_fails_the_check_until_it_is_locked_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let options = shared_tree(dir.path());
+    run(&options);
+    let check = || {
+        gaia_lock_cmd::command::run(&[
+            options.product.display().to_string(),
+            "--check".into(),
+            "--tool".into(),
+            format!("git={NO_TOOL}"),
+            "--tool".into(),
+            format!("curl={NO_TOOL}"),
+        ])
+    };
+    check().expect("the tree is as locked");
+    let file = dir.path().join("devices/components/c/files/a");
+    let Some(Entry::Tree { digest: locked, .. }) = Lock::read(&lock_path(&options))
+        .expect("reads")
+        .get("c.files")
+        .cloned()
+    else {
+        panic!("c.files is a tree");
+    };
+    write(&file, "b\n");
+    let (code, message) = check().expect_err("changed");
+    assert_eq!(code, 1);
+    assert!(
+        message.contains(&format!(
+            "changed since locked: c.files ({locked} -> sha256:"
+        )),
+        "{message}"
+    );
+    run(&options);
+    check().expect("locked again");
+
+    // Group write, as a umask-002 checkout gives, is no change; the execute
+    // bit is one.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o664)).expect("chmod");
+    check().expect("a checkout's umask is not a change");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let (_, message) = check().expect_err("the execute bit is part of the tree");
+    assert!(
+        message.contains("changed since locked: c.files"),
+        "{message}"
+    );
+}
+
 /// A git repository with one commit at `main`, in `root`; its head.
 fn repo_at(root: &Path) -> (PathBuf, String) {
     let repo = root.join("repo");
@@ -482,4 +534,82 @@ fn check_asks_for_nothing_and_says_what_is_missing() {
     let (code, message) = check(&[]).expect_err("missing");
     assert_eq!(code, 1);
     assert!(message.contains("not in the lock: c.extra"), "{message}");
+}
+
+/// A path as the lock writes it: relative to the product's directory.
+#[test]
+fn relative_paths_under_beside_and_the_same() {
+    let base = std::path::Path::new("/w/devices/products/p");
+    for (path, expected) in [
+        ("/w/devices/products/p/files", "files"),
+        ("/w/devices/products/p/a/b", "a/b"),
+        ("/w/devices/components/c/files", "../../components/c/files"),
+        ("/w/devices/products/p", "."),
+        ("/w/devices/products/p/x/../y", "y"),
+        ("/elsewhere/tree", "../../../../elsewhere/tree"),
+    ] {
+        assert_eq!(
+            gaia_lock_cmd::relative(std::path::Path::new(path), base),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+/// A product that extends `product`'s: the lock records the base by its
+/// path from the app and its content, and a change to the base's files is
+/// a change to the lock, which `--check` refuses until it is locked again.
+#[test]
+fn a_base_product_is_locked_by_its_content() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = product(
+        dir.path(),
+        &format!("[sources.root]\nimage = \"{IMAGE}@{DIGEST}\"\n"),
+    );
+    write(
+        &dir.path().join("app/product.toml"),
+        "version = 1\nextends = \"../p/product.toml\"\nname = \"app\"\n[[images]]\nname = \"i\"\n[images.settings]\nid = \"app\"\n",
+    );
+    let options = Options {
+        product: dir.path().join("app/product.toml"),
+        ..base
+    };
+    let lines = run(&options);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let lock_file = lock_path(&options);
+    assert_eq!(lock_file, dir.path().join("app/gaia.lock"));
+    let written = Lock::read(&lock_file).expect("reads");
+    let Some(Entry::Product { path, digest }) = written.get("extends.p") else {
+        panic!("no product entry extends.p: {written:?}");
+    };
+    assert_eq!(path, "../p/product.toml");
+    assert!(
+        digest.starts_with("sha256:") && digest.len() == 71,
+        "{digest}"
+    );
+    let text = std::fs::read_to_string(&lock_file).expect("text");
+    assert!(text.contains("kind = \"product\""), "{text}");
+    assert!(lock(&options).expect("locks").1.is_empty(), "unchanged");
+
+    let check = || {
+        gaia_lock_cmd::command::run(&[
+            options.product.display().to_string(),
+            "--check".into(),
+            "--tool".into(),
+            format!("git={NO_TOOL}"),
+        ])
+    };
+    check().expect("the lock matches");
+    // The base's board changes: its digest does, so the lock is stale.
+    write(
+        &dir.path().join("p/boards/b/board.toml"),
+        "version = 1\nname = \"b\"\n[target]\narch = \"x86_64\"\nos = \"linux\"\n# changed\n",
+    );
+    let (code, message) = check().expect_err("stale");
+    assert_eq!(code, 1);
+    assert!(message.contains("extends.p"), "{message}");
+    let lines = run(&options);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("extends.p"), "{lines:?}");
+    check().expect("locked again");
 }

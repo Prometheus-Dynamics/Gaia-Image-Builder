@@ -14,10 +14,11 @@
 //!   `BR2_CCACHE=y` (off by default), and its directory is the host's
 //!   (`ccache_dir`, one for each store). Neither is a node here: the
 //!   directory is no part of the key or of the output.
-//! - **Clean builds** (`rebuild`): a config change makes a new key, and the
-//!   node rebuilds from nothing. It names the config options that changed
-//!   between the previous and the current fragments, so the reason is in
-//!   the run's output and not only in the key.
+//! - **Clean builds**: a change makes a new key, and the Buildroot step
+//!   builds from nothing. The step itself says why (`gaia_os_buildroot::
+//!   rebuild`): the config options, the toolchain or the sources that
+//!   changed, or the cache that is missing, against the last build of the
+//!   same output, in its log and in the run's summary.
 //! - **Interrupted make** (`interrupted`): a marker a make leaves behind
 //!   when it is killed, and the package build directories it was in the
 //!   middle of, which are removed so the next make builds them again from
@@ -27,16 +28,17 @@
 //! policy; the store is the only state a node keeps.
 
 mod downloads;
-pub mod interrupted;
-mod rebuild;
+mod locked;
 
 pub use downloads::{Filled, LockedFile, fill, locked_file, os_buildroot_downloads};
-pub use rebuild::{reasons, settings};
+pub use gaia_os_buildroot::interrupted;
+pub use gaia_os_buildroot::rebuild::{reasons, settings};
+pub use locked::{check, os_buildroot_locked_downloads, parse};
 
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
 pub const NODES: [&NodeRecord; 2] = [
     &downloads::OS_BUILDROOT_DOWNLOADS_NODE,
-    &rebuild::OS_BUILDROOT_REBUILD_REASON_NODE,
+    &locked::OS_BUILDROOT_LOCKED_DOWNLOADS_NODE,
 ];

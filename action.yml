@@ -7,7 +7,7 @@
 #       product: examples/products/zero-3e-demo/product.toml
 #       command: plan
 #
-# See docs/ci.md for runners, caching and secrets.
+# The inputs below say what each one does.
 name: Gaia
 description: Install gaia, restore its content store, plan or build a product and keep the store.
 branding:
@@ -31,6 +31,12 @@ inputs:
     description: >-
       A git ref of Gaia to install instead of this action's own copy (for
       example a tag). Empty builds the copy the action was checked out at.
+    default: ""
+  gaia-bin:
+    description: >-
+      A gaia binary already built, such as one an earlier job of the
+      workflow built and passed on as an artifact. When set it is used as
+      it is, and the action neither restores nor builds one.
     default: ""
   store:
     description: The content store directory, absolute or relative to working-directory.
@@ -65,34 +71,55 @@ runs:
         store="${STORE/#\~/$HOME}"
         echo "store=$(realpath -m "$store")" >> "$GITHUB_OUTPUT"
         # The binary cache key: the ref asked for, or the content of this
-        # action's own copy. The repository keeps no Cargo.lock (it is
-        # ignored), so the manifests and sources stand for the build.
+        # action's own copy. `cargo install --locked` below builds exactly
+        # the committed Cargo.lock, with the flags of scripts/shipped-flags.sh,
+        # so those stand for the build with the manifests and sources.
         if [[ -n "$GAIA_REF" ]]; then
-          key="ref-$GAIA_REF"
+          key="ref-locked-remapped-$GAIA_REF"
         else
-          key="src-$(cd "$ACTION_PATH" && find Cargo.toml rust-toolchain.toml crates -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+          key="src-$(cd "$ACTION_PATH" && find Cargo.toml Cargo.lock rust-toolchain.toml scripts/shipped-flags.sh crates -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
         fi
         echo "gaia-key=$key" >> "$GITHUB_OUTPUT"
 
+    - name: Use the given gaia binary
+      if: inputs.gaia-bin != ''
+      shell: bash
+      env:
+        GAIA_BIN: ${{ inputs.gaia-bin }}
+      run: |
+        set -euo pipefail
+        # An artifact keeps no file mode, so the binary is made executable.
+        install -D -m 0755 "$GAIA_BIN" "$HOME/.cargo/bin/gaia"
+
     - name: Restore the gaia binary
       id: gaia-bin
+      if: inputs.gaia-bin == ''
       uses: actions/cache@v4
       with:
         path: ~/.cargo/bin/gaia
         key: gaia-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.paths.outputs.gaia-key }}
 
     - name: Install gaia
-      if: steps.gaia-bin.outputs.cache-hit != 'true'
+      if: inputs.gaia-bin == '' && steps.gaia-bin.outputs.cache-hit != 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         GAIA_REF: ${{ inputs.gaia-ref }}
       run: |
         set -euo pipefail
+        # The committed Cargo.lock, never a fresh resolve (--locked), and no
+        # path of the runner's cargo home or toolchain in the binary
+        # (shipped-flags.sh, asked where each build runs: its rustc is the
+        # one whose sources are mapped).
+        flags="$ACTION_PATH/scripts/shipped-flags.sh"
+        # Assigned on its own, so a failure of the script stops the step.
         if [[ -n "$GAIA_REF" ]]; then
-          cargo install --git https://github.com/Prometheus-Dynamics/Gaia-Image-Builder --rev "$GAIA_REF" gaia
+          encoded=$("$flags")
+          CARGO_ENCODED_RUSTFLAGS=$encoded \
+            cargo install --locked --git https://github.com/Prometheus-Dynamics/Gaia-Image-Builder --rev "$GAIA_REF" gaia
         else
-          (cd "$ACTION_PATH" && rustup show active-toolchain >/dev/null && cargo install --path crates/bins/gaia)
+          (cd "$ACTION_PATH" && rustup show active-toolchain >/dev/null && encoded=$("$flags") &&
+            CARGO_ENCODED_RUSTFLAGS=$encoded cargo install --locked --path crates/bins/gaia)
         fi
 
     - name: Restore the content store

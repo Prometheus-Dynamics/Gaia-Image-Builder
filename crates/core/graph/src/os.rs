@@ -51,7 +51,8 @@
 //! fragment's whole directory.
 
 use crate::Error;
-use gaia_describe::{Board, FileRef, OsSpec, RelPath, Source};
+use crate::usb_sign_of_life;
+use gaia_describe::{Board, FileRef, OsSpec, Overlay, RelPath, Source};
 use gaia_lock::{Entry, Lock};
 use gaia_types::{Arch, ConfigFragment, OsConfig, SourceOverride};
 use std::fs;
@@ -67,6 +68,17 @@ pub(crate) enum InputFrom {
         base: Box<(String, InputFrom)>,
         patches: Vec<(String, InputFrom, String)>,
     },
+    /// A source with the files of another laid over it
+    /// (`gaia.source.overlay`): the source and the overlay's source, each
+    /// by its input name, the directory in the overlay, the keep list's
+    /// text, and the line `gaia plan` prints for it.
+    Overlaid {
+        base: Box<(String, InputFrom)>,
+        overlay: Box<(String, InputFrom)>,
+        path: String,
+        keep: String,
+        note: String,
+    },
     /// A locked source, written in `file` under `sources.<name>`.
     Source {
         file: PathBuf,
@@ -75,6 +87,12 @@ pub(crate) enum InputFrom {
     },
     /// A directory beside a description.
     Dir(PathBuf),
+    /// A file Gaia carries, by its name and text, as a tree with that file
+    /// alone (`gaia.source.text`).
+    Text {
+        name: &'static str,
+        text: &'static str,
+    },
     /// One file beside a description, as a tree with that file alone: the
     /// step that reads it does not depend on what else is in its directory
     /// (a README, a lock, another build's fragment).
@@ -224,6 +242,8 @@ pub(crate) fn plan(
                 name,
                 "kernel.source",
                 kernel.patches.as_deref(),
+                None,
+                &[],
                 lock,
                 "BR2_LINUX_KERNEL",
                 "LINUX",
@@ -391,6 +411,15 @@ pub(crate) fn plan(
             "BR2_TARGET_UBOOT=y".to_string(),
             "BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y".to_string(),
         ];
+        let sign_of_life = boot.usb_sign_of_life == Some(true);
+        if sign_of_life {
+            usb_sign_of_life::check(board, boot.source.as_deref(), lock)?;
+        }
+        let builtin: &[(&str, &str)] = if sign_of_life {
+            &usb_sign_of_life::PATCHES
+        } else {
+            &[]
+        };
         if let Some(name) = &boot.source {
             lines.extend(locked_source(
                 &mut plan,
@@ -398,6 +427,8 @@ pub(crate) fn plan(
                 name,
                 "bootloader.source",
                 boot.patches.as_deref(),
+                boot.overlay.as_ref(),
+                builtin,
                 lock,
                 "BR2_TARGET_UBOOT",
                 "UBOOT",
@@ -417,10 +448,26 @@ pub(crate) fn plan(
             "BR2_TARGET_UBOOT_BOARD_DEFCONFIG={}",
             quoted(name.strip_suffix("_defconfig").unwrap_or(name))
         ));
-        if let Some(files) = &boot.fragments {
+        let mut uboot_fragments = boot
+            .fragments
+            .as_deref()
+            .map(|files| files_list(&mut plan, files))
+            .unwrap_or_default();
+        if sign_of_life {
+            let (file, text) = usb_sign_of_life::FRAGMENT;
+            let input = plan.input(
+                "gaia.usb-sign-of-life".into(),
+                InputFrom::Text { name: file, text },
+            );
+            if !uboot_fragments.is_empty() {
+                uboot_fragments.push(' ');
+            }
+            uboot_fragments.push_str(&format!("@{input}@/{file}"));
+        }
+        if !uboot_fragments.is_empty() {
             lines.push(format!(
                 "BR2_TARGET_UBOOT_CONFIG_FRAGMENT_FILES={}",
-                quoted(&files_list(&mut plan, files))
+                quoted(&uboot_fragments)
             ));
         }
         let mut opts = Vec::new();
@@ -475,6 +522,8 @@ pub(crate) fn plan(
                     name,
                     "bootloader.trusted_firmware.source",
                     tf.patches.as_deref(),
+                    None,
+                    &[],
                     lock,
                     "BR2_TARGET_ARM_TRUSTED_FIRMWARE",
                     "ARM_TRUSTED_FIRMWARE",
@@ -798,18 +847,91 @@ fn locked_source(
     name: &str,
     key: &str,
     patches: Option<&[FileRef]>,
+    overlay: Option<&Overlay>,
+    builtin: &[(&'static str, &'static str)],
     lock: &Lock,
     prefix: &str,
     package: &str,
 ) -> Result<Vec<String>, Error> {
     let patches = patches.unwrap_or_default();
-    let (input, from) = board_source(board, name, key)?;
+    let (input, source_from) = board_source(board, name, key)?;
+    let field = key.strip_suffix(".source").unwrap_or(key);
+    // An overlay is laid on the source first; the patches then apply to
+    // what it leaves.
+    let (base, from) = match overlay {
+        None => (input.clone(), source_from),
+        Some(overlay) => {
+            let at = format!("{field}.overlay");
+            let (tree_name, tree) = board_source(board, &overlay.source, &format!("{at}.source"))?;
+            let rev = match lock.get(&tree_name) {
+                Some(Entry::Git { commit, .. }) => commit.clone(),
+                Some(Entry::Download { digest, .. }) => digest.clone(),
+                Some(Entry::Tree { digest, .. }) => digest.clone(),
+                Some(_) => {
+                    return Err(Error::at(
+                        &board.file,
+                        format!("{at}.source"),
+                        format!("`{}` is not a source tree", overlay.source),
+                    ));
+                }
+                None => {
+                    return Err(Error::at(
+                        &board.file,
+                        format!("sources.{}", overlay.source),
+                        format!("{tree_name} is not in the lock; lock it first"),
+                    ));
+                }
+            };
+            let keep_file = overlay.keep.path();
+            let keep = fs::read_to_string(keep_file).map_err(|e| {
+                Error::at(
+                    &board.file,
+                    format!("{at}.keep"),
+                    format!("{}: {e}", keep_file.display()),
+                )
+            })?;
+            let patterns = keep
+                .lines()
+                .map(|line| line.split('#').next().unwrap_or_default().trim())
+                .filter(|line| !line.is_empty())
+                .count();
+            if patterns == 0 {
+                return Err(Error::at(
+                    &board.file,
+                    format!("{at}.keep"),
+                    format!("{} names no file", keep_file.display()),
+                ));
+            }
+            let note = format!(
+                "overlay {}: {tree_name} at {rev}{}, the {patterns} pattern{} of {}",
+                input,
+                if overlay.path.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", overlay.path)
+                },
+                if patterns == 1 { "" } else { "s" },
+                keep_file.display()
+            );
+            (
+                format!("{input}.overlaid"),
+                InputFrom::Overlaid {
+                    base: Box::new((input.clone(), source_from)),
+                    overlay: Box::new((tree_name, tree)),
+                    path: overlay.path.clone(),
+                    keep,
+                    note,
+                },
+            )
+        }
+    };
     // With patches, the build takes the source as they leave it: a tree of
     // its own, under a name of its own; the lock still names the source.
-    let input_used = if patches.is_empty() {
-        plan.input(input.clone(), from)
+    // Gaia's own patches (`builtin`, a file name and its text) follow the
+    // board's.
+    let input_used = if patches.is_empty() && builtin.is_empty() {
+        plan.input(base, from)
     } else {
-        let field = key.strip_suffix(".source").unwrap_or(key);
         let mut trees = Vec::new();
         for (n, patch) in patches.iter().enumerate() {
             let at = format!("{field}.patches[{n}]");
@@ -854,10 +976,17 @@ fn locked_source(
             };
             trees.push((tree_name, tree, path));
         }
+        for (n, (file, text)) in builtin.iter().enumerate() {
+            trees.push((
+                format!("{input}.gaia-patch{n}"),
+                InputFrom::Text { name: file, text },
+                (*file).to_string(),
+            ));
+        }
         plan.input(
             format!("{input}.patched"),
             InputFrom::Patched {
-                base: Box::new((input.clone(), from)),
+                base: Box::new((base, from)),
                 patches: trees,
             },
         )
@@ -873,11 +1002,23 @@ fn locked_source(
             format!("{prefix}_CUSTOM_TARBALL_LOCATION={}", quoted(url)),
         ],
         Some(Entry::Tree { .. }) => Vec::new(),
-        Some(Entry::Image { .. }) => {
+        Some(
+            Entry::Image { .. }
+            | Entry::Dockerfile { .. }
+            | Entry::Fixed { .. }
+            | Entry::Downloads { .. },
+        ) => {
             return Err(Error::at(
                 &board.file,
                 key,
                 format!("`{name}` is a container image, not a source tree"),
+            ));
+        }
+        Some(Entry::Product { .. }) => {
+            return Err(Error::at(
+                &board.file,
+                key,
+                format!("`{name}` is a product another one extends, not a source tree"),
             ));
         }
         None => {
@@ -1066,6 +1207,7 @@ pub(crate) fn split(plan: &OsPlan, board: &Board) -> Parts {
             .collect();
         OsPlan {
             config: OsConfig {
+                output: String::new(),
                 fragments,
                 inputs: inputs.iter().map(|(name, _)| name.clone()).collect(),
                 overrides,
@@ -1086,6 +1228,71 @@ pub(crate) fn split(plan: &OsPlan, board: &Board) -> Parts {
         bootloader: has_bootloader.then(|| part(Part::Bootloader)),
         rootfs: part(Part::Rootfs),
     }
+}
+
+/// The symbols the fragments end with, in order: a later line for a symbol
+/// replaces an earlier one, and `# BR2_X is not set` unsets it.
+fn resolved(config: &OsConfig) -> std::collections::BTreeMap<String, String> {
+    let mut values = std::collections::BTreeMap::new();
+    for fragment in &config.fragments {
+        for line in fragment.text.lines().map(str::trim) {
+            if let Some(name) = line
+                .strip_prefix("# ")
+                .and_then(|rest| rest.strip_suffix(" is not set"))
+            {
+                values.remove(name);
+            } else if let Some((name, value)) = line.split_once('=')
+                && name.starts_with("BR2_")
+                && !line.starts_with('#')
+            {
+                values.insert(name.to_string(), value.trim_matches('"').to_string());
+            }
+        }
+    }
+    values
+}
+
+/// A notice for an image whose OS config gives no way in: no console login
+/// (a getty with root's login), no network bring-up, or neither that nor an
+/// SSH server. The config starts from Buildroot's allnoconfig, so each is
+/// off unless a fragment turns it on. A notice, not an error: a flasher may
+/// want none, and a component may give one the config cannot show.
+pub(crate) fn way_in(image: &str, config: &OsConfig) -> Option<String> {
+    let values = resolved(config);
+    let on = |name: &str| values.get(name).is_some_and(|v| v == "y");
+    let set = |name: &str| values.get(name).is_some_and(|v| !v.is_empty());
+    let console = on("BR2_TARGET_GENERIC_GETTY")
+        && set("BR2_TARGET_GENERIC_GETTY_PORT")
+        && on("BR2_TARGET_ENABLE_ROOT_LOGIN");
+    let network = (set("BR2_SYSTEM_DHCP")
+        && (on("BR2_PACKAGE_IFUPDOWN_SCRIPTS") || on("BR2_PACKAGE_SYSTEMD_NETWORKD")))
+        || ["DHCPCD", "NETWORK_MANAGER", "CONNMAN"]
+            .iter()
+            .any(|p| on(&format!("BR2_PACKAGE_{p}")));
+    let ssh = on("BR2_PACKAGE_DROPBEAR")
+        || on("BR2_PACKAGE_OPENSSH_SERVER")
+        || (on("BR2_PACKAGE_OPENSSH") && !values.contains_key("BR2_PACKAGE_OPENSSH_SERVER"));
+    let mut missing = Vec::new();
+    if !console {
+        missing.push(
+            "no console login (BR2_TARGET_GENERIC_GETTY with a port, and BR2_TARGET_ENABLE_ROOT_LOGIN)",
+        );
+    }
+    if !network {
+        missing.push(
+            "no network bring-up (BR2_SYSTEM_DHCP with ifupdown scripts or systemd-networkd, or dhcpcd, NetworkManager or connman)",
+        );
+    }
+    if !console && !ssh {
+        missing.push("no SSH server either (dropbear or openssh): no way in");
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "way-in  {image}: the OS config has {}. A component may give one; for a flasher, none may be meant (docs/os-config.md)",
+        missing.join("; ")
+    ))
 }
 
 #[cfg(test)]
@@ -1150,5 +1357,65 @@ mod tests {
         assert_eq!(symbol_of("  # BR2_X is not set "), Some("BR2_X"));
         assert_eq!(symbol_of("# a comment"), None);
         assert_eq!(symbol_of(""), None);
+    }
+}
+
+#[cfg(test)]
+mod way_in_tests {
+    use super::*;
+
+    fn config(text: &str) -> OsConfig {
+        OsConfig {
+            output: String::new(),
+            fragments: vec![
+                ConfigFragment {
+                    name: "board".into(),
+                    text: "BR2_aarch64=y\n".into(),
+                },
+                ConfigFragment {
+                    name: "os".into(),
+                    text: text.into(),
+                },
+            ],
+            inputs: Vec::new(),
+            overrides: Vec::new(),
+            externals: Vec::new(),
+            kernel_contracts: Vec::new(),
+            removed_accounts: Vec::new(),
+        }
+    }
+
+    const ALL: &str = "BR2_TARGET_GENERIC_GETTY=y\nBR2_TARGET_GENERIC_GETTY_PORT=\"ttyS2\"\nBR2_TARGET_ENABLE_ROOT_LOGIN=y\nBR2_SYSTEM_DHCP=\"eth0\"\nBR2_PACKAGE_IFUPDOWN_SCRIPTS=y\nBR2_PACKAGE_DROPBEAR=y\n";
+
+    #[test]
+    fn a_config_with_a_console_a_network_and_ssh_has_no_notice() {
+        assert_eq!(way_in("img", &config(ALL)), None);
+    }
+
+    #[test]
+    fn each_missing_way_in_is_named() {
+        let note = way_in("img", &config("")).expect("a notice");
+        assert!(note.starts_with("way-in  img: "), "{note}");
+        assert!(note.contains("no console login"), "{note}");
+        assert!(note.contains("no network bring-up"), "{note}");
+        assert!(note.contains("no way in"), "{note}");
+        // Network and SSH, no console: a way in, the console named.
+        let text = ALL.replace("BR2_TARGET_GENERIC_GETTY=y\n", "");
+        let note = way_in("img", &config(&text)).expect("a notice");
+        assert!(
+            note.contains("no console login") && !note.contains("no way in"),
+            "{note}"
+        );
+        assert!(!note.contains("network"), "{note}");
+        // A later fragment that unsets a symbol wins.
+        let text = format!("{ALL}# BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set\n");
+        let note = way_in("img", &config(&text)).expect("a notice");
+        assert!(note.contains("no network bring-up"), "{note}");
+        // systemd-networkd brings up the DHCP interface too.
+        let text = ALL.replace(
+            "BR2_PACKAGE_IFUPDOWN_SCRIPTS",
+            "BR2_PACKAGE_SYSTEMD_NETWORKD",
+        );
+        assert_eq!(way_in("img", &config(&text)), None);
     }
 }

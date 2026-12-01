@@ -14,12 +14,28 @@ GAIA_STORE=<store> scripts/qemu-virt-kernel.sh <devices> products/raze-base/prod
     --recipes <gaia>/recipes --setting raze-base.version=<v> --setting raze-base.slot=<slot>
 ```
 
-The stock host, once per host kernel (a static x86_64 busybox is the one input not on the host; Gaia used
-busybox.net's 1.35.0 x86_64-linux-musl binary):
+The stock host, once per host kernel:
 
 ```
-scripts/qemu-stock-host.sh --busybox <busybox> <host dir>
+scripts/qemu-stock-host.sh <host dir>
 ```
+
+Its busybox is the one input not on the host. Gaia pins one: busybox.net's 1.35.0 x86_64-linux-musl static binary,
+SHA-256 `6e123e7f3202a8c1e9b1f94d8941580a25135382b99e8d3e34fb858bba311348` (busybox.net publishes no checksum, so the
+pin is Gaia's). The script fetches it once with curl into `$GAIA_STOCK_HOST_CACHE` (default
+`~/.cache/gaia/stock-host`) and refuses a cached file with another digest. `--busybox FILE` gives another.
+
+Either way the busybox is checked before anything is built, by `scripts/qemu-stock-host/check-busybox.sh`:
+
+- It must answer as `busybox`: the init is `#!/bin/busybox sh`.
+- It must have `--install`, which the init runs.
+- It must have every applet in `scripts/qemu-stock-host/applets` (`sh`, `ash`, `udhcpc`, `ip` and the rest the
+  init runs).
+
+A busybox built without its `busybox` applet answers `applet not found` to each of these, and the stock host would
+end in a kernel panic (`Attempted to kill init!`). `qemu-rpi-slots.sh --usb-host` runs the same check on the busybox
+in the stock host's `initramfs.cpio.gz` before anything boots. A failed check names the file by its SHA-256 and what it
+lacks, then says to build the stock host again.
 
 Then each image:
 

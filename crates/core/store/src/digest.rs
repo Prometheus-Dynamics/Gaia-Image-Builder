@@ -7,7 +7,9 @@
 //! listing never holds a timestamp, an owner, an inode or where the tree sits,
 //! so the same tree digests the same in any directory on any machine. The
 //! root directory's own mode is left out: it belongs to wherever the tree was
-//! made, not to the tree.
+//! made, not to the tree. A source directory is digested with the modes git
+//! keeps instead ([`source_tree_digest`]), so a checkout's umask is not part
+//! of it.
 
 use crate::{Error, Result};
 use sha2::{Digest as _, Sha256};
@@ -110,6 +112,29 @@ pub fn file_digest(path: &Path) -> Result<Digest> {
 pub fn tree_digest(root: &Path) -> Result<Digest> {
     let mut entries = Vec::new();
     walk(root, &mut Vec::new(), &mut entries)?;
+    Ok(listing_digest(entries))
+}
+
+/// The digest of a source directory at `root`: [`tree_digest`] of the tree
+/// with the modes git keeps, directories 0755 and files 0755 when any
+/// execute bit is set, else 0644. The umask a checkout was made under, and a
+/// setuid, setgid or sticky bit, do not change it; a file made executable
+/// does. A path source is stored with those modes, so its stored tree's
+/// [`tree_digest`] is this.
+pub fn source_tree_digest(root: &Path) -> Result<Digest> {
+    let mut entries = Vec::new();
+    walk(root, &mut Vec::new(), &mut entries)?;
+    for listed in &mut entries {
+        match &mut listed.kind {
+            Entry::Dir { mode } => *mode = 0o755,
+            Entry::File { mode, .. } => *mode = if *mode & 0o111 != 0 { 0o755 } else { 0o644 },
+            Entry::Link { .. } => {}
+        }
+    }
+    Ok(listing_digest(entries))
+}
+
+fn listing_digest(mut entries: Vec<Listed>) -> Digest {
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     let mut hasher = Sha256::new();
     hasher.update(TREE_ENCODING);
@@ -137,7 +162,7 @@ pub fn tree_digest(root: &Path) -> Result<Digest> {
             }
         }
     }
-    Ok(Digest(hasher.finalize().into()))
+    Digest(hasher.finalize().into())
 }
 
 struct Listed {

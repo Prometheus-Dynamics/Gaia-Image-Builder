@@ -14,6 +14,11 @@
 //!   tool**, with what [`Sandbox::bind`] binds into it. `/tmp` is a private tmpfs, gone with the sandbox; `/proc` and
 //!   `/dev` are the sandbox's own.
 //! - **Environment:** only what the step sets.
+//! - **DNS**, for a step on the network that asks for it
+//!   ([`Sandbox::host_dns`]): this machine's `/etc/resolv.conf`, read-only,
+//!   in place of the image's (often empty in a container image). The
+//!   image's other `/etc` files stay; its CA certificates are the ones a
+//!   tool trusts.
 //! - **Host limits** ([`Limits`]): the CPU set (applied with the `taskset`
 //!   program given) and the job count (as `GAIA_JOBS` and `MAKEFLAGS`).
 //!   They are part of the step's key ([`Sandbox::key`]), as the network
@@ -45,6 +50,7 @@ pub struct Sandbox {
     output: Option<(PathBuf, String)>,
     binds: Vec<(PathBuf, String)>,
     network: bool,
+    host_dns: bool,
     env: Vec<(String, String)>,
     cwd: Option<String>,
     limits: Limits,
@@ -61,6 +67,7 @@ impl Sandbox {
             output: None,
             binds: Vec::new(),
             network: false,
+            host_dns: false,
             env: Vec::new(),
             cwd: None,
             limits: Limits::default(),
@@ -85,6 +92,15 @@ impl Sandbox {
     /// elsewhere, such as a dev build's cargo target.
     pub fn bind(mut self, from: impl Into<PathBuf>, at: impl Into<String>) -> Self {
         self.binds.push((from.into(), at.into()));
+        self
+    }
+
+    /// Gives the tool this machine's `/etc/resolv.conf`, read-only, in
+    /// place of the image's: for a step on the network, whose image may
+    /// have none. The file's contents are not in the key; that it is
+    /// bound is.
+    pub fn host_dns(mut self, on: bool) -> Self {
+        self.host_dns = on;
         self
     }
 
@@ -116,6 +132,9 @@ impl Sandbox {
     /// network switch, the mount points, the environment and the limits.
     pub fn key(&self, key: KeyBuilder) -> KeyBuilder {
         let mut key = key.config("sandbox.network", if self.network { "on" } else { "off" });
+        if self.host_dns {
+            key = key.config("sandbox.dns", "host");
+        }
         for (index, (_, at)) in self.inputs.iter().enumerate() {
             key = key.config(&format!("sandbox.input.{index}"), at);
         }
@@ -170,6 +189,11 @@ impl Sandbox {
         push(&[&"--tmpfs", &"/"]);
         let mut entries: Vec<_> = std::fs::read_dir(&self.rootfs)?.collect::<Result<_, _>>()?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
+        let etc = self.rootfs.join("etc");
+        // With the host's DNS, `/etc` is a directory of the sandbox's own:
+        // the image's entries bound into it one by one, but resolv.conf.
+        let own_etc =
+            self.host_dns && !std::fs::symlink_metadata(&etc).is_ok_and(|m| m.is_symlink());
         for entry in entries {
             let name = entry.file_name();
             let inside = Path::new("/").join(&name);
@@ -179,9 +203,32 @@ impl Sandbox {
                 push(&[&"--symlink", &target, &inside]);
             } else if matches!(name.to_str(), Some("proc" | "dev" | "tmp")) {
                 // The sandbox's own, below.
+            } else if own_etc && name == "etc" {
+                // Below.
             } else {
                 push(&[&"--ro-bind", &entry.path(), &inside]);
             }
+        }
+        if own_etc {
+            push(&[&"--dir", &"/etc"]);
+            if etc.is_dir() {
+                let mut children: Vec<_> = std::fs::read_dir(&etc)?.collect::<Result<_, _>>()?;
+                children.sort_by_key(std::fs::DirEntry::file_name);
+                for child in children {
+                    let name = child.file_name();
+                    if name == "resolv.conf" {
+                        continue;
+                    }
+                    let inside = Path::new("/etc").join(&name);
+                    if child.file_type()?.is_symlink() {
+                        let target = std::fs::read_link(child.path())?;
+                        push(&[&"--symlink", &target, &inside]);
+                    } else {
+                        push(&[&"--ro-bind", &child.path(), &inside]);
+                    }
+                }
+            }
+            push(&[&"--ro-bind", &"/etc/resolv.conf", &"/etc/resolv.conf"]);
         }
         push(&[&"--proc", &"/proc", &"--dev", &"/dev", &"--tmpfs", &"/tmp"]);
         for (from, at) in &self.inputs {

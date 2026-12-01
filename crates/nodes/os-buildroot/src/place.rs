@@ -73,6 +73,8 @@ mod tests {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: bwrap.into(),
+            locked: false,
+            patches: String::new(),
         }
     }
 

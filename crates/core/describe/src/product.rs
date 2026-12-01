@@ -1,11 +1,35 @@
 //! The product file: which components go on which boards, the OS each
 //! image is built on, which recipe lays out each image, and the size budget.
+//!
+//! A product may extend another product file (`extends = "<path>"`), which
+//! may extend another in turn. The base is read first, its paths relative
+//! to its own file; then the product adds to it:
+//!
+//! - `name` and `description`, when given, replace the base's;
+//! - `[sources]` and `[components]` add names: a name the base has too is
+//!   an error naming both files;
+//! - an `[[images]]` entry named like one of the base's images adds to it:
+//!   its lists (`components`, `data`, `initramfs`, `keep_setid`,
+//!   `removed_accounts`, `keep_runtime_libs`, `prune_libs`, `assembled`)
+//!   follow the base's, its `os.fragments` are applied after the base's, a
+//!   `budget` replaces the base's, and `[images.settings]` keys replace the
+//!   base's one by one. Its `board`, `recipe` and `os` provider and source
+//!   are the base's and are not written again;
+//! - an entry with any other name is a new image, written whole.
+//!
+//! The merged product is then checked as one. Its lock records each base as
+//! `extends.<the base's name>`, with the digest of the base's description
+//! files ([`Base`]), so a change to a base is a change to the lock.
 
-use crate::common::{RelPath, SizeText, Source, check_rust_sources, check_source, resolve_sources};
+use crate::common::{
+    RelPath, SizeText, Source, check_rust_sources, check_source, relative, resolve_sources,
+};
+use crate::dockerfile::hex;
 use crate::{Board, Component, Error, read};
 use gaia_lock::Want;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A product file.
@@ -27,6 +51,33 @@ pub struct Product {
     #[serde(default)]
     pub components: BTreeMap<String, RelPath>,
     pub images: Vec<ImageSpec>,
+    /// The product file it extends, when it extends one. Not written here:
+    /// an extending file is read on its own (see the module).
+    #[serde(skip)]
+    pub extends: Option<PathBuf>,
+    /// The products it extends, the nearest first. Empty for a product that
+    /// extends none.
+    #[serde(skip)]
+    pub bases: Vec<Base>,
+    /// The file that named each source and component (`sources.<name>`,
+    /// `components.<name>`), for errors that name both files.
+    #[serde(skip)]
+    origins: BTreeMap<String, PathBuf>,
+}
+
+/// A product another product extends, as the lock records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    /// The name its own file gives it: locked as `extends.<name>`.
+    pub name: String,
+    /// Its product file.
+    pub file: PathBuf,
+    /// `sha256:<hex>` over its description files: its product file, the
+    /// product files it extends in turn, and every component, board, family
+    /// and OS fragment file it names, each by its path relative to its
+    /// product file and the sha256 of its bytes. A component's own sources
+    /// are locked on their own.
+    pub digest: String,
 }
 
 /// One image: a board, what goes on it, and how it is laid out.
@@ -54,7 +105,11 @@ pub struct ImageSpec {
     pub os: Option<OsSpec>,
     /// The recipe that lays out the image.
     pub recipe: String,
-    /// The most the image may be.
+    /// The most the image may be: the recipe's image output (its one
+    /// `gaia:image` output; of several, the one no stage takes) is checked
+    /// by `gaia.size.budget`, and a build over it fails, naming the size,
+    /// the budget and the largest contributors. Only for an image with an
+    /// `os`.
     pub budget: Option<SizeText>,
     /// Absolute paths in the image's EROFS root that keep their setuid and
     /// setgid bits. Every other such bit is cleared when the root is made,
@@ -176,31 +231,43 @@ pub struct Loaded {
 }
 
 impl Product {
-    /// Reads the product file at `path`, without the files it names.
+    /// Reads the product file at `path`, and the product files it extends,
+    /// without the other files it names.
     pub fn read(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let path = path.as_ref();
-        let mut product: Self = read::read(path)?;
-        product.file = path.to_path_buf();
-        let dir = path.parent().unwrap_or(Path::new(""));
-        resolve_sources(&mut product.sources, dir);
-        check_rust_sources(path, &product.sources, false)?;
-        for component in product.components.values_mut() {
+        read_chain(path.as_ref(), &mut Vec::new())
+    }
+
+    /// Joins every path written in it to `dir`, its file's directory.
+    fn resolve(&mut self, dir: &Path) {
+        resolve_sources(&mut self.sources, dir);
+        for component in self.components.values_mut() {
             component.resolve(dir);
         }
-        let known: Vec<String> = product.components.keys().cloned().collect();
-        let mut names = std::collections::BTreeSet::new();
-        for (index, image) in product.images.iter_mut().enumerate() {
+        for image in &mut self.images {
             image.board.resolve(dir);
             if let Some(os) = &mut image.os {
+                for fragment in &mut os.fragments {
+                    fragment.resolve(dir);
+                }
+            }
+        }
+    }
+
+    /// Checks it whole: its sources, and each image's names and lists.
+    /// Errors name its own file.
+    fn check(&self) -> Result<(), Error> {
+        let path = self.file.as_path();
+        check_rust_sources(path, &self.sources, false)?;
+        let known: Vec<String> = self.components.keys().cloned().collect();
+        let mut names = std::collections::BTreeSet::new();
+        for (index, image) in self.images.iter().enumerate() {
+            if let Some(os) = &image.os {
                 check_source(
                     path,
                     &format!("images[{index}].os.source"),
                     &os.source,
-                    product.sources.keys(),
+                    self.sources.keys(),
                 )?;
-                for fragment in &mut os.fragments {
-                    fragment.resolve(dir);
-                }
             }
             if !names.insert(image.name.clone()) {
                 return Err(Error::new(
@@ -383,14 +450,14 @@ impl Product {
                 }
             }
         }
-        if product.images.is_empty() {
+        if self.images.is_empty() {
             return Err(Error::new(
                 path,
                 "images",
                 "a product has at least one image",
             ));
         }
-        Ok(product)
+        Ok(())
     }
 
     /// Reads the product file at `path` and every board and component file
@@ -415,6 +482,405 @@ impl Product {
             components,
         })
     }
+}
+
+/// The product file at `path`: a product that extends another is read on
+/// top of it. `chain` holds the files extending it, to tell a cycle.
+fn read_chain(path: &Path, chain: &mut Vec<PathBuf>) -> Result<Product, Error> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| Error::new(path, "", format!("cannot read: {error}")))?;
+    let extends =
+        toml::from_str::<toml::Table>(&text).is_ok_and(|table| table.contains_key("extends"));
+    if extends {
+        return read_extending(path, &text, chain);
+    }
+    let mut product: Product = read::parse(path, &text)?;
+    product.file = path.to_path_buf();
+    product.resolve(path.parent().unwrap_or(Path::new("")));
+    crate::dockerfile::check(path, &mut product.sources)?;
+    product.check()?;
+    Ok(product)
+}
+
+/// A product file that extends another: what it adds. Its images' board,
+/// recipe and OS are optional: an image named like one of the base's adds
+/// to that one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extending {
+    #[allow(dead_code)]
+    version: i64,
+    name: Option<String>,
+    description: Option<String>,
+    extends: RelPath,
+    #[serde(default)]
+    sources: BTreeMap<String, Source>,
+    #[serde(default)]
+    components: BTreeMap<String, RelPath>,
+    #[serde(default)]
+    images: Vec<ImageAddition>,
+}
+
+/// An `[[images]]` entry of an extending product: see [`ImageSpec`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageAddition {
+    name: String,
+    board: Option<RelPath>,
+    #[serde(default)]
+    components: Vec<String>,
+    #[serde(default)]
+    data: Vec<String>,
+    #[serde(default)]
+    initramfs: Vec<String>,
+    os: Option<OsAddition>,
+    recipe: Option<String>,
+    budget: Option<SizeText>,
+    #[serde(default)]
+    keep_setid: Vec<String>,
+    #[serde(default)]
+    removed_accounts: Vec<RemovedAccount>,
+    #[serde(default)]
+    keep_runtime_libs: Vec<NamedLib>,
+    #[serde(default)]
+    prune_libs: Vec<NamedLib>,
+    #[serde(default)]
+    assembled: Vec<Assembled>,
+    #[serde(default)]
+    settings: toml::Table,
+}
+
+/// An image's `os` in an extending product: see [`OsSpec`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OsAddition {
+    provider: Option<OsProvider>,
+    source: Option<String>,
+    #[serde(default)]
+    fragments: Vec<RelPath>,
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn read_extending(path: &Path, text: &str, chain: &mut Vec<PathBuf>) -> Result<Product, Error> {
+    let mut file: Extending = read::parse(path, text)?;
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let written = file.extends.path().to_path_buf();
+    file.extends.resolve(dir);
+    let base_path = file.extends.path().to_path_buf();
+    if !base_path.is_file() {
+        return Err(Error::new(
+            path,
+            "extends",
+            format!(
+                "`{}` is not a file ({}): the product this one extends is missing",
+                written.display(),
+                base_path.display()
+            ),
+        ));
+    }
+    chain.push(canonical(path));
+    let base_canonical = canonical(&base_path);
+    if let Some(at) = chain.iter().position(|file| *file == base_canonical) {
+        let cycle: Vec<String> = chain[at..]
+            .iter()
+            .chain(std::iter::once(&base_canonical))
+            .map(|file| file.display().to_string())
+            .collect();
+        return Err(Error::new(
+            path,
+            "extends",
+            format!(
+                "the products extend each other in a cycle: {}",
+                cycle.join(" extends ")
+            ),
+        ));
+    }
+    let base = read_chain(&base_path, chain)?;
+    chain.pop();
+    let digest = content_digest(&base)?;
+    let mut product = base;
+    let base_file = product.file.clone();
+    if let Some(other) = product.bases.iter().find(|b| b.name == product.name) {
+        return Err(Error::new(
+            path,
+            "extends",
+            format!(
+                "{} and {} are both named `{}`; the lock names each product extended by its name",
+                base_file.display(),
+                other.file.display(),
+                product.name
+            ),
+        ));
+    }
+    // Each name the base has comes from the base's file, unless a product
+    // it extends in turn named it.
+    let names: Vec<String> = product
+        .sources
+        .keys()
+        .map(|name| format!("sources.{name}"))
+        .chain(product.components.keys().map(|n| format!("components.{n}")))
+        .collect();
+    for name in names {
+        product
+            .origins
+            .entry(name)
+            .or_insert_with(|| base_file.clone());
+    }
+    product.bases.insert(
+        0,
+        Base {
+            name: product.name.clone(),
+            file: base_file.clone(),
+            digest,
+        },
+    );
+    product.file = path.to_path_buf();
+    product.extends = Some(base_path);
+    if let Some(name) = file.name {
+        product.name = name;
+    }
+    if file.description.is_some() {
+        product.description = file.description;
+    }
+
+    resolve_sources(&mut file.sources, dir);
+    crate::dockerfile::check(path, &mut file.sources)?;
+    for (name, source) in file.sources {
+        add_name(&mut product.origins, path, "sources", &name)?;
+        product.sources.insert(name, source);
+    }
+    for (name, mut component) in file.components {
+        component.resolve(dir);
+        add_name(&mut product.origins, path, "components", &name)?;
+        product.components.insert(name, component);
+    }
+    for (index, mut addition) in file.images.into_iter().enumerate() {
+        let key = format!("images[{index}]");
+        if let Some(board) = &mut addition.board {
+            board.resolve(dir);
+        }
+        if let Some(os) = &mut addition.os {
+            for fragment in &mut os.fragments {
+                fragment.resolve(dir);
+            }
+        }
+        match product
+            .images
+            .iter_mut()
+            .find(|image| image.name == addition.name)
+        {
+            Some(image) => add_to_image(image, addition, path, &key)?,
+            None => product.images.push(new_image(addition, path, &key)?),
+        }
+    }
+    product.check()?;
+    Ok(product)
+}
+
+/// Records that `path` names `list.name`, unless a product it extends
+/// named it already: then the error names both files.
+fn add_name(
+    origins: &mut BTreeMap<String, PathBuf>,
+    path: &Path,
+    list: &str,
+    name: &str,
+) -> Result<(), Error> {
+    let key = format!("{list}.{name}");
+    if let Some(other) = origins.get(&key) {
+        return Err(Error::new(
+            path,
+            &key,
+            format!(
+                "`{name}` is in the {list} of {} too, which this product extends; give one of them another name",
+                other.display()
+            ),
+        ));
+    }
+    origins.insert(key, path.to_path_buf());
+    Ok(())
+}
+
+/// Adds an extending product's entry to the base's image of its name.
+fn add_to_image(
+    image: &mut ImageSpec,
+    addition: ImageAddition,
+    path: &Path,
+    key: &str,
+) -> Result<(), Error> {
+    let os = addition.os.as_ref();
+    for (field, given) in [
+        ("board", addition.board.is_some()),
+        ("recipe", addition.recipe.is_some()),
+        ("os.provider", os.is_some_and(|os| os.provider.is_some())),
+        ("os.source", os.is_some_and(|os| os.source.is_some())),
+    ] {
+        if given {
+            return Err(Error::new(
+                path,
+                format!("{key}.{field}"),
+                format!(
+                    "the image `{}` is the extended product's: its {field} is set there, and an image of the same name here adds to it; remove {field}",
+                    image.name
+                ),
+            ));
+        }
+    }
+    if let Some(os) = addition.os {
+        match &mut image.os {
+            Some(spec) => spec.fragments.extend(os.fragments),
+            None if !os.fragments.is_empty() => {
+                return Err(Error::new(
+                    path,
+                    format!("{key}.os.fragments"),
+                    format!(
+                        "the extended product's image `{}` has no OS, so no OS fragment applies to it",
+                        image.name
+                    ),
+                ));
+            }
+            None => {}
+        }
+    }
+    if addition.budget.is_some() {
+        image.budget = addition.budget;
+    }
+    image.components.extend(addition.components);
+    image.data.extend(addition.data);
+    image.initramfs.extend(addition.initramfs);
+    image.keep_setid.extend(addition.keep_setid);
+    image.removed_accounts.extend(addition.removed_accounts);
+    image.keep_runtime_libs.extend(addition.keep_runtime_libs);
+    image.prune_libs.extend(addition.prune_libs);
+    image.assembled.extend(addition.assembled);
+    for (setting, value) in addition.settings {
+        image.settings.insert(setting, value);
+    }
+    Ok(())
+}
+
+/// An extending product's entry that names no image of the base: a new
+/// image, written whole.
+fn new_image(addition: ImageAddition, path: &Path, key: &str) -> Result<ImageSpec, Error> {
+    let missing = |field: &str| {
+        Error::new(
+            path,
+            format!("{key}.{field}"),
+            format!(
+                "no image of the extended product is named `{}`, so this is a new image, and a new image names its {field}",
+                addition.name
+            ),
+        )
+    };
+    let board = addition.board.clone().ok_or_else(|| missing("board"))?;
+    let recipe = addition.recipe.clone().ok_or_else(|| missing("recipe"))?;
+    let os = match addition.os {
+        None => None,
+        Some(os) => Some(OsSpec {
+            provider: os.provider.ok_or_else(|| missing("os.provider"))?,
+            source: os.source.ok_or_else(|| missing("os.source"))?,
+            fragments: os.fragments,
+        }),
+    };
+    Ok(ImageSpec {
+        name: addition.name,
+        board,
+        components: addition.components,
+        data: addition.data,
+        initramfs: addition.initramfs,
+        os,
+        recipe,
+        budget: addition.budget,
+        keep_setid: addition.keep_setid,
+        removed_accounts: addition.removed_accounts,
+        keep_runtime_libs: addition.keep_runtime_libs,
+        prune_libs: addition.prune_libs,
+        assembled: addition.assembled,
+        settings: addition.settings,
+    })
+}
+
+impl Loaded {
+    /// `sha256:<hex>` over what an image's Buildroot downloads are worked
+    /// out from, as written: its OS table, the Buildroot source's lock
+    /// want, and the bytes of its board, family and OS fragment files, each
+    /// by its path relative to the product file. `None` for an image with no
+    /// OS. A file the digest does not cover (a component's) can still add a
+    /// download: the build checks the list Buildroot gives against the lock.
+    fn downloads_digest(&self, image: &ImageSpec) -> Option<String> {
+        let os = image.os.as_ref()?;
+        let dir = self.product.file.parent().unwrap_or(Path::new(""));
+        let mut text = String::from("gaia os downloads inputs 1\n");
+        text.push_str(&format!(
+            "provider {:?}\nsource {}\n",
+            os.provider, os.source
+        ));
+        if let Some(source) = self.product.sources.get(&os.source) {
+            let name = format!("{}.{}", self.product.name, os.source);
+            for (name, want) in source.wants(&name) {
+                text.push_str(&format!("want {name} {want:?}\n"));
+            }
+        }
+        let mut files = vec![("board", image.board.path().to_path_buf())];
+        if let Some(family) = self
+            .boards
+            .get(image.board.path())
+            .and_then(|b| b.family.clone())
+        {
+            files.push(("family", family));
+        }
+        files.extend(
+            os.fragments
+                .iter()
+                .map(|f| ("fragment", f.path().to_path_buf())),
+        );
+        for (what, file) in files {
+            // An unreadable file was refused when it was loaded; its
+            // absence here still changes the digest.
+            let sum = std::fs::read(&file)
+                .map(|bytes| hex(&Sha256::digest(&bytes)))
+                .unwrap_or_default();
+            text.push_str(&format!("{what} {}\0{sum}\n", relative(&file, dir)));
+        }
+        Some(format!("sha256:{}", hex(&Sha256::digest(text.as_bytes()))))
+    }
+}
+
+/// [`Base::digest`] of `base`, read whole.
+fn content_digest(base: &Product) -> Result<String, Error> {
+    let mut files = BTreeSet::new();
+    files.insert(base.file.clone());
+    files.extend(base.bases.iter().map(|b| b.file.clone()));
+    files.extend(base.components.values().map(|c| c.path().to_path_buf()));
+    for image in &base.images {
+        files.insert(image.board.path().to_path_buf());
+        if let Some(family) = Board::read(image.board.path())?.family {
+            files.insert(family);
+        }
+        if let Some(os) = &image.os {
+            files.extend(os.fragments.iter().map(|f| f.path().to_path_buf()));
+        }
+    }
+    let dir = base.file.parent().unwrap_or(Path::new(""));
+    let mut lines: Vec<String> = Vec::new();
+    for file in &files {
+        let bytes = std::fs::read(file).map_err(|error| {
+            Error::new(
+                &base.file,
+                "",
+                format!("cannot read {}: {error}", file.display()),
+            )
+        })?;
+        lines.push(format!(
+            "{}\0{}\n",
+            relative(file, dir),
+            hex(&Sha256::digest(&bytes))
+        ));
+    }
+    lines.sort();
+    Ok(format!("sha256:{}", hex(&Sha256::digest(lines.concat()))))
 }
 
 /// Each fragment a component of an image gives is a part of a file the
@@ -492,11 +958,27 @@ impl Product {
 
 impl Loaded {
     /// What the lock must hold: the product's, every board's and every
-    /// component's sources.
+    /// component's sources, and each product it extends.
     pub fn wants(&self) -> Vec<(String, Want)> {
         let mut wants: Vec<_> = self.product.wants();
+        wants.extend(self.product.bases.iter().map(|base| {
+            (
+                format!("extends.{}", base.name),
+                Want::Product {
+                    path: base.file.display().to_string(),
+                    digest: base.digest.clone(),
+                },
+            )
+        }));
         wants.extend(self.boards.values().flat_map(Board::wants));
         wants.extend(self.components.values().flat_map(Component::wants));
+        wants.extend(self.product.images.iter().filter_map(|image| {
+            let inputs = self.downloads_digest(image)?;
+            Some((
+                format!("{}.os.downloads", image.name),
+                Want::Downloads { inputs },
+            ))
+        }));
         wants.sort_by(|a, b| a.0.cmp(&b.0));
         wants.dedup_by(|a, b| a.0 == b.0);
         wants

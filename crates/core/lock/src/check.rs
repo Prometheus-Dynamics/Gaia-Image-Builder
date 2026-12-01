@@ -6,15 +6,49 @@ use std::fmt;
 /// What a description asks for: a source by name, before it is resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Want {
-    Git { url: String, reference: String },
-    Download { url: String },
-    Image { reference: String },
-    Tree { path: String },
+    Git {
+        url: String,
+        reference: String,
+    },
+    Download {
+        url: String,
+    },
+    Image {
+        reference: String,
+    },
+    Tree {
+        path: String,
+    },
+    /// A base product: its path and the digest of its description files,
+    /// both known from the descriptions, so a base that changed is an entry
+    /// locked for something else.
+    Product {
+        path: String,
+        digest: String,
+    },
+    /// An image built from a Dockerfile: the Dockerfile's path and the
+    /// digest of its build inputs, both known from the descriptions.
+    Dockerfile {
+        path: String,
+        digest: String,
+    },
+    /// A component's prefetch: the digest of its description. What it
+    /// made is known only by running it, which `gaia lock` does; a check
+    /// compares the description alone.
+    Fixed {
+        inputs: String,
+    },
+    /// An image's Buildroot downloads: the digest of its OS description.
+    /// The files are known only by asking Buildroot, which `gaia lock`
+    /// does; a check compares the description alone.
+    Downloads {
+        inputs: String,
+    },
 }
 
 impl Want {
     /// Whether `entry` was recorded for this.
-    fn matches(&self, entry: &Entry) -> bool {
+    pub fn matches(&self, entry: &Entry) -> bool {
         match (self, entry) {
             (
                 Self::Git { url, reference },
@@ -27,6 +61,12 @@ impl Want {
             (Self::Download { url }, Entry::Download { url: u, .. }) => redact(url) == *u,
             (Self::Image { reference }, Entry::Image { reference: r, .. }) => reference == r,
             (Self::Tree { path }, Entry::Tree { path: p, .. }) => path == p,
+            (Self::Product { path, digest }, Entry::Product { path: p, digest: d })
+            | (Self::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
+                path == p && digest == d
+            }
+            (Self::Fixed { inputs }, Entry::Fixed { inputs: i, .. })
+            | (Self::Downloads { inputs }, Entry::Downloads { inputs: i, .. }) => inputs == i,
             _ => false,
         }
     }

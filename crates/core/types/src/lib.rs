@@ -149,7 +149,7 @@ pub fn build_mode(given: Option<&str>) -> Result<&'static str, String> {
 /// run may hold: the tool's source tree, the board's description file, the
 /// payload directory, the slot's id, the image's size in bytes and the file
 /// to write; and, where the recipe gives them, the slot's root image, its
-/// verity table, a signing key file, and the product's name and version;
+/// verity table, and the product's name and version;
 /// a directory the tool writes the payload into as it bundled it; what
 /// identifies the signing key; the file of its public half; the slot's
 /// bundle; how the build was made ([`BUILD_NAME`]); and the board's medium
@@ -158,7 +158,12 @@ pub fn build_mode(given: Option<&str>) -> Result<&'static str, String> {
 /// given it in: `@keys@` is that file.
 pub const GENERATE_KEYS_NAME: &str = "keys";
 
-pub const GENERATE_IMAGE_NAMES: [&str; 22] = [
+/// The signatures Gaia makes on this machine for what a generate run
+/// wrote, by the format a component's runs name as `signature`. A signing
+/// key never enters a sandbox.
+pub const SIGNATURE_FORMATS: [&str; 1] = ["lemnos-slot-bundle"];
+
+pub const GENERATE_IMAGE_NAMES: [&str; 21] = [
     "@source@",
     "@description@",
     "@payload@",
@@ -167,7 +172,6 @@ pub const GENERATE_IMAGE_NAMES: [&str; 22] = [
     "@out@",
     "@rootfs@",
     "@verity-table@",
-    "@key@",
     "@product@",
     "@version@",
     "@payload-out@",

@@ -34,6 +34,62 @@ fn tools_here(programs: &[&str]) -> bool {
     false
 }
 
+/// Every tool the runner script and these cases may run.
+const RUNNER_TOOLS: &[&str] = &[
+    "qemu-system-aarch64",
+    "qemu-system-x86_64",
+    "python3",
+    "socat",
+    "fdtput",
+    "fdtget",
+    "dtc",
+    "sfdisk",
+    "mformat",
+    "mcopy",
+    "mmd",
+    "mtype",
+    "mdir",
+    "gzip",
+    "cpio",
+];
+
+/// The scripts a runner case runs, and the virt kernel's files.
+const RUNNER_FILES: &[&str] = &[
+    "scripts/qemu-rpi-slots.sh",
+    "scripts/qemu-board-sysfs.py",
+    "scripts/qemu-stock-host.sh",
+    "scripts/qemu-stock-host",
+    "scripts/qemu-virt-kernel",
+    "scripts/qemu-virt-kernel.sh",
+    "scripts/qemu-virt-kernel.config",
+];
+
+/// A case with `programs` here: `None` when one is missing (skipped) or
+/// when the case passed before with the same test binary, tools (each by
+/// path and version, QEMU among them) and scripts (CI runs it every time;
+/// see gaia-verdict). The boots' kernels, device trees and disks are made
+/// by the cases themselves, from this binary.
+fn begin(case: &str, programs: &[&str]) -> Option<gaia_verdict::Pass> {
+    if !tools_here(programs) {
+        return None;
+    }
+    let tools: Vec<(&str, String)> = RUNNER_TOOLS
+        .iter()
+        .map(|tool| {
+            // socat has no --version; it prints its error with the time.
+            let flag = if *tool == "socat" { "-V" } else { "--version" };
+            (*tool, gaia_verdict::identity(Path::new(tool), &[flag]))
+        })
+        .collect();
+    gaia_verdict::Verdict::new(
+        &format!("qemu_runner::{case}"),
+        env!("CARGO_MANIFEST_DIR"),
+        &tools,
+        RUNNER_FILES,
+    )
+    .begin()
+}
+
 fn run(program: &str, args: &[&str]) {
     let out = Command::new(program).args(args).output().expect(program);
     assert!(
@@ -192,11 +248,14 @@ fn runner(dir: &Path, disk: &Path, args: &[&str]) -> (bool, String) {
 
 #[test]
 fn the_runner_boots_the_bay_its_config_names() {
-    if !tools_here(&[
-        "mformat", "mcopy", "mmd", "mtype", "sfdisk", "fdtput", "fdtget", "dtc", "python3",
-    ]) {
+    let Some(_pass) = begin(
+        "the_runner_boots_the_bay_its_config_names",
+        &[
+            "mformat", "mcopy", "mmd", "mtype", "sfdisk", "fdtput", "fdtget", "dtc", "python3",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
 
@@ -248,11 +307,14 @@ fn the_runner_boots_the_bay_its_config_names() {
 /// can pass and a later one fail. A plain boot never takes them.
 #[test]
 fn trial_arguments_go_on_the_tryboots_asked() {
-    if !tools_here(&[
-        "mformat", "mcopy", "mmd", "mtype", "sfdisk", "fdtput", "fdtget", "dtc", "python3",
-    ]) {
+    let Some(_pass) = begin(
+        "trial_arguments_go_on_the_tryboots_asked",
+        &[
+            "mformat", "mcopy", "mmd", "mtype", "sfdisk", "fdtput", "fdtget", "dtc", "python3",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     let fault = "systemd.setenv=UPDATE_UNAME_R=trial-fault";
@@ -326,20 +388,23 @@ fn trial_arguments_go_on_the_tryboots_asked() {
 /// the guest gets, and checked there.
 #[test]
 fn the_disks_node_is_at_the_boot_sources_path() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mmd",
-        "mtype",
-        "sfdisk",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "the_disks_node_is_at_the_boot_sources_path",
+        &[
+            "mformat",
+            "mcopy",
+            "mmd",
+            "mtype",
+            "sfdisk",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     let (ok, out) = runner(dir.path(), &disk, &["--fresh", "--dtb"]);
@@ -422,20 +487,23 @@ fn put_dtb(dir: &Path, disk: &Path, name: &str, pm: Option<u32>) {
 /// (0x1000, a power-on) and the FAT's partition number.
 #[test]
 fn the_board_profile_gives_an_emmc_and_the_firmwares_facts() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mmd",
-        "mtype",
-        "sfdisk",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "the_board_profile_gives_an_emmc_and_the_firmwares_facts",
+        &[
+            "mformat",
+            "mcopy",
+            "mmd",
+            "mtype",
+            "sfdisk",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     put_dtb(dir.path(), &disk, "slots/bay0/board.dtb", Some(0x7d200000));
@@ -702,9 +770,12 @@ fn the_board_profile_gives_an_emmc_and_the_firmwares_facts() {
 /// power-on, so --boot-count N gives N + 1 on its first boot.
 #[test]
 fn boot_count_sections_compare_as_the_firmware_does() {
-    if !tools_here(&["dtc", "mformat", "mcopy", "mmd", "mtype", "sfdisk"]) {
+    let Some(_pass) = begin(
+        "boot_count_sections_compare_as_the_firmware_does",
+        &["dtc", "mformat", "mcopy", "mmd", "mtype", "sfdisk"],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     let slot = |out: &str| {
@@ -771,20 +842,23 @@ fn boot_count_sections_compare_as_the_firmware_does() {
 /// slot-init refuses it as a board would.
 #[test]
 fn the_board_overlays_marker_is_emulated_from_the_boots_overlay() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mmd",
-        "mtype",
-        "sfdisk",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "the_board_overlays_marker_is_emulated_from_the_boots_overlay",
+        &[
+            "mformat",
+            "mcopy",
+            "mmd",
+            "mtype",
+            "sfdisk",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     let get = |dtb: &str, args: &[&str]| {
@@ -889,20 +963,23 @@ fn put_tree(dir: &Path, disk: &Path, name: &str, dts: &str, symbols: bool) {
 /// it links to and a vsock device on the machine.
 #[test]
 fn the_udc_is_at_the_images_dwc2_when_the_boot_enables_it() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mmd",
-        "mtype",
-        "sfdisk",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "the_udc_is_at_the_images_dwc2_when_the_boot_enables_it",
+        &[
+            "mformat",
+            "mcopy",
+            "mmd",
+            "mtype",
+            "sfdisk",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     put_tree(
@@ -1040,9 +1117,12 @@ fn the_udc_is_at_the_images_dwc2_when_the_boot_enables_it() {
 /// boot says which.
 #[test]
 fn no_watchdog_leaves_the_i6300esb_out() {
-    if !tools_here(&["mformat", "mcopy", "mmd", "mtype", "sfdisk", "dtc"]) {
+    let Some(_pass) = begin(
+        "no_watchdog_leaves_the_i6300esb_out",
+        &["mformat", "mcopy", "mmd", "mtype", "sfdisk", "dtc"],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     let (ok, out) = runner(dir.path(), &disk, &["--fresh", "--print"]);
@@ -1084,9 +1164,12 @@ fn kernel_with(dir: &Path, name: &str, config: Option<&str>, gzipped: bool) -> P
 /// gzipped kernel is read through gzip.
 #[test]
 fn the_boot_says_whether_the_kernel_has_seccomp() {
-    if !tools_here(&["mformat", "mcopy", "mmd", "mtype", "sfdisk", "dtc", "gzip"]) {
+    let Some(_pass) = begin(
+        "the_boot_says_whether_the_kernel_has_seccomp",
+        &["mformat", "mcopy", "mmd", "mtype", "sfdisk", "dtc", "gzip"],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     let on = "CONFIG_IKCONFIG=y\nCONFIG_SECCOMP=y\nCONFIG_SECCOMP_FILTER=y\n";
@@ -1199,19 +1282,22 @@ fn ram_boot(dir: &Path, outer: &str) -> PathBuf {
 /// config that does not say boot_ramdisk=1, no boot.img, --ssh-key.
 #[test]
 fn a_ram_boot_boots_boot_img_with_a_blank_emmc() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mtype",
-        "mdir",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "a_ram_boot_boots_boot_img_with_a_blank_emmc",
+        &[
+            "mformat",
+            "mcopy",
+            "mtype",
+            "mdir",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let set = ram_boot(
         dir.path(),
@@ -1383,11 +1469,14 @@ fn a_ram_boot_boots_boot_img_with_a_blank_emmc() {
 /// without --usb-host, or when not numbers.
 #[test]
 fn the_stock_hosts_wait_and_connect_are_options() {
-    if !tools_here(&[
-        "mformat", "mcopy", "mtype", "sfdisk", "fdtput", "dtc", "python3",
-    ]) {
+    let Some(_pass) = begin(
+        "the_stock_hosts_wait_and_connect_are_options",
+        &[
+            "mformat", "mcopy", "mtype", "sfdisk", "fdtput", "dtc", "python3",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let disk = disk(dir.path());
     for (args, want) in [
@@ -1546,21 +1635,24 @@ with open(log, "w") as out:
 /// boot 2 of the run; an eMMC with no boot partition then ends the run.
 #[test]
 fn a_restart_after_a_ram_boot_boots_the_emmc() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mmd",
-        "mtype",
-        "mdir",
-        "sfdisk",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "a_restart_after_a_ram_boot_boots_the_emmc",
+        &[
+            "mformat",
+            "mcopy",
+            "mmd",
+            "mtype",
+            "mdir",
+            "sfdisk",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let set = ram_boot(dir.path(), "boot_ramdisk=1\n");
     // What the flasher writes: a slot disk, its device tree with the board's
@@ -1684,21 +1776,24 @@ fn mailbox_page(
 /// in every board-profile device tree, and the page is the last of RAM.
 #[test]
 fn the_firmware_rpiboot_order_serves_the_ram_boot_again() {
-    if !tools_here(&[
-        "mformat",
-        "mcopy",
-        "mmd",
-        "mtype",
-        "mdir",
-        "sfdisk",
-        "fdtput",
-        "fdtget",
-        "dtc",
-        "python3",
-        "qemu-system-aarch64",
-    ]) {
+    let Some(_pass) = begin(
+        "the_firmware_rpiboot_order_serves_the_ram_boot_again",
+        &[
+            "mformat",
+            "mcopy",
+            "mmd",
+            "mtype",
+            "mdir",
+            "sfdisk",
+            "fdtput",
+            "fdtget",
+            "dtc",
+            "python3",
+            "qemu-system-aarch64",
+        ],
+    ) else {
         return;
-    }
+    };
     let dir = tempfile::tempdir().expect("tempdir");
     let set = ram_boot(dir.path(), "boot_ramdisk=1\n");
     let flash = disk(dir.path());
@@ -1990,7 +2085,8 @@ const RUN_BOUND: u64 = 900;
 /// ```text
 /// GAIA_RELINK_KERNEL=<virt kernel Image, scripts/qemu-virt-kernel.sh> \
 /// GAIA_RELINK_ROOT=<an aarch64 root with BusyBox sh, ip, udhcpd and inetd> \
-/// GAIA_RELINK_BUSYBOX=<a static x86_64 BusyBox, for the stock host> \
+/// [GAIA_RELINK_BUSYBOX=<another static x86_64 BusyBox for the stock host;
+///  by default its pinned one>] \
 ///   cargo test -p gaia --test qemu_runner -- --ignored --nocapture a_rebound_udc
 /// ```
 #[test]
@@ -2142,11 +2238,8 @@ fn relink_run(init_file: &str, extra: &[(&str, PathBuf)], cmdline: &str) -> Reli
     let var = |name: &str| {
         PathBuf::from(std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set")))
     };
-    let (kernel, root, busybox) = (
-        var("GAIA_RELINK_KERNEL"),
-        var("GAIA_RELINK_ROOT"),
-        var("GAIA_RELINK_BUSYBOX"),
-    );
+    let (kernel, root) = (var("GAIA_RELINK_KERNEL"), var("GAIA_RELINK_ROOT"));
+    let busybox = std::env::var("GAIA_RELINK_BUSYBOX").ok();
     let dir = tempfile::tempdir().expect("tempdir");
     let d = dir.path();
     let host = d.join("stock-host");
@@ -2155,11 +2248,11 @@ fn relink_run(init_file: &str, extra: &[(&str, PathBuf)], cmdline: &str) -> Reli
             .join("scripts/qemu-stock-host.sh")
             .to_str()
             .expect("utf-8"),
-        &[
-            "--busybox",
-            busybox.to_str().expect("utf-8"),
-            host.to_str().expect("utf-8"),
-        ],
+        &busybox
+            .iter()
+            .flat_map(|b| ["--busybox", b.as_str()])
+            .chain([host.to_str().expect("utf-8")])
+            .collect::<Vec<_>>(),
     );
     // The guest's root: the given one with the test's /init, owned by root.
     let ramfs = d.join("ramfs");
@@ -2379,4 +2472,190 @@ fn relink_run(init_file: &str, extra: &[(&str, PathBuf)], cmdline: &str) -> Reli
         usb,
         relay,
     }
+}
+
+/// A stand-in busybox at `dir/<name>/busybox`: a script that answers
+/// `--list` with the stock host's applets less `drop`, and `--help` with
+/// `--install` unless `install` is false. With `answers` false it answers
+/// as a busybox without its `busybox` applet does.
+fn fake_busybox(dir: &Path, name: &str, drop: &str, install: bool, answers: bool) -> PathBuf {
+    let applets: Vec<String> =
+        std::fs::read_to_string(repo().join("scripts/qemu-stock-host/applets"))
+            .expect("the applets")
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && *l != drop)
+            .map(String::from)
+            .collect();
+    let body = if answers {
+        format!(
+            "#!/bin/sh\ncase $1 in\n--list) printf '%s\\n' {} ;;\n--help) echo 'Usage: busybox [function [arguments]...]'{} ;;\nesac\n",
+            applets.join(" "),
+            if install {
+                "; echo '   or: busybox --install [-s] [DIR]'"
+            } else {
+                ""
+            }
+        )
+    } else {
+        "#!/bin/sh\necho \"$1: applet not found\" >&2\nexit 127\n".to_string()
+    };
+    let file = dir.join(name).join("busybox");
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&file, body).expect("write");
+    run("chmod", &["755", file.to_str().expect("utf-8")]);
+    file
+}
+
+/// The stock host's busybox check: one that answers as busybox, has
+/// --install and every applet the init runs passes; each lack is named.
+#[test]
+fn the_stock_hosts_busybox_check_names_what_is_missing() {
+    let Some(_pass) = begin(
+        "the_stock_hosts_busybox_check_names_what_is_missing",
+        &["sha256sum"],
+    ) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let check = repo().join("scripts/qemu-stock-host/check-busybox.sh");
+    let checked = |file: &Path| {
+        let out = Command::new(&check)
+            .arg(file)
+            .output()
+            .expect("the check runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = checked(&fake_busybox(dir.path(), "full", "", true, true));
+    assert!(ok, "a full busybox passes: {err}");
+    for (name, drop, install, answers, want) in [
+        (
+            "no-ash",
+            "ash",
+            true,
+            true,
+            "no applet ash, which the init runs",
+        ),
+        (
+            "no-udhcpc",
+            "udhcpc",
+            true,
+            true,
+            "no applet udhcpc, which the init runs",
+        ),
+        (
+            "no-install",
+            "",
+            false,
+            true,
+            "it has no --install, which the init runs",
+        ),
+        (
+            "not-busybox",
+            "",
+            true,
+            false,
+            "it does not answer as busybox (`busybox --list` said: --list: applet not found)",
+        ),
+    ] {
+        let (ok, err) = checked(&fake_busybox(dir.path(), name, drop, install, answers));
+        assert!(!ok && err.contains(want), "{name}: {err}");
+        assert!(
+            err.contains("(sha256 "),
+            "{name}: the file is named by its digest: {err}"
+        );
+    }
+}
+
+/// qemu-stock-host.sh refuses a --busybox the init cannot run before it
+/// builds anything; qemu-rpi-slots.sh refuses a stock host whose
+/// initramfs holds one before anything boots.
+#[test]
+fn a_stock_host_busybox_without_an_applet_is_refused_before_it_boots() {
+    let Some(_pass) = begin(
+        "a_stock_host_busybox_without_an_applet_is_refused_before_it_boots",
+        &[
+            "mformat",
+            "mcopy",
+            "mtype",
+            "sfdisk",
+            "fdtput",
+            "dtc",
+            "python3",
+            "socat",
+            "qemu-system-x86_64",
+            "gzip",
+            "cpio",
+        ],
+    ) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let no_ash = fake_busybox(dir.path(), "no-ash", "ash", true, true);
+    let out_dir = dir.path().join("built");
+    let out = Command::new(repo().join("scripts/qemu-stock-host.sh"))
+        .arg("--busybox")
+        .arg(&no_ash)
+        .arg(&out_dir)
+        .output()
+        .expect("runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("no applet ash, which the init runs"),
+        "{err}"
+    );
+    assert!(!out_dir.exists(), "nothing is built");
+
+    // A stock host built with it (by hand, as before the check).
+    let disk = disk(dir.path());
+    let host = dir.path().join("host");
+    let root = dir.path().join("host-root");
+    std::fs::create_dir_all(root.join("bin")).expect("mkdir");
+    std::fs::create_dir_all(&host).expect("mkdir");
+    gaia_store::copy_file(&no_ash, root.join("bin/busybox")).expect("copy");
+    std::fs::write(host.join("kernel"), b"").expect("write");
+    let pack = |root: &Path| {
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "cd '{}' && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0 | gzip -9n > '{}'",
+                root.display(),
+                host.join("initramfs.cpio.gz").display()
+            ))
+            .status()
+            .expect("cpio");
+        assert!(status.success());
+    };
+    pack(&root);
+    let host_arg = host.to_str().expect("utf-8");
+    let (ok, out) = runner(
+        dir.path(),
+        &disk,
+        &["--profile", "board", "--usb-host", host_arg],
+    );
+    assert!(
+        !ok && out.contains("initramfs.cpio.gz (sha256 ")
+            && out.contains("no applet ash, which the init runs")
+            && out.contains("build the stock host again with scripts/qemu-stock-host.sh"),
+        "{out}"
+    );
+    assert!(
+        !dir.path().join("state/disk.img").exists(),
+        "nothing booted: {out}"
+    );
+    // An initramfs with no busybox at all.
+    std::fs::remove_file(root.join("bin/busybox")).expect("rm");
+    std::fs::write(root.join("bin/other"), b"x").expect("write");
+    pack(&root);
+    let (ok, out) = runner(
+        dir.path(),
+        &disk,
+        &["--profile", "board", "--usb-host", host_arg],
+    );
+    assert!(
+        !ok && out.contains("its initramfs.cpio.gz has no bin/busybox"),
+        "{out}"
+    );
 }

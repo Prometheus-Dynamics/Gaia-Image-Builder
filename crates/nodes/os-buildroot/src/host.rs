@@ -85,9 +85,11 @@ const STAMP_SECONDS: u64 = 1_000_000_000;
 
 /// The host tools of the Buildroot tree `source` under `os` and its input
 /// trees, as a seed for `gaia.os.buildroot`.
+// Each input is a port of the node.
+#[allow(clippy::too_many_arguments)]
 #[node(
     id = "gaia.os.buildroot.host",
-    inputs(store, source, os, inputs, plan, host),
+    inputs(store, source, os, inputs, plan, host, downloads),
     outputs(seed)
 )]
 pub fn os_buildroot_host(
@@ -97,10 +99,12 @@ pub fn os_buildroot_host(
     inputs: FanIn<'_, Tree>,
     plan: Tree,
     host: &BuildrootHost,
+    downloads: Option<&gaia_types::Artifact>,
     cx: &Ctx,
 ) -> Result<Tree, StepError> {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    build_host(store, source, os, &inputs, &plan, host, cx)
+    let host = crate::locked(host, downloads);
+    build_host(store, source, os, &inputs, &plan, &host, cx)
 }
 
 /// The plan's file, as the plan node made it.
@@ -139,7 +143,7 @@ pub fn build_plan(
     let store = Store::open(store).map_err(StepError::store(PLAN))?;
     let mut prepared = prepare_plan(&store, &source, config, inputs, host)
         .map_err(|why| StepError::body(PLAN, why))?;
-    let mode = crate::patches::mode_from_env().map_err(|why| StepError::body(PLAN, why))?;
+    let mode = crate::patches::mode_of(host).map_err(|why| StepError::body(PLAN, why))?;
     crate::patches::apply_to(&store, cx, &mut prepared, mode)?;
     let plan_key = prepared.key(PLAN, KEY_VERSION, config, host).finish();
     let planned = Step::new(&store, cx, PLAN, plan_key)
@@ -174,7 +178,7 @@ pub fn build_host(
     // trees. The others are at their placeholder paths, as in the plan.
     let mut prepared = prepare_given(&store, &source, config, &config.host_inputs(), inputs, host)
         .map_err(|why| StepError::body(NAME, why))?;
-    let mode = crate::patches::mode_from_env().map_err(|why| StepError::body(NAME, why))?;
+    let mode = crate::patches::mode_of(host).map_err(|why| StepError::body(NAME, why))?;
     crate::patches::apply_to(&store, cx, &mut prepared, mode)?;
 
     // What Buildroot would build for the host, and with what: the plan
@@ -230,16 +234,67 @@ pub fn build_host(
             key = key.input(&format!("input.{name}"), *digest);
         }
     }
+    let key = key.finish();
+    let current = built(&prepared, host, &goals, &text, &key);
+    let record = crate::rebuild::record_path(store.root(), NAME, &config.output, &current);
+    let why = crate::Why {
+        output: &config.output,
+        lines: crate::rebuild::explain(crate::rebuild::read(&record).as_ref(), &current),
+        kept: Some(crate::resume::Kept::new(store.root(), &record, &key)),
+        ram_root: gaia_store::ram_root(store.root(), Path::new(gaia_store::SHM)),
+        used: std::cell::RefCell::new(None),
+    };
     let goals: Vec<&str> = goals.split_whitespace().collect();
-    let made = Step::new(&store, cx, NAME, key.finish())
+    let made = Step::new(&store, cx, NAME, key)
         .ram_work(WORK_BYTES)
         .look_up_or_make(&[("seed", Path::new("seed"))], |work| {
-            build(work, &prepared, &goals, host)
+            build(work, &prepared, &goals, host, &why)
         })?;
+    // This build is now the one a later build of the output is compared with.
+    if let Err(error) = crate::rebuild::write(&record, &current) {
+        eprintln!(
+            "{NAME}: note: the record of this build ({}): {error}",
+            record.display()
+        );
+    }
     Ok(Tree {
         object: made.outputs["seed"].into(),
         entries: Vec::new(),
     })
+}
+
+/// What the host tools are built from, for the record of their last build
+/// (see `crate::rebuild`): the host packages and their values, the make,
+/// the source, the patches and the input trees the values name.
+fn built(
+    prepared: &crate::Prepared,
+    host: &BuildrootHost,
+    goals: &str,
+    values: &str,
+    key: &gaia_step::StepKey,
+) -> crate::rebuild::Built {
+    let mut sources = std::collections::BTreeMap::from([
+        ("Buildroot source".to_string(), prepared.src_digest.hex()),
+        (
+            "Gaia's Buildroot patches".to_string(),
+            prepared.patch_key.clone().unwrap_or_else(|| "on".into()),
+        ),
+    ]);
+    for (name, _, digest) in &prepared.dirs {
+        if values.contains(&format!("@{name}@")) {
+            sources.insert(format!("input.{name}"), digest.hex());
+        }
+    }
+    crate::rebuild::Built {
+        key: key.0.hex(),
+        fragments: Vec::new(),
+        config: std::collections::BTreeMap::from([
+            ("goals".to_string(), goals.to_string()),
+            ("host packages' values".to_string(), values.to_string()),
+        ]),
+        toolchain: std::collections::BTreeMap::from([("make".to_string(), host.make.clone())]),
+        sources,
+    }
 }
 
 /// One make run whose standard output is kept.
@@ -501,17 +556,32 @@ fn build(
     prepared: &Prepared,
     goals: &[&str],
     host: &BuildrootHost,
+    why: &crate::Why<'_>,
 ) -> Result<(), StepError> {
-    let out = work.dir().join("out");
+    // The make's directory, which `build_steps` chooses (see `crate::resume`).
+    let mut out = work.dir().join("out");
     // How full the shared pool was while this build ran.
     let sampler = crate::jobs::sample(&host.make, usize::try_from(host.jobs).unwrap_or(usize::MAX));
     let result = crate::in_slot(NAME, work, host, "host tools", |work, slot| {
-        build_steps(work, prepared, goals, host, slot)
+        build_steps(work, prepared, goals, host, slot, why)
     });
     if let Some(sampler) = sampler {
         work.detail(crate::jobs::SAMPLE_DETAIL, sampler.finish());
     }
+    if let Some(used) = why.used.take() {
+        out = used;
+    }
     times::record(work, &out, host.jobs);
+    if result.is_ok()
+        && let Some(kept) = &why.kept
+    {
+        kept.done().map_err(|e| {
+            StepError::body(
+                NAME,
+                format!("the kept make directory, removed after the build: {e}"),
+            )
+        })?;
+    }
     result
 }
 
@@ -521,6 +591,7 @@ fn build_steps(
     goals: &[&str],
     host: &BuildrootHost,
     slot: &crate::jobs::Slot<'_>,
+    why: &crate::Why<'_>,
 ) -> Result<(), StepError> {
     let io_fail = |what: &'static str| {
         move |error: io::Error| StepError::body(NAME, format!("{what}: {error}"))
@@ -531,20 +602,51 @@ fn build_steps(
     if goals.is_empty() {
         return Ok(());
     }
-    let out = dir.join("out");
-    fs::create_dir(&out).map_err(io_fail("output directory"))?;
-    let resolved = configure(NAME, work, prepared, &out, host, slot)?;
+    let kept_fail = io_fail("the kept make directory");
+    let (out, start) = match &why.kept {
+        Some(kept) => {
+            kept.begin().map_err(kept_fail)?;
+            kept.start(&dir, &why.ram_root).map_err(kept_fail)?
+        }
+        None => (
+            dir.join("out"),
+            crate::resume::Start::Fresh { lost_in_ram: false },
+        ),
+    };
+    why.used.replace(Some(out.clone()));
+    crate::rebuild::announce(
+        work,
+        NAME,
+        why.output,
+        &crate::resume::lines(&start, &why.lines),
+    );
+    let resolved = match start {
+        crate::resume::Start::Resumed { resolved, .. } => resolved,
+        crate::resume::Start::Fresh { .. } => {
+            fs::create_dir_all(&out).map_err(io_fail("output directory"))?;
+            let resolved = configure(NAME, work, prepared, &out, host, slot)?;
+            crate::resume::configured(&out, &resolved).map_err(kept_fail)?;
+            resolved
+        }
+    };
     let (src, vars) = (&prepared.src, &prepared.vars);
     let jobs = crate::pool::Shared::default();
     let jobs_sink = jobs.clone();
     let mismatches = crate::dlpool::Mismatches::default();
     let seen = mismatches.clone();
+    // A make killed here leaves its marker: the next build of these inputs
+    // redoes the packages it was in (see `crate::resume`).
+    crate::interrupted::start(&out).map_err(io_fail("the make's marker"))?;
     let made = work.run(
         &make_tool(host, src, &out, vars, goals, slot).on_line(move |_, line| {
             crate::pool::feed(&jobs_sink, line);
             seen.line(line);
         }),
     );
+    crate::interrupted::finish(&out).map_err(io_fail("the make's marker"))?;
+    if made.is_ok() {
+        crate::resume::unmark(&out).map_err(io_fail("the make's marker"))?;
+    }
     crate::pool::record(work, &jobs);
     crate::dlpool::after(NAME, work, src, host, &mismatches, made)?;
     // With per-package directories, the goals installed into their own

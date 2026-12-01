@@ -76,6 +76,21 @@ pub struct BuildrootHost {
     /// build runs at its own path.
     #[serde(default)]
     pub bwrap: String,
+    /// Every download is in the download directory already, put there from
+    /// the lock (`gaia.os.buildroot.locked-downloads`): Buildroot is given
+    /// no site to fetch from, so a file the lock lacks fails the make
+    /// instead of being fetched. Set by the step, from its `downloads`
+    /// input; in no key, as the files are the config's.
+    #[serde(default)]
+    pub locked: bool,
+    /// What `GAIA_BUILDROOT_PATCHES` says of Gaia's own Buildroot patches:
+    /// empty or `on` applies the ones made for the source's version, `off`
+    /// builds the source unpatched, and only a stand-in Buildroot in a test
+    /// (one with no `BR2_VERSION`: a real one fails the step); anything else
+    /// fails the step. Not in a key
+    /// itself: the patches' key entry says which.
+    #[serde(default)]
+    pub patches: String,
 }
 
 /// A package Buildroot builds from one of the input trees instead of
@@ -135,6 +150,12 @@ pub struct OsConfig {
     /// them, and must not. Left out when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_accounts: Vec<String>,
+    /// The output the build makes, by its name in the plan
+    /// (`<image>.os`, `<image>.os.kernel`, ...): the build a later one of
+    /// the same output is compared with, to say why it starts from nothing.
+    /// In no key. Left out when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
 }
 
 /// The prefixes of the config symbols that belong to a package, the kernel,
@@ -257,6 +278,7 @@ mod tests {
     #[test]
     fn the_plan_needs_the_externals_and_the_patch_directory_only() {
         let config = OsConfig {
+            output: String::new(),
             fragments: vec![ConfigFragment {
                 name: "f".into(),
                 text:
@@ -271,6 +293,7 @@ mod tests {
         };
         assert_eq!(config.plan_inputs(), ["patches", "ext"]);
         let none = OsConfig {
+            output: String::new(),
             inputs: vec!["kernel".into()],
             ..OsConfig::default()
         };
@@ -283,6 +306,7 @@ mod tests {
     #[test]
     fn the_host_tools_take_the_plans_trees_and_those_global_symbols_name() {
         let config = OsConfig {
+            output: String::new(),
             fragments: vec![ConfigFragment {
                 name: "f".into(),
                 text: "BR2_GLOBAL_PATCH_DIR=\"@patches@\"\n\
@@ -307,6 +331,7 @@ mod tests {
 
     fn config() -> OsConfig {
         OsConfig {
+            output: String::new(),
             fragments: Vec::new(),
             inputs: vec!["linux".into(), "files".into()],
             overrides: vec![SourceOverride {

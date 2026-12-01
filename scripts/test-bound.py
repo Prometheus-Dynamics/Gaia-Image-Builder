@@ -37,6 +37,7 @@ GRACE = 5.0
 OUTER = 10
 POLL = 1.0
 DEFAULT_BOUND = 600.0
+SELF_OUTER = 60
 
 
 def group_members(pgid):
@@ -145,10 +146,17 @@ def run(argv, bound, out=sys.stderr, **popen):
 
 
 def self_test():
-    """Three cases, each on a CPU of its own that outside spinners share, judged by usable time,
-    never wall. The cases run at once when there are three CPUs to give them, else in turn."""
+    """Three cases, each on a CPU of its own that outside spinners share, judged by the usable time
+    the runner measures, never by wall time or by how much was taken off, so the rules hold at any
+    load on the host: other work on a case's CPU only makes it slower. The wall cap here is a
+    safety net, SELF_OUTER times the bound, far past what a case needs at load 100; the
+    runner's own OUTER is for a test that never gets a CPU. The cases run at once when there
+    are three CPUs to give them, else in turn."""
     import threading
     bound = 3.0
+    # How late the runner may notice a bound it polls for (0.2 s): its own wakeups wait for a
+    # CPU on a loaded host too.
+    late = 1.5
     cpus = sorted(os.sched_getaffinity(0))
     spin = "import time\nend = time.process_time() + {cpu}\nwhile time.process_time() < end: pass\n"
     failed = []
@@ -165,7 +173,7 @@ def self_test():
         try:
             group = Group([sys.executable, "-c", code], preexec_fn=pin)
             try:
-                return group.wait_fair(bound, poll=0.2)
+                return group.wait_fair(bound, outer=SELF_OUTER, poll=0.2)
             finally:
                 group.stop()
         finally:
@@ -178,7 +186,7 @@ def self_test():
         return 0
     codes = [
         "import time; time.sleep(60)",
-        spin.format(cpu=bound * 0.5),
+        spin.format(cpu=bound * 0.3),
         spin.format(cpu=bound * 3),
     ]
     results = [None] * len(codes)
@@ -195,13 +203,16 @@ def self_test():
     else:
         for i in range(len(codes)):
             run(i)
-    # 1. Sleeping is not waiting for a CPU: stopped at the bound, nothing taken off.
+    # 1. Sleeping is not waiting for a CPU: stopped once its usable time reaches the bound.
     ended, wall, lost = results[0]
-    check("a sleeper is stopped at its bound", not ended and wall - lost >= bound and lost < 1.0,
+    check("a sleeper is stopped at its bound",
+          not ended and bound <= wall - lost < bound + late,
           f"ended={ended} usable={wall - lost:.1f} s lost={lost:.1f} s")
-    # 2. Needs less CPU than the bound, on a CPU three spinners share: starved, not slow.
+    # 2. Needs less CPU than the bound, on a CPU three spinners share: starved, not slow. It ends
+    # before its usable time reaches the bound, however long that takes in wall time.
     ended, wall, lost = results[1]
-    check("a starved test that needs less than its bound passes", ended and lost > 0.5,
+    check("a starved test that needs less than its bound passes",
+          ended and wall - lost < bound and lost > 0.5,
           f"ended={ended} usable={wall - lost:.1f} s lost={lost:.1f} s (wall is not judged)")
     # 3. Needs more CPU than the bound: stopped when its usable time reaches it, starved or not.
     ended, wall, lost = results[2]

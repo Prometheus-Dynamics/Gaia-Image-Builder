@@ -1,5 +1,7 @@
 //! `gaia clean`: store retention. What the latest N builds used stays;
-//! the rest of the store, and older run records, go.
+//! the rest of the store, and older run records, go, with the Buildroot
+//! build records and kept make directories of builds no longer kept (see
+//! `gaia_os_buildroot::records`).
 
 use crate::record::{self, Run};
 use crate::{Stop, args, project};
@@ -24,6 +26,19 @@ pub fn clean(options: &args::Clean) -> Result<(), Stop> {
     }
     let apply = !options.dry_run;
     let report = store.retain(&keep, apply).map_err(Stop::usage)?;
+    // Since the oldest kept build started (a run record is named by its
+    // start, in nanoseconds); with none kept, everything is older.
+    let since = kept
+        .first()
+        .and_then(|path| path.file_stem()?.to_str()?.parse::<u64>().ok())
+        .map_or_else(std::time::SystemTime::now, |ns| {
+            std::time::UNIX_EPOCH + std::time::Duration::from_nanos(ns)
+        });
+    let entries: std::collections::BTreeSet<String> =
+        keep.entries.iter().map(|key| key.0.hex()).collect();
+    let buildroot =
+        gaia_os_buildroot::records::prune(&dir, &|key: &str| entries.contains(key), since, apply)
+            .map_err(|e| Stop::usage(format!("{}: {e}", dir.display())))?;
     if apply {
         for path in old {
             std::fs::remove_file(path)
@@ -45,5 +60,14 @@ pub fn clean(options: &args::Clean) -> Result<(), Stop> {
         old.len(),
         report.bytes_removed as f64 / (1024.0 * 1024.0)
     );
+    if buildroot != gaia_os_buildroot::records::Pruned::default() {
+        println!(
+            "{verb} {} Buildroot build records and {} kept make directories of builds \
+             no longer kept: {:.1} MiB",
+            buildroot.records,
+            buildroot.kept_dirs,
+            buildroot.bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
     Ok(())
 }

@@ -195,6 +195,8 @@ fn setup() -> Setup {
         .collect(),
         buildroot: None,
         inputs: Default::default(),
+        record: None,
+        git_local: Default::default(),
     }
 }
 
@@ -423,9 +425,29 @@ fn a_graph_is_cut_down_to_a_step_and_what_it_needs() {
     );
     assert_eq!(labels, want);
 
-    let why = whole.until("gaia.os.buildroot.host").expect_err("no OS");
+    let why = whole
+        .clone()
+        .until("gaia.os.buildroot.host")
+        .expect_err("no OS");
     assert!(
-        why.starts_with("the product has no step `gaia.os.buildroot.host`; its steps are gaia.build.rust, gaia.build.rust.toolchain, gaia.compress.tar"),
+        why.starts_with(
+            "the product has no step `gaia.os.buildroot.host`; its steps, by the names \
+             `gaia plan` lists, are a::tar, b::tar, hello-a.build, hello-a.root"
+        ),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(
+            "a node id takes every step of it: gaia.build.rust, gaia.build.rust.toolchain, \
+             gaia.compress.tar, gaia.source.archive, gaia.source.download, gaia.source.git, \
+             gaia.source.oci, gaia.source.path"
+        ),
+        "{why}"
+    );
+    // A typo of a step's name is answered with the name.
+    let why = whole.until("hello-b.buid").expect_err("a typo");
+    assert!(
+        why.starts_with("the product has no step `hello-b.buid`; did you mean `hello-b.build`?"),
         "{why}"
     );
 }

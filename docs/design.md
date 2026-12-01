@@ -44,16 +44,22 @@ Four parts. Only the first two are Gaia code.
 - **Board file.** What the hardware is and what it needs to boot: SoC and CPU,
   bootloader and its blobs (with digests), kernel source and config fragments,
   device tree and overlays, firmware files, partition needs, how it is flashed.
-  Today Raze's sits in Atlas `devices/raze/` and is out of date for the Raze OS
-  as it is meant to be now; it is read for facts, never ported (G1).
+  Raze's is in Atlas `next` at `devices/boards/raze/board.toml`, beside its
+  family, components and products (`devices/products/raze-base`, `raze-bench`).
 - **Component file.** One piece of software and what it installs: where its
   source is, which builder makes it, the files it puts in the image, the
   service it enables, the users and groups it needs. A library ships nothing
   Gaia-specific (no Gaia files in Lemnos or Orion); its component file lives
   with whoever owns the build config. For the Raze OS that is Atlas: board,
-  components and product together.
+  components and product together. A build's root image is pulled by digest,
+  or built from a Dockerfile in the same repository
+  ([`docs/dockerfile-images.md`](dockerfile-images.md)). A make build is offline;
+  its dependencies come from a `[prefetch]`, the one step with the network,
+  its output locked by digest ([`docs/make-builds.md`](make-builds.md)).
 - **Product file.** Which components go on which boards, which recipe lays out
-  the image, and the size budget. It lives in the product's repo.
+  the image, and the size budget. It lives in the product's repo. An app
+  product extends a board product and writes only what it adds
+  ([`docs/extends.md`](extends.md)).
 - **The lock.** Every source resolved to a commit or digest, written by
   `gaia lock`, never by hand. One per product.
 
@@ -206,7 +212,7 @@ Marked here, not requested from those repos.
 
 | Id | Item | Stops |
 |---|---|---|
-| X2 | Atlas owns the Raze build config and adopts G1's files in place of `devices/raze/` and HeliOS `gaia/configs/` | nothing in Gaia; only the hand-over after G1 |
+| X2 | Atlas owns the Raze build config. Atlas `next` holds it as Gaia files under `devices/` (boards, families, components, products). HeliOS `architecture-overhaul` still has the old `gaia/configs/` | nothing in Gaia; only the hand-over after G1 |
 | X3 | Orion I4 ships systemd units only, no Gaia files (Lemnos `next` already has none) | G1 only |
 | X4 | Orion recovery build (G6, done on Orion `next`) is what the Raze recovery image packs | G1 only |
 | X5 | Daedalus `next` stays buildable at the locked commit | everything; locked by commit |

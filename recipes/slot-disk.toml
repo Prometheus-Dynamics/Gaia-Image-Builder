@@ -302,13 +302,13 @@ sets = ["bundle.version"]
 [parameters.sign_key_env]
 type = "string"
 default = ""
-description = "The environment variable that names the signing key's file. Empty: the bundle is unsigned."
+description = "The environment variable that names the signing key's file. Gaia reads it on this machine and signs the bundle the tool wrote unsigned (the component's `signature`); the key never enters a sandbox. Empty: the bundle is unsigned."
 sets = ["bundle.key_env"]
 
 [parameters.sign_key_id]
 type = "string"
 default = ""
-description = "What identifies the signing key (its key id): the build is keyed on it, never on the key, and the tool refuses a key file that is another's."
+description = "What identifies the signing key (its key id, SHA-256 of the public key): the build is keyed on it, never on the key, and Gaia refuses a key file whose id is another."
 sets = ["bundle.key_id"]
 
 [parameters.sign_pubkey_env]
@@ -368,6 +368,12 @@ type = "int"
 default = 0
 description = "The data filesystem's bytes per inode (mke2fs -i), for a partition that grows on the device; 0 gives the inodes the tree needs."
 sets = ["datafs.inode_ratio"]
+
+[parameters.data_inode_ratio_for]
+type = "string"
+default = "image"
+description = "What data_inode_ratio is over: `image`, mke2fs's own -i, inodes for the image as made, which every group a grow adds copies; or `full-group`, each group a full group's inodes at the ratio (8192 at 16 KiB), so the data filesystem grown on the device keeps one inode per data_inode_ratio bytes. A small image then carries full inode tables (2 MiB a group at 16 KiB)."
+sets = ["datafs.inode_ratio_for"]
 
 [parameters.data_features]
 type = "string"

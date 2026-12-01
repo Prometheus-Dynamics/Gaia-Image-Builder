@@ -46,7 +46,7 @@ pub(crate) fn wanted(src: &Path) -> io::Result<Wanted> {
     let mut wanted = Wanted::default();
     let mut dirs = vec![src.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in fs::read_dir(&dir).map_err(|e| at(e, "read", &dir, &dir))? {
             let entry = entry?;
             let kind = entry.file_type()?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -141,11 +141,14 @@ pub(crate) fn seed(wanted: &Wanted, dl: &Path, pool: &Path) -> io::Result<Moved>
 
 /// The line to print when the download directory and the pool are on
 /// different file systems: each file is then copied, and takes its room
-/// twice, which on a full disk matters.
+/// twice, which on a full disk matters. Two subvolumes of one btrfs file
+/// system have different device numbers, yet a copy between them is a
+/// reflink that shares the blocks: no note for those.
 pub(crate) fn copy_note(dl: &Path, pool: &Path) -> io::Result<Option<String>> {
     use std::os::unix::fs::MetadataExt;
     let same = fs::metadata(dl)?.dev() == fs::metadata(pool)?.dev();
-    Ok((!same).then(|| {
+    let copied = !same && !gaia_store::reflinks(pool, dl);
+    Ok(copied.then(|| {
         format!(
             "note: the download pool {} and the download directory {} are on different \
              file systems: downloads are copied between them, not linked \
@@ -158,23 +161,30 @@ pub(crate) fn copy_note(dl: &Path, pool: &Path) -> io::Result<Option<String>> {
 
 /// Links `from` at `to`, or copies it there (through a temporary name, so
 /// `to` is whole or absent) when they are on different file systems. False
-/// when `to` was there already.
+/// when `to` was there already. The temporary name is this call's own (the
+/// process and a count): two steps of one build put the same file at once,
+/// and a name of the process alone had one remove the other's copy before
+/// it was linked (`No such file or directory`).
 fn put(from: &Path, to: &Path) -> io::Result<bool> {
     match fs::hard_link(from, to) {
         Ok(()) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) if e.kind() != io::ErrorKind::CrossesDevices => return Err(e),
+        Err(e) if e.kind() != io::ErrorKind::CrossesDevices => {
+            return Err(at(e, "link", from, to));
+        }
         Err(_) => {}
     }
     let name = to
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temp: PathBuf = to.with_file_name(format!(".{name}.{}", std::process::id()));
-    gaia_store::copy_file(from, &temp)?;
+    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp: PathBuf = to.with_file_name(format!(".{name}.{}.{copy}", std::process::id()));
+    gaia_store::copy_file(from, &temp).map_err(|e| at(e, "copy", from, &temp))?;
     match fs::hard_link(&temp, to) {
         Ok(()) => {
-            fs::remove_file(&temp)?;
+            fs::remove_file(&temp).map_err(|e| at(e, "remove", &temp, &temp))?;
             Ok(true)
         }
         Err(e) => {
@@ -182,10 +192,21 @@ fn put(from: &Path, to: &Path) -> io::Result<bool> {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 Ok(false)
             } else {
-                Err(e)
+                Err(at(e, "link", &temp, to))
             }
         }
     }
+}
+
+/// `e`, saying what was being done to which file: a pool pass's error is
+/// otherwise reported by the pool's path alone, whichever file it was.
+fn at(e: io::Error, doing: &str, from: &Path, to: &Path) -> io::Error {
+    let what = if from == to {
+        format!("{doing} {}", from.display())
+    } else {
+        format!("{doing} {} to {}", from.display(), to.display())
+    };
+    io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
 /// Before a step's makes: what the download directory has that the pool
@@ -476,6 +497,73 @@ mod tests {
         assert_eq!(names, ["zlib-1.3.tar.xz"], "no temporary copy is left");
     }
 
+    /// Two steps of one build put the same download into a pool on another
+    /// file system at once (the host plan's and the sources' pool passes run
+    /// side by side): each copies through a temporary name of its own, so
+    /// neither removes the other's copy before it is linked.
+    #[test]
+    fn steps_putting_one_download_into_the_pool_at_once_all_succeed() {
+        let Ok(shm) = tempfile::Builder::new().tempdir_in("/dev/shm") else {
+            return;
+        };
+        let disk = tempfile::tempdir().expect("tempdir");
+        let (dl, pool) = (disk.path().join("dl"), shm.path().join("pool"));
+        fs::create_dir_all(&pool).expect("pool");
+        let body = vec![7u8; 1 << 20];
+        fs::create_dir_all(dl.join("zlib")).expect("dl");
+        fs::write(dl.join("zlib/zlib-1.3.tar.xz"), &body).expect("download");
+        let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&fs::metadata(p).expect("meta"));
+        if dev(&dl) == dev(&pool) {
+            return;
+        }
+        let hex = gaia_store::file_digest(&dl.join("zlib/zlib-1.3.tar.xz"))
+            .expect("digest")
+            .hex();
+        let src = disk.path().join("buildroot");
+        tree(
+            &src,
+            &[(
+                "package/zlib/zlib.hash",
+                &format!("sha256  {hex}  zlib-1.3.tar.xz\n"),
+            )],
+        );
+        let wanted = wanted(&src).expect("reads");
+        for round in 0..50 {
+            let _ = fs::remove_file(pool.join(&hex));
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<io::Result<Moved>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            harvest(&wanted, &dl, &pool)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("thread"))
+                    .collect()
+            });
+            for result in &results {
+                assert!(result.is_ok(), "round {round}: {result:?}");
+            }
+            let moved: u32 = results
+                .iter()
+                .map(|r| r.as_ref().map_or(0, |m| m.files))
+                .sum();
+            assert_eq!(moved, 1, "round {round}: one pass puts it");
+            assert_eq!(fs::read(pool.join(&hex)).expect("in the pool"), body);
+        }
+        let left: Vec<String> = fs::read_dir(&pool)
+            .expect("pool")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != &hex)
+            .collect();
+        assert!(left.is_empty(), "temporary copies left: {left:?}");
+    }
+
     /// A pool under a link whose target was removed is named with the link
     /// and its target, not as "File exists"; the same path once the target
     /// is back is made.
@@ -520,5 +608,27 @@ mod tests {
             )
         );
         assert!(Mismatches::default().named().is_none());
+    }
+
+    /// A pool pass's error says which file and what was being done to it:
+    /// the step reports it under the pool's path, which alone named no file.
+    #[test]
+    fn a_pool_error_names_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (from, to) = (dir.path().join("gone"), dir.path().join("pool-file"));
+        let e = put(&from, &to).expect_err("no source");
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(
+            e.to_string()
+                .starts_with(&format!("link {} to {}: ", from.display(), to.display())),
+            "{e}"
+        );
+        let src = dir.path().join("no-buildroot");
+        let e = wanted(&src).expect_err("no tree");
+        assert!(
+            e.to_string()
+                .starts_with(&format!("read {}: ", src.display())),
+            "{e}"
+        );
     }
 }

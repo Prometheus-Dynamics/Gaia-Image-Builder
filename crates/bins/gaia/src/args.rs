@@ -9,7 +9,7 @@ pub const HELP: &str = "\
 gaia: build images from product descriptions
 
 usage:
-  gaia validate <file.toml>... [--kind product|board|family|component] [--recipes DIR]
+  gaia validate <file.toml>... [--kind product|board|family|component|recipe] [--recipes DIR]
   gaia plan  <product.toml> [project flags] [--json] [--dev-reuse]
   gaia build <product.toml> [project flags] [--jobs N] [--config-only | --until STEP]
              [--dev-reuse [--verify]]
@@ -29,6 +29,12 @@ project flags:
   --tool NAME=PATH   a tool a step takes by input name (git, curl, bwrap,
                      toolchain, ...); repeatable. Without it, a known tool
                      is looked up on PATH, and `toolchain` is rustc's sysroot.
+  --git-local URL=PATH
+                     a clone on this machine that may hold commits of the
+                     git source URL (as the lock records it): asked before
+                     the remote; repeatable, in order, then the user
+                     config's [git.local] (~/.config/gaia/config.toml).
+                     Never recorded in the lock.
   --input NAME=PATH  a file a component installs as `{ input = NAME }`, such
                      as a developer's key, which is not committed; repeatable.
                      A relative PATH is from the current directory. Every
@@ -138,6 +144,11 @@ pub struct Project {
     pub verify: bool,
     /// `plan` only: the graph and plan as JSON.
     pub json: bool,
+    /// `--git-local URL=PATH`, in the order given.
+    pub git_local: Vec<(String, PathBuf)>,
+    /// `lock` only, not a flag: the component whose prefetch runs to be
+    /// recorded (`gaia_graph::Setup::record`).
+    pub record: Option<String>,
 }
 
 /// `--setting IMAGE.NAME=VALUE`: a recipe parameter for one image, as text.
@@ -227,6 +238,16 @@ pub fn parse(words: &[String]) -> Result<Command, Stop> {
                             })?;
                         project.tools.insert(name.into(), path.into());
                     }
+                    "--git-local" => {
+                        let pair = words.value(word)?;
+                        let (url, path) = pair
+                            .rsplit_once('=')
+                            .filter(|(u, p)| !u.is_empty() && !p.is_empty())
+                            .ok_or_else(|| {
+                                Stop::usage(format!("--git-local takes URL=PATH, not `{pair}`"))
+                            })?;
+                        project.git_local.push((url.into(), path.into()));
+                    }
                     "--input" => {
                         let pair = words.value(word)?;
                         let (name, path) = pair
@@ -307,7 +328,7 @@ pub fn parse(words: &[String]) -> Result<Command, Stop> {
                         validate.kind =
                             Some(gaia_describe::Kind::parse(text).ok_or_else(|| {
                                 Stop::usage(format!(
-                                    "--kind takes product, board, family or component, not `{text}`"
+                                    "--kind takes product, board, family, component or recipe, not `{text}`"
                                 ))
                             })?);
                     }

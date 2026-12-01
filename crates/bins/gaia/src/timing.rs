@@ -15,6 +15,36 @@ const PACKAGES: &str = "packages";
 /// packages whose make ran a pool of its own beside the shared one.
 const JOB_POOL: &str = "job-pool";
 
+/// The lines for the build's Buildroot steps that built from nothing, one
+/// each, with why (`gaia_os_buildroot::rebuild`): `clean build: <output>:
+/// <reason>; <reason>`, or `resumed build: ...` for one that continued its
+/// kept make directory. Empty when every one was looked up or a dev build
+/// kept its directory.
+pub fn clean_build_summary(steps: &[Step]) -> Vec<String> {
+    steps
+        .iter()
+        .filter_map(|step| step.details.get(gaia_os_buildroot::rebuild::DETAIL))
+        .map(|detail| {
+            let reasons: Vec<&str> = detail["reasons"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|reason| reason.as_str())
+                .collect();
+            format!(
+                "{} build: {}: {}",
+                if detail["resumed"].as_bool() == Some(true) {
+                    "resumed"
+                } else {
+                    "clean"
+                },
+                detail["output"].as_str().unwrap_or("?"),
+                reasons.join("; ")
+            )
+        })
+        .collect()
+}
+
 /// One line for the build: how many packages' makes left the shared job
 /// pool, and which, each with the job count it forced (for example
 /// `1 package left the job pool (host-ninja -j26)`). `None` when no step

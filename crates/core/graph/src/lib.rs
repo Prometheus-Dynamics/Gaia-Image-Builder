@@ -69,6 +69,7 @@
 mod error;
 mod os;
 pub mod rust_group;
+mod usb_sign_of_life;
 mod wire;
 
 pub use error::Error;
@@ -97,7 +98,22 @@ pub struct Setup {
     /// regular files. An install entry's `{ input = name }` takes its file
     /// from here.
     pub inputs: BTreeMap<String, PathBuf>,
+    /// `gaia lock` recording the prefetch of this component: the graph is
+    /// that prefetch and what it takes (its sources and its root image),
+    /// never the product's images, so no image setting is needed; the
+    /// prefetch runs to be recorded ([`PREFETCH_RECORD`]) instead of being
+    /// checked against the lock.
+    pub record: Option<String>,
+    /// Repositories on this machine that may hold a remote's commits, by
+    /// the remote's URL as the lock records it, in the order they are
+    /// tried, before the remote (`--git-local`, `[git.local]`). Not part of
+    /// any step's key: the commit is the same wherever it is fetched from.
+    pub git_local: BTreeMap<String, Vec<PathBuf>>,
 }
+
+/// What a prefetch step is given to take its tree as it is, for `gaia
+/// lock` to record, instead of a digest to check it against.
+pub const PREFETCH_RECORD: &str = "record";
 
 /// The builder of an out-of-tree kernel module. Its build is not a layer
 /// of the root filesystem: it is made against the image's kernel and placed
@@ -152,11 +168,26 @@ impl Built {
             .filter(|&n| nodes[n].id == step || nodes[n].label.as_deref() == Some(step))
             .collect();
         if todo.is_empty() {
+            // The names `gaia plan` prints first, the one meant when close;
+            // a node id takes every step of it.
+            let mut names: Vec<&str> = nodes
+                .iter()
+                .skip(1)
+                .filter_map(|n| n.label.as_deref())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
             let mut ids: Vec<&str> = nodes.iter().skip(1).map(|n| n.id.as_str()).collect();
             ids.sort_unstable();
             ids.dedup();
+            let all: Vec<&str> = names.iter().chain(ids.iter()).copied().collect();
+            let meant = gaia_recipe::closest(step, &all)
+                .map(|name| format!(" did you mean `{name}`?"))
+                .unwrap_or_default();
             return Err(format!(
-                "the product has no step `{step}`; its steps are {} (or one step by its name, as `gaia plan` lists them)",
+                "the product has no step `{step}`;{meant} its steps, by the names `gaia plan` \
+                 lists, are {}; a node id takes every step of it: {}",
+                names.join(", "),
                 ids.join(", ")
             ));
         }

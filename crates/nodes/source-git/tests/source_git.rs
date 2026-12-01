@@ -99,6 +99,28 @@ fn checkout_in(
     checkout_with(GIT, store, url, commit, subdir)
 }
 
+fn checkout_from(
+    store: &Path,
+    url: &str,
+    local: &[&Path],
+    commit: &str,
+) -> Result<(Digest, PathBuf), StepError> {
+    let local: Vec<String> = local.iter().map(|p| p.display().to_string()).collect();
+    let local = local.join("\n");
+    let tree = source(
+        &store.display().to_string(),
+        GIT,
+        url,
+        commit,
+        None,
+        Some(&local),
+        &Ctx::new(),
+    )?;
+    let object = tree.object.object_ref().expect("a tree object");
+    let store = Store::open(store).expect("store");
+    Ok((object.digest, store.path(&object)))
+}
+
 fn checkout_with(
     git: &str,
     store: &Path,
@@ -112,6 +134,7 @@ fn checkout_with(
         url,
         commit,
         subdir,
+        None,
         &Ctx::new(),
     )?;
     let object = tree.object.object_ref().expect("a tree object");
@@ -369,4 +392,62 @@ fn a_killed_fetch_leaves_no_lock_of_its_own() {
     assert!(other.exists(), "another process's lock was removed");
     std::fs::remove_file(&other).expect("the other process is done");
     checkout(&store, &remote.url, &remote.second).expect("the next fetch works");
+}
+
+/// A remote that cannot be reached, its commit in a clone on this machine:
+/// taken from the clone, the same tree as from the remote itself.
+#[test]
+fn a_commit_is_taken_from_a_local_clone_before_the_remote() {
+    let remote = remote();
+    let root = tempfile::tempdir().expect("tempdir");
+    let (from_remote, _) =
+        checkout(&root.path().join("store"), &remote.url, &remote.first).expect("remote");
+    let work = remote.bare.with_file_name("work");
+    let nowhere = "https://gaia-test.invalid/nobody/nothing.git";
+    let (from_local, _) = checkout_from(
+        &root.path().join("store2"),
+        nowhere,
+        &[Path::new("/nonexistent/clone"), &work],
+        &remote.first,
+    )
+    .expect("from the second clone");
+    assert_eq!(from_local, from_remote, "the same commit, the same tree");
+    // The URL may itself be a path: the clone's.
+    let (from_path, _) = checkout(
+        &root.path().join("store3"),
+        &work.display().to_string(),
+        &remote.second,
+    )
+    .expect("from a path");
+    let (second, _) =
+        checkout(&root.path().join("store4"), &remote.url, &remote.second).expect("remote");
+    assert_eq!(from_path, second);
+}
+
+/// A commit no place has: the error names it and every place asked, in
+/// order, with what each said.
+#[test]
+fn a_commit_found_nowhere_names_every_place_asked() {
+    let remote = remote();
+    let root = tempfile::tempdir().expect("tempdir");
+    let missing = "3333333333333333333333333333333333333333";
+    let work = remote.bare.with_file_name("work");
+    let error = checkout_from(
+        &root.path().join("store"),
+        &remote.url,
+        &[&work, Path::new("/nonexistent/clone")],
+        missing,
+    )
+    .expect_err("found nowhere")
+    .to_string();
+    println!("{error}");
+    assert!(error.contains(missing), "{error}");
+    assert!(error.contains("from any of the 3 places asked"), "{error}");
+    let at = |place: &str| {
+        error
+            .find(&format!("\n  {place}: "))
+            .unwrap_or_else(|| panic!("{place} not named: {error}"))
+    };
+    assert!(at(&work.display().to_string()) < at("/nonexistent/clone"));
+    assert!(at("/nonexistent/clone") < at(&remote.url));
 }

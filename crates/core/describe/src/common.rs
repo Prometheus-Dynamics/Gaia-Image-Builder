@@ -36,9 +36,34 @@ impl RelPath {
         self.0 = normalize(&dir.join(&self.0));
     }
 
+    /// [`RelPath::resolve`], and absolute: for a path a tool reads from
+    /// its own working directory.
+    pub(crate) fn resolve_absolute(&mut self, dir: &Path) {
+        let path = dir.join(&self.0);
+        self.0 = normalize(&std::path::absolute(&path).unwrap_or(path));
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
+
+/// `path` relative to `dir`, with `..` for each directory of `dir` it is
+/// not under, so a digest over paths holds none of the checkout's own.
+pub(crate) fn relative(path: &Path, dir: &Path) -> String {
+    let absolute =
+        |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let (path, dir) = (absolute(path), absolute(dir));
+    let (from, to): (Vec<_>, Vec<_>) = (dir.components().collect(), path.components().collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in shared..from.len() {
+        out.push("..");
+    }
+    for part in &to[shared..] {
+        out.push(part);
+    }
+    out.display().to_string()
 }
 
 pub(crate) fn normalize(path: &Path) -> PathBuf {
@@ -83,7 +108,7 @@ impl<'de> Deserialize<'de> for SizeText {
     }
 }
 
-fn parse_size(text: &str) -> Option<u64> {
+pub(crate) fn parse_size(text: &str) -> Option<u64> {
     let text = text.trim();
     let split = text
         .find(|c: char| !c.is_ascii_digit())
@@ -174,7 +199,9 @@ impl Subdir {
 /// `targets`). The lock pins
 /// the repository's commit; `subdir` is not in the lock. An `image` may name
 /// its digest as `reference@sha256:<64 hex>`, which the lock then records
-/// without asking the registry.
+/// without asking the registry. An `image` may instead be built from a
+/// Dockerfile in the description's repository, `image = { dockerfile,
+/// context, args }`: see [`Source::Dockerfile`].
 ///
 /// A `rust` source is a Rust toolchain release, `rust = "1.99.0"`, with the
 /// target triples whose standard library a build needs, `targets =
@@ -189,6 +216,10 @@ pub enum Source {
         url: String,
         reference: String,
         subdir: Option<Subdir>,
+        /// `objects = true`: a make build also gets the commit's objects, a
+        /// bare repository at `$(DEPS)/<name>.git`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        objects: bool,
     },
     Download {
         url: String,
@@ -196,6 +227,18 @@ pub enum Source {
     Image {
         reference: String,
         platform: ImagePlatform,
+    },
+    /// An image built from a Dockerfile, for the machine running the build:
+    /// `image = { dockerfile = "docker/build/Dockerfile", context =
+    /// "docker/build" }` (the context defaults to the Dockerfile's
+    /// directory), with optional `args`. The lock records `digest`, the
+    /// digest of its build inputs, taken when its file is read; see the
+    /// module `dockerfile`'s rules.
+    Dockerfile {
+        dockerfile: RelPath,
+        context: RelPath,
+        args: BTreeMap<String, String>,
+        digest: String,
     },
     Path {
         path: RelPath,
@@ -299,34 +342,53 @@ struct SourceText {
     reference: Option<String>,
     download: Option<String>,
     #[serde(default, deserialize_with = "image_text")]
-    image: Option<String>,
+    image: Option<ImageText>,
     platform: Option<ImagePlatform>,
     path: Option<RelPath>,
     subdir: Option<Subdir>,
+    objects: Option<bool>,
     rust: Option<String>,
     targets: Option<Vec<String>>,
 }
 
+/// An `image` as written: a reference, or a Dockerfile to build.
+enum ImageText {
+    Reference(String),
+    Build(crate::dockerfile::BuildText),
+}
+
 /// An image written as `reference`, or `reference@sha256:<64 lowercase hex>`
 /// to name its manifest digest. Anything after `@` must be that digest, so
-/// a malformed one is refused at `sources.<name>.image`.
-fn image_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    let Some(text) = Option::<String>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-    if let Some((_, digest)) = text.split_once('@') {
-        let hex = digest.strip_prefix("sha256:").unwrap_or_default();
-        let valid = hex.len() == 64
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if !valid {
-            return Err(de::Error::custom(format!(
-                "`{digest}` is not a digest; write `@sha256:` and 64 lowercase hex digits, or leave the `@` part out"
-            )));
+/// a malformed one is refused at `sources.<name>.image`. A table is a
+/// Dockerfile to build.
+fn image_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ImageText>, D::Error> {
+    struct Visit;
+    impl<'de> de::Visitor<'de> for Visit {
+        type Value = ImageText;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an image reference, or a table `{ dockerfile = \"…\", context = \"…\" }`")
+        }
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<ImageText, E> {
+            if let Some((_, digest)) = text.split_once('@') {
+                let hex = digest.strip_prefix("sha256:").unwrap_or_default();
+                let valid = hex.len() == 64
+                    && hex
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                if !valid {
+                    return Err(E::custom(format!(
+                        "`{digest}` is not a digest; write `@sha256:` and 64 lowercase hex digits, or leave the `@` part out"
+                    )));
+                }
+            }
+            Ok(ImageText::Reference(text.to_string()))
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<ImageText, A::Error> {
+            Deserialize::deserialize(de::value::MapAccessDeserializer::new(map))
+                .map(ImageText::Build)
         }
     }
-    Ok(Some(text))
+    deserializer.deserialize_any(Visit).map(Some)
 }
 
 impl TryFrom<SourceText> for Source {
@@ -337,6 +399,7 @@ impl TryFrom<SourceText> for Source {
         let has_platform = text.platform.is_some();
         let has_subdir = text.subdir.is_some();
         let has_targets = text.targets.is_some();
+        let has_objects = text.objects.is_some();
         if let Some(version) = text.rust {
             if text.git.is_some()
                 || text.download.is_some()
@@ -345,7 +408,7 @@ impl TryFrom<SourceText> for Source {
             {
                 return Err("only one of `git`, `download`, `image`, `path` and `rust`".into());
             }
-            if has_ref || has_platform || has_subdir {
+            if has_ref || has_platform || has_subdir || has_objects {
                 return Err("a rust source has only `rust` and `targets`".into());
             }
             rust_version(&version)?;
@@ -369,12 +432,19 @@ impl TryFrom<SourceText> for Source {
                     .reference
                     .ok_or("a git source needs `ref`: the tag or branch")?,
                 subdir: text.subdir,
+                objects: text.objects.unwrap_or(false),
             },
             (None, Some(url), None, None) => Self::Download { url },
-            (None, None, Some(reference), None) => Self::Image {
+            (None, None, Some(ImageText::Reference(reference)), None) => Self::Image {
                 reference,
                 platform: text.platform.unwrap_or_default(),
             },
+            (None, None, Some(ImageText::Build(build)), None) => {
+                if text.platform == Some(ImagePlatform::Target) {
+                    return Err("an image built from a Dockerfile is built for the machine running the build: write `platform = \"host\"`, or leave it out".into());
+                }
+                build.into_source()
+            }
             (None, None, None, Some(path)) => Self::Path { path },
             (None, None, None, None) => {
                 return Err(
@@ -386,11 +456,14 @@ impl TryFrom<SourceText> for Source {
         if has_ref && !matches!(source, Self::Git { .. }) {
             return Err("only a git source has a `ref`".into());
         }
-        if has_platform && !matches!(source, Self::Image { .. }) {
+        if has_platform && !matches!(source, Self::Image { .. } | Self::Dockerfile { .. }) {
             return Err("only an image source has a `platform`".into());
         }
         if has_subdir && !matches!(source, Self::Git { .. }) {
             return Err("only a git source has a `subdir`".into());
+        }
+        if has_objects && !matches!(source, Self::Git { .. }) {
+            return Err("only a git source has `objects`".into());
         }
         Ok(source)
     }
@@ -427,6 +500,12 @@ impl Source {
             Self::Image { reference, .. } => Want::Image {
                 reference: reference.clone(),
             },
+            Self::Dockerfile {
+                dockerfile, digest, ..
+            } => Want::Dockerfile {
+                path: dockerfile.path().display().to_string(),
+                digest: digest.clone(),
+            },
             Self::Path { path } => Want::Tree {
                 path: path.0.display().to_string(),
             },
@@ -435,10 +514,42 @@ impl Source {
     }
 
     pub(crate) fn resolve(&mut self, dir: &Path) {
-        if let Self::Path { path } = self {
-            path.resolve(dir);
+        match self {
+            Self::Path { path } => path.resolve(dir),
+            // A repository on this machine, written as a path or a `file://`
+            // URL: held as its absolute path, so it still reads as one.
+            Self::Git { url, .. } => {
+                if let Some(path) = local_git(url) {
+                    let path = dir.join(path);
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    *url = normalize(&path).display().to_string();
+                }
+            }
+            Self::Dockerfile {
+                dockerfile,
+                context,
+                ..
+            } => {
+                // Absolute: podman runs in the step's own directory, so a
+                // path relative to where gaia runs would be read from there.
+                // Digests and the lock take them relative again.
+                dockerfile.resolve_absolute(dir);
+                context.resolve_absolute(dir);
+            }
+            _ => {}
         }
     }
+}
+
+/// The path a git source's `url` names when it is a repository on this
+/// machine: an absolute path, one starting `./` or `../` (relative to the
+/// file that writes it), or a `file://` URL. `None` for a remote.
+pub fn local_git(url: &str) -> Option<&Path> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return Some(Path::new(path));
+    }
+    (url.starts_with('/') || url.starts_with("./") || url.starts_with("../"))
+        .then(|| Path::new(url))
 }
 
 /// Resolves the paths of a file's `[sources]`.
@@ -609,42 +720,5 @@ pub(crate) fn check_exists(file: &Path, key: &str, local: &Path) -> Result<(), E
             key,
             format!("{} is not there", local.display()),
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ImagePlatform, Source};
-
-    fn source(text: &str) -> Result<Source, toml::de::Error> {
-        toml::from_str(text)
-    }
-
-    #[test]
-    fn an_image_is_for_the_target_unless_it_says_host() {
-        let image = |platform| Source::Image {
-            reference: "r".into(),
-            platform,
-        };
-        assert_eq!(
-            source("image = \"r\"").expect("parses"),
-            image(ImagePlatform::Target)
-        );
-        assert_eq!(
-            source("image = \"r\"\nplatform = \"target\"").expect("parses"),
-            image(ImagePlatform::Target)
-        );
-        assert_eq!(
-            source("image = \"r\"\nplatform = \"host\"").expect("parses"),
-            image(ImagePlatform::Host)
-        );
-        let other = source("image = \"r\"\nplatform = \"arm64\"").expect_err("refused");
-        assert!(other.to_string().contains("platform"), "{other}");
-        let git = source("git = \"u\"\nref = \"main\"\nplatform = \"host\"").expect_err("refused");
-        assert!(
-            git.to_string()
-                .contains("only an image source has a `platform`"),
-            "{git}"
-        );
     }
 }

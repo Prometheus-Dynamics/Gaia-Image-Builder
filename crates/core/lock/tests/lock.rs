@@ -1,4 +1,4 @@
-use gaia_lock::{Entry, Lock, LockError, Want};
+use gaia_lock::{DownloadFile, Entry, Hashed, Lock, LockError, Want};
 
 const COMMIT: &str = "3b9ee52ca0dbddcb64eb835e847f2059a8008ac5";
 
@@ -252,5 +252,162 @@ fn a_lock_not_in_form_is_refused() {
     for text in bad {
         let error = Lock::parse(&text).expect_err("refused");
         assert!(matches!(error, LockError::Parse(_)), "{error}");
+    }
+}
+
+/// A product another extends: its path and content digest, written and read
+/// back the same; a want of another digest is stale, by name.
+#[test]
+fn a_base_product_round_trips_and_its_digest_is_checked() {
+    let mut lock = Lock::default();
+    lock.insert(
+        "extends.board-base",
+        Entry::Product {
+            path: "../atlas/products/board-base/product.toml".into(),
+            digest: digest("ef"),
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"product\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+
+    let want = |byte: &str| {
+        vec![(
+            "extends.board-base",
+            Want::Product {
+                path: "../atlas/products/board-base/product.toml".into(),
+                digest: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("ef")).expect("the same content");
+    let error = check(&read, &want("00")).expect_err("another content");
+    assert!(error.to_string().contains("extends.board-base"), "{error}");
+}
+
+/// An image built from a Dockerfile: its Dockerfile's path and the digest
+/// of its build inputs, written and read back the same, and checked.
+#[test]
+fn a_dockerfile_image_round_trips_and_its_digest_is_checked() {
+    let mut lock = Lock::default();
+    let path = "components/app/docker/build/Dockerfile";
+    lock.insert(
+        "app.root",
+        Entry::Dockerfile {
+            path: path.into(),
+            digest: digest("12"),
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"dockerfile\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+    let want = |byte: &str| {
+        vec![(
+            "app.root",
+            Want::Dockerfile {
+                path: path.into(),
+                digest: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("12")).expect("the same inputs");
+    let error = check(&read, &want("34")).expect_err("other inputs");
+    assert!(error.to_string().contains("app.root"), "{error}");
+    assert!(
+        Lock::parse(&text.replace(&digest("12"), "sha256:12")).is_err(),
+        "a digest out of form"
+    );
+}
+
+/// A prefetch's fixed output: the digest of its description and the digest
+/// of the tree it made, written and read back the same; checked by the
+/// description alone.
+#[test]
+fn a_fixed_output_round_trips_and_is_checked_by_its_inputs() {
+    let mut lock = Lock::default();
+    lock.insert(
+        "app.prefetch",
+        Entry::Fixed {
+            inputs: digest("12"),
+            digest: digest("34"),
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"fixed\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+    let want = |byte: &str| {
+        vec![(
+            "app.prefetch",
+            Want::Fixed {
+                inputs: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("12")).expect("the same description");
+    let error = check(&read, &want("56")).expect_err("another description");
+    assert!(error.to_string().contains("app.prefetch"), "{error}");
+    assert!(
+        Lock::parse(&text.replace(&digest("34"), "sha256:34")).is_err(),
+        "a digest out of form"
+    );
+}
+
+#[test]
+fn buildroot_downloads_round_trip_with_their_places_and_how_they_were_hashed() {
+    let mut lock = Lock::default();
+    let file = |path: &str, byte: &str, hashed| DownloadFile {
+        path: path.into(),
+        urls: vec![
+            format!("https://upstream.example/{path}"),
+            format!("https://sources.buildroot.net/{path}"),
+        ],
+        digest: digest(byte),
+        hashed,
+    };
+    lock.insert(
+        "img.os.downloads",
+        Entry::Downloads {
+            inputs: digest("12"),
+            files: vec![
+                file("busybox/busybox-1.37.0.tar.bz2", "34", Hashed::HashFile),
+                file("gcc/gcc-15.3.0.tar.xz", "56", Hashed::FirstFetch),
+            ],
+        },
+    );
+    let text = lock.render();
+    assert!(text.contains("kind = \"downloads\""), "{text}");
+    assert!(text.contains("hashed = \"first-fetch\""), "{text}");
+    let read = Lock::parse(&text).expect("parse");
+    assert_eq!(read, lock);
+    assert_eq!(read.render(), text);
+    let want = |byte: &str| {
+        vec![(
+            "img.os.downloads",
+            Want::Downloads {
+                inputs: digest(byte),
+            },
+        )]
+    };
+    check(&read, &want("12")).expect("the same OS description");
+    let error = check(&read, &want("78")).expect_err("another OS description");
+    assert!(error.to_string().contains("img.os.downloads"), "{error}");
+    for (bad, what) in [
+        (
+            text.replace(&digest("56"), "sha256:56"),
+            "a digest out of form",
+        ),
+        (
+            text.replace("https://upstream.example/", "ftp://upstream.example/"),
+            "a place not http(s)",
+        ),
+        (text.replace("first-fetch", "guessed"), "an unknown hashed"),
+    ] {
+        assert!(Lock::parse(&bad).is_err(), "{what}");
     }
 }

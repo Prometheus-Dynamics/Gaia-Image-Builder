@@ -87,6 +87,8 @@ impl Fixture {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: String::new(),
+            locked: false,
+            patches: "off".into(),
         };
         let out = build_os(
             &self.store.display().to_string(),
@@ -112,6 +114,7 @@ impl Fixture {
 
 fn config(text: &str) -> OsConfig {
     OsConfig {
+        output: String::new(),
         fragments: vec![ConfigFragment {
             name: "board.kernel".into(),
             text: text.into(),

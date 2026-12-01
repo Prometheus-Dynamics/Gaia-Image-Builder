@@ -1,0 +1,27 @@
+# The BusyBox applets the stock host's init (scripts/qemu-stock-host/init)
+# and its DHCP script run, one a line; scripts/qemu-stock-host/check-busybox.sh
+# refuses a busybox that lacks one. The init also runs `busybox --install`.
+sh
+ash
+basename
+cat
+chmod
+dmesg
+head
+insmod
+ip
+kill
+mkdir
+mount
+nc
+od
+ping
+poweroff
+readlink
+rm
+sed
+sleep
+tr
+udhcpc
+uname
+wc

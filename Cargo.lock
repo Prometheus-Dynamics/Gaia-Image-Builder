@@ -636,11 +636,13 @@ dependencies = [
  "gaia-strip",
  "gaia-tree",
  "gaia-types",
+ "gaia-verdict",
  "gaia-verity",
  "lzma-sys",
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "xz2",
 ]
 
@@ -702,6 +704,7 @@ dependencies = [
  "gaia-step",
  "gaia-store",
  "gaia-types",
+ "serde_json",
  "tempfile",
 ]
 
@@ -798,9 +801,11 @@ name = "gaia-describe"
 version = "2.0.6-dev"
 dependencies = [
  "gaia-lock",
+ "gaia-recipe",
  "gaia-types",
  "serde",
  "serde_path_to_error",
+ "sha2 0.11.1",
  "tempfile",
  "toml",
 ]
@@ -1008,6 +1013,7 @@ name = "gaia-lock"
 version = "2.0.6-dev"
 dependencies = [
  "gaia-store",
+ "rustix",
  "serde",
  "tempfile",
  "toml",
@@ -1037,6 +1043,7 @@ dependencies = [
  "gaia-step",
  "gaia-store",
  "gaia-types",
+ "gaia-verdict",
  "rustix",
  "serde",
  "serde_json",
@@ -1060,6 +1067,7 @@ dependencies = [
  "gaia-store",
  "gaia-types",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1115,6 +1123,7 @@ dependencies = [
  "gaia-step",
  "gaia-store",
  "gaia-types",
+ "gaia-verdict",
  "miniz_oxide",
  "serde",
  "serde_json",
@@ -1318,6 +1327,7 @@ dependencies = [
 name = "gaia-store"
 version = "2.0.6-dev"
 dependencies = [
+ "gaia-verdict",
  "rustix",
  "serde",
  "serde_json",
@@ -1333,6 +1343,7 @@ dependencies = [
  "daedalus-cpu-author",
  "daedalus-registry",
  "daedalus-types",
+ "flate2",
  "gaia-step",
  "gaia-store",
  "gaia-types",
@@ -1349,14 +1360,17 @@ dependencies = [
  "daedalus-cpu-author",
  "daedalus-registry",
  "daedalus-types",
+ "ed25519-dalek",
  "gaia-sandbox",
  "gaia-step",
  "gaia-store",
  "gaia-types",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

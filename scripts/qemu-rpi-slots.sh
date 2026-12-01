@@ -399,6 +399,29 @@ if [[ -n $usb_host ]]; then
 			command -v "$tool" > /dev/null || { echo "missing $tool for --usb-host" >&2; exit 2; }
 		done
 	fi
+	# Its busybox, before anything boots (once, not again in the netns): one
+	# without an applet the init runs ends the stock host in a kernel panic,
+	# far into the run.
+	if [[ $print_only -eq 0 && $dtb_only -eq 0 && $in_netns -eq 0 ]]; then
+		for tool in gzip cpio; do
+			command -v "$tool" > /dev/null || { echo "missing $tool for --usb-host" >&2; exit 2; }
+		done
+		usb_busybox=$(mktemp -d "${TMPDIR:-/tmp}/stock-busybox.XXXXXX")
+		gzip -dc "$usb_host/initramfs.cpio.gz" | (cd "$usb_busybox" && cpio --quiet -i -d ./bin/busybox bin/busybox 2> /dev/null) || true
+		found=$(find "$usb_busybox" -type f -name busybox | head -n1)
+		if [[ -z $found ]]; then
+			rm -rf "$usb_busybox"
+			echo "--usb-host $usb_host: its initramfs.cpio.gz has no bin/busybox (scripts/qemu-stock-host.sh puts one there)" >&2
+			exit 2
+		fi
+		chmod 755 "$found"
+		if ! "$(cd "$(dirname "$0")" && pwd)/qemu-stock-host/check-busybox.sh" "$found" "in $usb_host/initramfs.cpio.gz"; then
+			rm -rf "$usb_busybox"
+			echo "--usb-host $usb_host: build the stock host again with scripts/qemu-stock-host.sh" >&2
+			exit 2
+		fi
+		rm -rf "$usb_busybox"
+	fi
 	# vsock addresses are the host's, shared by every guest on it: CIDs and
 	# relay ports for this run, apart from others'.
 	usb_cid_device=$((100000 + RANDOM * 4))

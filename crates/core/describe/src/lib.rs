@@ -11,7 +11,8 @@
 //!   and what it puts in the image.
 //! - **Product** ([`Product`]): which components go on which boards, the
 //!   OS each image is built on, the recipe for each image and its size
-//!   budget.
+//!   budget. It may extend another product file (`extends`), which may
+//!   extend another: see `docs/extends.md`.
 //!
 //! A path in a description is relative to the file it is written in. There
 //! is no interpolation: a value is what is written.
@@ -24,6 +25,7 @@
 mod board;
 mod common;
 mod component;
+mod dockerfile;
 mod error;
 mod product;
 mod read;
@@ -31,19 +33,19 @@ mod validate;
 
 pub use board::{
     Board, Boot, Bootloader, Disk, Firmware, Flash, KERNEL_IMAGES, KERNEL_TOOLCHAINS, Kernel,
-    Medium, PartitionNeed, Scheme, TrustedFirmware, WRAP_KINDS,
+    Medium, Overlay, PartitionNeed, PartitionSize, Scheme, TrustedFirmware, WRAP_KINDS,
 };
 pub use common::{
     FileRef, ImagePlatform, Mode, RUST_DIST, RelPath, RustPiece, SizeText, Source, Subdir,
-    rust_host_triple, rust_pieces,
+    local_git, rust_host_triple, rust_pieces,
 };
 pub use component::{
-    Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group, InSource, Install,
-    InstallFrom, Package, Requires, Service, User,
+    BUILD_PATHS, Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group,
+    InSource, Install, InstallFrom, Package, Requires, Service, User,
 };
 pub use error::Error;
 pub use product::{
-    Assembled, ImageSpec, Loaded, NamedLib, OsProvider, OsSpec, Product, RemovedAccount,
+    Assembled, Base, ImageSpec, Loaded, NamedLib, OsProvider, OsSpec, Product, RemovedAccount,
 };
 pub use read::VERSION;
 pub use validate::{Kind, kind_of, validate};

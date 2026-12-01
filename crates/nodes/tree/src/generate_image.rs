@@ -30,14 +30,16 @@
 //! bundle an installer takes): `@rootfs@`, the slot's root image, and
 //! `@verity-table@`, its table; `@product@` and `@version@`, the image's
 //! own; and a signing key. The key is a file the environment names
-//! (`key_env`), bound for the runs at `@key@` and given to the tool by the
-//! run's `key_args`, which are added to `args` only when there is a key. It
-//! is never stored, and the step is keyed on what the build says
-//! identifies it (`key_id`), not on the key. With no `size`, the file
-//! written may be any size.
+//! (`key_env`), and it never enters the sandbox: no mount, variable or
+//! argument of a run holds it. The tool writes the file unsigned, and Gaia
+//! signs it here, on this machine, in the format the runs name
+//! (`signature`, see [`crate::slot_signature`]), after checking that the
+//! key is the one the build names (`key_id`, its key id). The bytes are
+//! the ones the tool writes when it signs with that key itself. The key is
+//! never stored, and the step is keyed on `key_id`, not on the key. With
+//! no `size`, the file written may be any size.
 //!
-//! `@key-id@` is that identity, for a tool that refuses a key file that is
-//! not the one meant. `@pubkey@` is the key's public half, a file another
+//! `@key-id@` is that identity. `@pubkey@` is the key's public half, a file another
 //! variable names (`pubkey_env`), for the run's `verify_key_args`, which
 //! are added to `verify` when the build signs: without it a tool can only
 //! say the signature was not checked. And `@payload-out@` is a directory
@@ -81,11 +83,10 @@ const SOURCE: &str = "/source";
 const DESCRIPTION: &str = "/description";
 const PAYLOAD: &str = "/payload";
 const OUT: &str = "/out";
-/// Where the slot's root image, its verity table and a signing key file
-/// are, when the recipe gives them: each one file.
+/// Where the slot's root image, its verity table and the signing key's
+/// public half are, when the recipe gives them: each one file.
 const ROOTFS: &str = "/rootfs.img";
 const TABLE: &str = "/verity-table";
-const KEY: &str = "/signing-key";
 const PUBKEY: &str = "/signing-pubkey";
 /// Where the slot's bundle is, when the recipe gives it.
 const BUNDLE: &str = "/bundle";
@@ -123,10 +124,10 @@ pub struct Runs {
     pub args: Vec<String>,
     #[serde(default)]
     pub verify: Vec<String>,
-    /// Added to `args` when the build has a signing key: how the tool is
-    /// given it (`@key@` is the key file).
+    /// The format of the signature Gaia puts into what `args` wrote when
+    /// the build has a signing key (see [`crate::slot_signature::FORMATS`]).
     #[serde(default)]
-    pub key_args: Vec<String>,
+    pub signature: Option<String>,
     /// Added to `verify` when the build has a signing key: how the tool is
     /// given what to check the signature with (`@pubkey@`).
     #[serde(default)]
@@ -455,9 +456,9 @@ fn make(
     if runs.args.is_empty() {
         return Err(fail("no `args`: nothing would write the image".into()));
     }
-    // The signing key: a file the environment names, never a stored thing.
-    // With one, the tool is told of it by the run's `key_args`; the step is
-    // keyed on what the build says identifies the key, not on the key.
+    // The signing key: a file the environment names, never a stored thing
+    // and never in the sandbox. Gaia signs what the tool wrote, here; the
+    // step is keyed on what the build says identifies the key, not on it.
     let key_env = key_env.map(String::as_str).unwrap_or_default();
     let key_id = key_id.map(String::as_str).unwrap_or_default();
     let key_file = if key_env.is_empty() {
@@ -468,10 +469,19 @@ fn make(
                 "a signing key is taken from {key_env}, and nothing says which key it is: state its public key or id, which the step is keyed on in place of the key"
             )));
         }
-        if runs.key_args.is_empty() {
-            return Err(fail(format!(
-                "a signing key is taken from {key_env}, and the tool's runs have no `key_args` to give it by"
-            )));
+        match runs.signature.as_deref() {
+            Some(format) if crate::slot_signature::FORMATS.contains(&format) => {}
+            Some(format) => {
+                return Err(fail(format!(
+                    "the runs' signature {format:?} is not one Gaia makes; the formats are {}",
+                    crate::slot_signature::FORMATS.join(", ")
+                )));
+            }
+            None => {
+                return Err(fail(format!(
+                    "a signing key is taken from {key_env}, and the tool's runs name no `signature` for Gaia to make: the key never enters the sandbox"
+                )));
+            }
         }
         let path = std::env::var_os(key_env)
             .map(std::path::PathBuf::from)
@@ -499,16 +509,11 @@ fn make(
             })?;
         Some(path)
     };
-    let mut written_args = runs.args.clone();
     let mut verify_args = runs.verify.clone();
-    if key_file.is_some() {
-        written_args.extend(runs.key_args.iter().cloned());
-        if !verify_args.is_empty() {
-            verify_args.extend(runs.verify_key_args.iter().cloned());
-        }
+    if key_file.is_some() && !verify_args.is_empty() {
+        verify_args.extend(runs.verify_key_args.iter().cloned());
     }
     let runs = Runs {
-        args: written_args,
         verify: verify_args,
         ..runs
     };
@@ -600,7 +605,6 @@ fn make(
             .iter()
             .chain(&runs.args)
             .chain(&runs.verify)
-            .chain(&runs.key_args)
             .chain(&runs.verify_key_args)
     };
     for arg in every_run() {
@@ -661,7 +665,6 @@ fn make(
                 table_object.is_some(),
                 "the recipe gives no verity table",
             ),
-            ("@key@", key_file.is_some(), "the build has no signing key"),
             (
                 "@key-id@",
                 key_file.is_some(),
@@ -814,7 +817,9 @@ fn make(
         })
         .collect();
     if key_file.is_some() {
-        key = key.config("key id", key_id);
+        key = key
+            .config("key id", key_id)
+            .config("signature", runs.signature.as_deref().unwrap_or_default());
     }
     if let Some(path) = &pubkey_file {
         let bytes = std::fs::read(path).map_err(|e| fail(format!("{pubkey_env}: {e}")))?;
@@ -824,12 +829,8 @@ fn make(
     if !product.is_empty() || !version.is_empty() {
         key = key.config("product", product).config("version", version);
     }
-    // The key file is bound for the runs only: it is no input of the key,
-    // and the sandbox with it is not the one the key was taken from.
-    let sandbox = match &key_file {
-        Some(path) => sandbox.input(path.clone(), KEY),
-        None => sandbox,
-    };
+    // The public half is bound for the verify run; the key is not bound at
+    // all.
     let sandbox = match &pubkey_file {
         Some(path) => sandbox.input(path.clone(), PUBKEY),
         None => sandbox,
@@ -863,7 +864,6 @@ fn make(
                             .replace("@out@", &image_in)
                             .replace("@rootfs@", ROOTFS)
                             .replace("@verity-table@", TABLE)
-                            .replace("@key@", KEY)
                             .replace("@key-id@", key_id)
                             .replace("@pubkey@", PUBKEY)
                             .replace("@payload-out@", &payload_in)
@@ -931,6 +931,32 @@ fn make(
                             format!("{program} wrote no directory at @out@"),
                         ));
                     }
+                }
+            }
+            // Signed here, on this machine, once the tool has ended: the key
+            // is read, checked against the build's key id, and dropped.
+            if let Some(path) = &key_file {
+                let refuse = |why: String| StepError::body(name, why);
+                if !matches!(writes, Writes::File) {
+                    return Err(refuse("a signed output must be a file".into()));
+                }
+                let signing = crate::slot_signature::Key::read(path, key_env).map_err(refuse)?;
+                let got = signing.id();
+                if !got.eq_ignore_ascii_case(key_id) {
+                    return Err(refuse(format!(
+                        "the key file {key_env} names has key id {got}; the build is keyed on {key_id}"
+                    )));
+                }
+                let signed = crate::slot_signature::sign_slot_bundle(&image, &signing)
+                    .map_err(|why| {
+                        refuse(format!("{program} wrote @out@, and Gaia cannot sign it: {why}"))
+                    })?;
+                drop(signing);
+                if let Ok(mut text) = said.lock() {
+                    text.push_str(&format!(
+                        "signed by Gaia with key id {got}: {} bytes, SHA-256 {}\n",
+                        signed.bytes, signed.sha256
+                    ));
                 }
             }
             if !runs.verify.is_empty() {

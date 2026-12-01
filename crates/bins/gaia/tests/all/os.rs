@@ -10,7 +10,7 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(crate) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("mkdir");
     for entry in std::fs::read_dir(from).expect("read_dir") {
         let entry = entry.expect("entry");
@@ -85,6 +85,33 @@ fn plan_product_env(dir: &Path, product: &str, extra: &[&str], env: &[(&str, &st
     print!("{}", String::from_utf8_lossy(&out.stdout));
     eprint!("{}", String::from_utf8_lossy(&out.stderr));
     out
+}
+
+/// The ZERO 3E demo with no `os`: only what a component builds reaches
+/// its recipe, so it keeps hello-rust alone, with no install entry (an
+/// image with no OS refuses one).
+fn without_os(dir: &Path) {
+    let product = dir.join("examples/products/zero-3e-demo/product.toml");
+    edit(
+        &product,
+        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
+        "",
+    );
+    edit(
+        &product,
+        "components = [\"usb-gadget-network\", \"extlinux\", \"hello-rust\"]",
+        "components = [\"hello-rust\"]",
+    );
+    without_install(dir);
+}
+
+/// hello-rust with no install entry: its build output is all it gives.
+fn without_install(dir: &Path) {
+    edit(
+        &dir.join("examples/components/hello-rust/component.toml"),
+        "[[install]]\nfrom = \"bin/hello-rust\"\nto = \"/usr/bin/hello-rust\"\nmode = \"0755\"\n",
+        "",
+    );
 }
 
 fn edit(path: &Path, from: &str, to: &str) {
@@ -571,12 +598,7 @@ fn a_recipe_input_takes_the_os_boot_files_by_what_they_are() {
 #[test]
 fn the_boards_raw_area_needs_an_image_with_an_os() {
     let dir = project();
-    edit(
-        &dir.path()
-            .join("examples/products/zero-3e-demo/product.toml"),
-        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
-        "",
-    );
+    without_os(dir.path());
     let out = plan(dir.path(), &[]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -604,12 +626,7 @@ fn content_on_a_partition_in_the_table_is_an_error_at_its_key() {
 #[test]
 fn a_recipe_that_takes_os_needs_an_image_with_one() {
     let dir = project();
-    edit(
-        &dir.path()
-            .join("examples/products/zero-3e-demo/product.toml"),
-        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
-        "",
-    );
+    without_os(dir.path());
     edit(
         &dir.path().join("recipes/sd-image.toml"),
         "blobs = [\"disk.blobs\"]\n",
@@ -798,11 +815,7 @@ fn an_images_library_lists_reach_the_runtime_library_step() {
     }
     // An image with no OS has no such root: a list there names nothing.
     with("prune_libs = [{ lib = \"libx\", reason = \"x\" }]");
-    edit(
-        &product,
-        "os = { provider = \"buildroot\", source = \"buildroot\", fragments = [\"os.fragment\"] }\n",
-        "",
-    );
+    without_os(dir.path());
     let out = plan(dir.path(), &[]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1435,7 +1448,7 @@ sets = ["bundle.key_id"]
 "#,
     )
     .expect("recipe");
-    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"@out@\"]\noutputs = [\"overlay.dts\"]\n\n[generate.bundle]\nargs = [\"bundle\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--medium\", \"@medium@\", \"--out\", \"@out@\"]\nkey_args = [\"--key-file\", \"@key@\"]\nverify = [\"bundle\", \"--verify\", \"@out@\"]\n\n[generate.data]\nargs = [\"data-partition\", \"--install\", \"@bundle@\", \"--out\", \"@out@\"]\nverify = [\"data-partition\", \"--verify\", \"@out@\"]\n";
+    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"@out@\"]\noutputs = [\"overlay.dts\"]\n\n[generate.bundle]\nargs = [\"bundle\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--medium\", \"@medium@\", \"--out\", \"@out@\"]\nsignature = \"lemnos-slot-bundle\"\nverify = [\"bundle\", \"--verify\", \"@out@\"]\n\n[generate.data]\nargs = [\"data-partition\", \"--install\", \"@bundle@\", \"--out\", \"@out@\"]\nverify = [\"data-partition\", \"--verify\", \"@out@\"]\n";
     let original = std::fs::read_to_string(&component).expect("read");
     std::fs::write(&component, format!("{original}\n{block}")).expect("write");
     let text = std::fs::read_to_string(&board).expect("read");
@@ -1456,6 +1469,8 @@ sets = ["bundle.key_id"]
         "recipe = \"sd-image\"",
         "recipe = \"bundle-test\"",
     );
+    // bundle-test gives no image a budget could hold.
+    edit(&product, "budget = \"1G\"\n", "");
     edit(
         &product,
         "id = \"zero-3e-demo\"",
@@ -1505,20 +1520,77 @@ sets = ["bundle.key_id"]
     assert_eq!(bundle["key_id"]["value"], "ed25519:abc");
     let runs: serde_json::Value =
         serde_json::from_str(bundle["runs"]["value"].as_str().expect("runs")).expect("json");
-    assert_eq!(runs["key_args"][1], "@key@");
+    assert_eq!(runs["signature"], "lemnos-slot-bundle");
     assert_eq!(runs["args"][0], "bundle");
 
     // A name no run may hold, and a component that says nothing of a bundle.
     std::fs::write(
         &component,
-        format!("{original}\n{}", block.replace("\"@key@\"]", "\"@keyz@\"]")),
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "\"--out\", \"@out@\"]\nsignature",
+                "\"--out\", \"@out@\", \"@keyz@\"]\nsignature"
+            )
+        ),
     )
     .expect("write");
     let out = plan(dir.path(), &[]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("generate.bundle.key_args[1]"), "{err}");
+    assert!(err.contains("generate.bundle.args[17]"), "{err}");
     assert!(err.contains("names @keyz@"), "{err}");
+    // A key is never given to a run: `key_args`, and `@key@` in any run,
+    // are refused by name.
+    std::fs::write(
+        &component,
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "signature = \"lemnos-slot-bundle\"",
+                "key_args = [\"--key-file\", \"@key@\"]"
+            )
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("generate.bundle.key_args"), "{err}");
+    assert!(
+        err.contains("a signing key never enters the build's sandbox"),
+        "{err}"
+    );
+    std::fs::write(
+        &component,
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "\"--out\", \"@out@\"]\nsignature",
+                "\"--out\", \"@out@\", \"--key-file\", \"@key@\"]\nsignature"
+            )
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("names @key@"), "{err}");
+    std::fs::write(
+        &component,
+        format!(
+            "{original}\n{}",
+            block.replace(
+                "signature = \"lemnos-slot-bundle\"",
+                "signature = \"minisign\""
+            )
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("generate.bundle.signature"), "{err}");
     let cut = block
         .split("\n[generate.bundle]")
         .next()
@@ -1652,6 +1724,8 @@ fn an_initramfs_for_a_recipe_that_takes_none_is_refused() {
 #[test]
 fn what_an_image_names_and_its_recipe_does_not_take_is_refused() {
     let dir = project();
+    // A data component gives its build alone: hello-rust, with no install.
+    without_install(dir.path());
     let product = dir
         .path()
         .join("examples/products/zero-3e-demo/product.toml");
@@ -1731,7 +1805,9 @@ fn a_ramdisk_boot_takes_the_kernel_the_tree_and_the_named_device_trees() {
         "zero-3e-demo::outer.tree -> zero-3e-demo::serve.tree",
         "zero-3e-demo::fat.image -> zero-3e-demo::serve.file",
         "zero-3e-demo::serve.tree -> host.zero-3e-demo.boot",
-        "zero-3e-demo::fat.image -> host.zero-3e-demo.boot-image",
+        // The product's budget holds the boot image, which goes on unchanged.
+        "zero-3e-demo::fat.image -> zero-3e-demo.budget.image",
+        "zero-3e-demo.budget.image -> host.zero-3e-demo.boot-image",
         // boot.img's mtools.
         "tool mformat = /opt/tools/mformat",
         "tool mcopy = /opt/tools/mcopy",
@@ -1828,7 +1904,7 @@ fn a_recipe_takes_the_generators_files_by_role() {
     let component = dir
         .path()
         .join("examples/components/hello-rust/component.toml");
-    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"--slot\", \"@slot@\", \"@out@\"]\noutputs = [\"overlay.dts\", \"words\", \"manifest-boot.json\"]\n\n[generate.provides]\nboard-overlay = \"overlay.dts\"\nmanifest-boot = \"manifest-boot.json\"\ncmdline = \"words/cmdline.txt\"\ncmdline-slot = \"words/slot.txt\"\n\n[generate.image]\nfit = [\"part\", \"--min-size\", \"--payload\", \"@payload@\"]\nargs = [\"part\", \"@description@\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--size\", \"@size@\", \"--out\", \"@out@\"]\nverify = [\"part\", \"--verify\", \"@out@\", \"--merge\", \"@tool:merge@\"]\ntools = { merge = \"hello-rust:bin/hello-rust\" }\n\n[generate.bundle]\nargs = [\"bundle\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--payload-out\", \"@payload-out@\", \"--out\", \"@out@\"]\nkey_args = [\"--key-file\", \"@key@\", \"--expect-key-id\", \"@key-id@\"]\nverify = [\"bundle\", \"--verify\", \"@out@\"]\nverify_key_args = [\"--pubkey\", \"@pubkey@\"]\n";
+    let block = "[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"--slot\", \"@slot@\", \"@out@\"]\noutputs = [\"overlay.dts\", \"words\", \"manifest-boot.json\"]\n\n[generate.provides]\nboard-overlay = \"overlay.dts\"\nmanifest-boot = \"manifest-boot.json\"\ncmdline = \"words/cmdline.txt\"\ncmdline-slot = \"words/slot.txt\"\n\n[generate.image]\nfit = [\"part\", \"--min-size\", \"--payload\", \"@payload@\"]\nargs = [\"part\", \"@description@\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"--size\", \"@size@\", \"--out\", \"@out@\"]\nverify = [\"part\", \"--verify\", \"@out@\", \"--merge\", \"@tool:merge@\"]\ntools = { merge = \"hello-rust:bin/hello-rust\" }\n\n[generate.bundle]\nargs = [\"bundle\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--payload-out\", \"@payload-out@\", \"--out\", \"@out@\"]\nsignature = \"lemnos-slot-bundle\"\nverify = [\"bundle\", \"--verify\", \"@out@\"]\nverify_key_args = [\"--pubkey\", \"@pubkey@\"]\n";
     let original = std::fs::read_to_string(&component).expect("read");
     std::fs::write(&component, format!("{original}\n{block}")).expect("write");
     let text = std::fs::read_to_string(&board).expect("read");
@@ -1958,6 +2034,29 @@ fn a_recipe_takes_the_generators_files_by_role() {
         consts("zero-3e-demo.hello-rust.generate")["slot"]["value"],
         "base"
     );
+
+    // A kernel contract on the initramfs's component is checked nowhere:
+    // refused, not dropped.
+    let extlinux = dir
+        .path()
+        .join("examples/components/extlinux-zero-3e/component.toml");
+    let before = std::fs::read_to_string(&extlinux).expect("read");
+    std::fs::write(
+        &extlinux,
+        format!(
+            "{before}\n[sources.files]\npath = \"files\"\n\n[requires]\nkernel_contract = {{ source = \"files\", path = \"extlinux.conf\" }}\n"
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("images[0].initramfs"), "{err}");
+    assert!(
+        err.contains("checks no kernel contract of an initramfs component, so extlinux's requires.kernel_contract would be dropped"),
+        "{err}"
+    );
+    std::fs::write(&extlinux, before).expect("write");
 
     // What a plan refuses, each at its key.
     let cases = [
@@ -2380,6 +2479,9 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     .expect("write");
     std::fs::write(board_dir.join("daemon-board.toml"), "id = \"zero-3e\"\n").expect("write");
     edit(&product, "recipe = \"sd-image\"", "recipe = \"slot-disk\"");
+    // slot-disk's images each go on into the next: none is a last image a
+    // budget could hold.
+    edit(&product, "budget = \"1G\"\n", "");
     edit(
         &product,
         "components = [\"usb-gadget-network\", \"extlinux\", \"hello-rust\"]",
@@ -2388,7 +2490,7 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     edit(
         &product,
         "id = \"zero-3e-demo\"",
-        "id = \"zero-3e-demo\"\nboard_id = \"zero-3e\"\ndata_label = \"slots-data\"\nslot = \"base\"\ndevice = \"/dev/mmcblk0p3\"\nboot_size = 67108864\nproduct = \"demo\"\nversion = \"1.2.3\"",
+        "id = \"zero-3e-demo\"\nboard_id = \"zero-3e\"\ndata_label = \"slots-data\"\nslot = \"base\"\ndevice = \"/dev/mmcblk0p3\"\nboot_size = 67108864\nproduct = \"demo\"\nversion = \"1.2.3\"\ndata_inode_ratio = 16384\ndata_inode_ratio_for = \"full-group\"",
     );
 
     let out = plan(dir.path(), &[]);
@@ -2441,6 +2543,15 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
         consts("zero-3e-demo::datafs")["label"]["value"],
         "slots-data"
     );
+    // Inodes for the filesystem grown on the device: a full group's.
+    assert_eq!(
+        consts("zero-3e-demo::datafs")["inode_ratio"]["value"],
+        16384
+    );
+    assert_eq!(
+        consts("zero-3e-demo::datafs")["inode_ratio_for"]["value"],
+        "full-group"
+    );
     assert_eq!(consts("zero-3e-demo::flash")["board"]["value"], "zero-3e");
     assert_eq!(consts("zero-3e-demo::flash")["format"]["value"], "disk");
     // Unsigned: the recipe gives the first-flash file no key.
@@ -2471,6 +2582,83 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(err.contains("partition 'data' has no size, and"), "{err}");
     assert!(err.contains("board.toml"), "{err}");
+
+    // `size = "fit"`: the data filesystem is the smallest that holds the
+    // tree, plus the board's margin; the run's @data-size@ is the board's
+    // max; the disk layout gives the partition no size, so it is its
+    // content's.
+    let sized = |size: &str| {
+        let text = std::fs::read_to_string(&board).expect("read");
+        let start = text.rfind("[[partitions]]\nname = \"data\"").expect("data");
+        std::fs::write(
+            &board,
+            format!(
+                "{}[[partitions]]\nname = \"data\"\nrole = \"data\"\ntype = \"0fc63daf-8483-4772-8e79-3d69d8477de4\"\n{size}",
+                &text[..start]
+            ),
+        )
+        .expect("write");
+    };
+    sized("size = \"fit\"\nmargin = \"8M\"\nmax = \"1G\"\n");
+    let json = plan(dir.path(), &["--json"]);
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let nodes = both["graph"]["graph"]["nodes"].as_array().expect("nodes");
+    let consts = |label: &str| {
+        nodes
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no stage {label}"))["consts"]
+            .clone()
+    };
+    let datafs = consts("zero-3e-demo::datafs");
+    assert_eq!(datafs["fit"]["value"], true);
+    assert_eq!(datafs["size"]["value"], 0);
+    assert_eq!(datafs["margin"]["value"], 8_388_608);
+    assert_eq!(datafs["max"]["value"], 1_073_741_824);
+    assert_eq!(
+        consts("zero-3e-demo::data")["data_size"]["value"],
+        1_073_741_824
+    );
+    let layout = both["host_inputs"]
+        .as_array()
+        .expect("host inputs")
+        .iter()
+        .find(|i| i["port"] == "zero-3e-demo.disk-layout")
+        .expect("the layout")["value"]["partitions"]
+        .clone();
+    let data = layout
+        .as_array()
+        .expect("partitions")
+        .iter()
+        .find(|p| p["name"] == "data")
+        .expect("data");
+    assert!(data["size"].is_null(), "{data}");
+
+    // A run that names @data-size@, and no max: refused, naming the board.
+    sized("size = \"fit\"\n");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("partition 'data' is sized from its contents")
+            && err.contains("give the partition a `max`")
+            && err.contains("board.toml"),
+        "{err}"
+    );
+    // A margin is for a fitted partition only.
+    sized("size = \"256M\"\nmargin = \"8M\"\n");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("partitions[3].margin") && err.contains("`size = \"fit\"`"),
+        "{err}"
+    );
 }
 
 /// A script an OS fragment names beside it (`@here@/post-build.sh`, for
@@ -3162,4 +3350,363 @@ fn a_build_runs_where_the_shm_quota_cannot_be_read() {
     } else {
         println!("/dev/shm has no quota on here: the build is checked, the note is not");
     }
+}
+
+#[test]
+fn the_lock_gives_the_buildroot_downloads_and_an_image_without_them_is_refused() {
+    let dir = project();
+    let out = plan(dir.path(), &[]);
+    assert!(out.status.success());
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        // The list Buildroot gives, checked against the lock's files, each
+        // fetched by its digest from the places the lock names.
+        "zero-3e-demo.os-sources gaia.os.buildroot.sources",
+        "zero-3e-demo.os-downloads gaia.os.buildroot.locked-downloads",
+        "buildroot-dl.busybox/busybox-1.37.0.tar.bz2 gaia.source.download",
+        "zero-3e-demo.os-sources.sources -> zero-3e-demo.os-downloads.sources",
+        "buildroot-dl.busybox/busybox-1.37.0.tar.bz2.file -> zero-3e-demo.os-downloads.fetched",
+        // Every Buildroot build waits for them, and fetches nothing itself.
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.host-tools.downloads",
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.os.downloads",
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.kernel.downloads",
+        "zero-3e-demo.os-downloads.downloads -> zero-3e-demo.bootloader.downloads",
+    ] {
+        assert!(text.contains(line), "no {line:?} in the plan");
+    }
+    let lock = dir.path().join("examples/products/zero-3e-demo/gaia.lock");
+    let locked = std::fs::read_to_string(&lock).expect("read");
+    let start = locked
+        .find("[source.\"zero-3e-demo.os.downloads\"]")
+        .expect("the entry");
+    let end = locked[start + 1..]
+        .find("\n[")
+        .map_or(locked.len(), |at| start + 1 + at + 1);
+    std::fs::write(&lock, format!("{}{}", &locked[..start], &locked[end..])).expect("write");
+    let out = plan(dir.path(), &[]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(
+            "zero-3e-demo.os.downloads is not in the lock; run `gaia lock examples/products/zero-3e-demo/product.toml`"
+        ),
+        "{error}"
+    );
+}
+
+/// `gaia plan` notes an OS config with no way in, and is still a plan: the
+/// demo has a console login, a network and dropbear, so no notice; without
+/// the getty and dropbear it has none, and says which.
+#[test]
+fn the_plan_notes_an_os_with_no_way_in() {
+    let dir = project();
+    let out = plan(dir.path(), &[]);
+    assert!(out.status.success());
+    let all = |out: &Output| {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    assert!(!all(&out).contains("way-in"), "{}", all(&out));
+    let fragment = dir
+        .path()
+        .join("examples/products/zero-3e-demo/os.fragment");
+    edit(&fragment, "BR2_TARGET_GENERIC_GETTY=y\n", "");
+    edit(&fragment, "BR2_PACKAGE_DROPBEAR=y\n", "");
+    let out = plan(dir.path(), &[]);
+    assert!(out.status.success(), "a notice, not an error");
+    let text = all(&out);
+    assert!(
+        text.contains("way-in  zero-3e-demo: the OS config has no console login"),
+        "{text}"
+    );
+    assert!(text.contains("no way in"), "{text}");
+    assert!(!text.contains("no network bring-up"), "{text}");
+}
+
+/// The rk35xx family's `[bootloader]`, with `usb_sign_of_life` set to
+/// `value`.
+fn sign_of_life(dir: &Path, value: &str) {
+    edit(
+        &dir.join("examples/boards/rk35xx/family.toml"),
+        "fragments = [\"assets/u-boot.fragment\"]",
+        &format!("fragments = [\"assets/u-boot.fragment\"]\nusb_sign_of_life = {value}"),
+    );
+}
+
+#[test]
+fn a_usb_sign_of_life_patches_u_boot_and_adds_its_fragment_after_the_boards() {
+    let dir = project();
+    sign_of_life(dir.path(), "true");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        // U-Boot's source, with Gaia's three patches, is what the
+        // bootloader build takes.
+        "zero-3e-demo.os.zero-3e.u-boot.patched gaia.source.patch",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch0 gaia.source.text",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch0.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.patches0",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch1.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.patches1",
+        "zero-3e-demo.os.zero-3e.u-boot.gaia-patch2.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.patches2",
+        "zero-3e-demo.os.zero-3e.u-boot.patched.tree -> zero-3e-demo.bootloader.inputs",
+        // The fragment, after the family's own.
+        "zero-3e-demo.os.gaia.usb-sign-of-life gaia.source.text",
+        "BR2_TARGET_UBOOT_CONFIG_FRAGMENT_FILES=\"@files.3@/u-boot.fragment @gaia.usb-sign-of-life@/usb-sign-of-life.fragment\"",
+    ] {
+        assert!(
+            text.contains(&squeezed(line)),
+            "the plan has no line {line:?}\n{text}"
+        );
+    }
+    let json = plan(dir.path(), &["--json"]);
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let nodes = both["graph"]["graph"]["nodes"].as_array().expect("nodes");
+    let consts = |label: &str| {
+        &nodes
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no node {label}"))["consts"]
+    };
+    let fragment = consts("zero-3e-demo.os.gaia.usb-sign-of-life");
+    assert_eq!(fragment["name"]["value"], "usb-sign-of-life.fragment");
+    let fragment = fragment["text"]["value"].as_str().expect("text");
+    assert!(fragment.contains("CONFIG_USB_FUNCTION_ACM=y"), "{fragment}");
+    assert!(
+        fragment.contains(
+            "CONFIG_PREBOOT=\"setenv stdin serial,usbacm; setenv stdout serial,usbacm; setenv stderr serial,usbacm\""
+        ),
+        "{fragment}"
+    );
+    let patch = consts("zero-3e-demo.os.zero-3e.u-boot.gaia-patch0");
+    assert!(
+        patch["text"]["value"]
+            .as_str()
+            .expect("text")
+            .contains("acm_stdio_start"),
+        "{patch}"
+    );
+    assert_eq!(
+        consts("zero-3e-demo.os.zero-3e.u-boot.patched")["paths"]["value"],
+        "[\"0001-usb-gadget-f_acm-do-not-wait-for-a-host-in-acm_stdio.patch\",\"0002-usb-gadget-f_acm-bound-the-wait-for-the-host-to-take.patch\",\"0003-usb-dwc3-generic-stop-the-peripheral-before-the-OS-s.patch\"]"
+    );
+}
+
+#[test]
+fn without_a_usb_sign_of_life_u_boot_is_planned_as_before() {
+    let dir = project();
+    let unset = plan(dir.path(), &["--json"]);
+    assert!(unset.status.success());
+    sign_of_life(dir.path(), "false");
+    let off = plan(dir.path(), &["--json"]);
+    assert!(off.status.success());
+    // `false` is the same plan as unset, node for node: the same keys,
+    // so the same U-Boot.
+    let graph = |out: &Output| -> serde_json::Value {
+        let both: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        both["graph"].clone()
+    };
+    assert_eq!(graph(&unset), graph(&off));
+    // And nothing of it is in the plan: U-Boot's source goes in as it is,
+    // with the family's fragment alone.
+    let text = String::from_utf8_lossy(&unset.stdout);
+    for absent in [
+        "usb-sign-of-life",
+        "u-boot.patched",
+        "gaia-patch",
+        "gaia.source.text",
+        "usbacm",
+    ] {
+        assert!(!text.contains(absent), "{absent:?} in the plan");
+    }
+}
+
+#[test]
+fn a_usb_sign_of_life_refuses_a_u_boot_the_patches_were_not_written_for() {
+    let dir = project();
+    sign_of_life(dir.path(), "true");
+    edit(
+        &dir.path().join("examples/products/zero-3e-demo/gaia.lock"),
+        "commit = \"5508406582f6f7120dce0c4b3059819a41788db2\"",
+        "commit = \"0000000000000000000000000000000000000001\"",
+    );
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "planned");
+    assert!(err.contains("bootloader.usb_sign_of_life"), "{err}");
+    assert!(
+        err.contains("written for U-Boot 5508406582f6f7120dce0c4b3059819a41788db2"),
+        "{err}"
+    );
+    assert!(
+        err.contains("0000000000000000000000000000000000000001"),
+        "{err}"
+    );
+}
+
+/// An image's `budget` is a step on its image output: the recipe's one
+/// `gaia:image` output, or of several the one no stage takes (sd-image's
+/// disk, not its slot), checked with the merged root's files by owner and
+/// given on unchanged to the same output. An image with no root to count,
+/// or a recipe with no image output, is refused by the key.
+#[test]
+fn an_images_budget_holds_its_image_output_to_it() {
+    let dir = project();
+    let out = plan(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for edge in [
+        "zero-3e-demo.rootfs.tree -> zero-3e-demo.budget.tree",
+        "zero-3e-demo.rootfs.owners -> zero-3e-demo.budget.owners",
+        "zero-3e-demo::disk.image -> zero-3e-demo.budget.image",
+        "zero-3e-demo.budget.image -> host.zero-3e-demo.disk",
+    ] {
+        assert!(text.contains(edge), "no {edge:?} in\n{text}");
+    }
+    assert!(
+        !text.contains("zero-3e-demo::disk.image -> host.zero-3e-demo.disk"),
+        "{text}"
+    );
+    let json = plan(dir.path(), &["--json"]);
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let budget = both["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo.budget")
+        .expect("the budget step");
+    assert_eq!(budget["id"], "gaia.size.budget");
+    assert_eq!(
+        budget["consts"]["budget"]["value"],
+        "{\"total\":1073741824}"
+    );
+
+    let product = dir
+        .path()
+        .join("examples/products/zero-3e-demo/product.toml");
+    let text = std::fs::read_to_string(&product).expect("read");
+    // No budget: the disk goes straight to the host, and no step checks it.
+    std::fs::write(&product, text.replace("budget = \"1G\"\n", "")).expect("write");
+    let out = plan(dir.path(), &[]);
+    let plain = squeezed(&String::from_utf8_lossy(&out.stdout));
+    assert!(
+        plain.contains("zero-3e-demo::disk.image -> host.zero-3e-demo.disk"),
+        "{plain}"
+    );
+    assert!(!plain.contains("gaia.size.budget"), "{plain}");
+
+    // A recipe that gives no disk image has nothing to hold to a budget.
+    std::fs::write(
+        &product,
+        text.replace("recipe = \"sd-image\"", "recipe = \"firmware\"")
+            .replace("[images.settings]\nid = \"zero-3e-demo\"\n", ""),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("images[0].budget: recipe firmware gives no image")
+            && err.contains("the image zero-3e-demo cannot be held to its budget"),
+        "{err}"
+    );
+
+    // No `os`: no root whose files a budget counts.
+    without_os(dir.path());
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("images[0].budget: the image zero-3e-demo has no `os`"),
+        "{err}"
+    );
+}
+
+/// The rk35xx family's `[bootloader]` with an overlay of rkbin's `tools`
+/// directory, kept by `keep` (a file beside the family).
+fn overlay(dir: &Path, keep: &str) {
+    let family = dir.join("examples/boards/rk35xx");
+    std::fs::write(family.join("assets/u-boot.keep"), keep).expect("keep");
+    edit(
+        &family.join("family.toml"),
+        "fragments = [\"assets/u-boot.fragment\"]",
+        "fragments = [\"assets/u-boot.fragment\"]\noverlay = { source = \"rkbin\", path = \"tools\", keep = \"assets/u-boot.keep\" }",
+    );
+}
+
+#[test]
+fn an_overlay_is_laid_on_u_boot_before_its_patches_and_the_plan_says_what_came_in() {
+    let dir = project();
+    overlay(
+        dir.path(),
+        "# what the board takes\nboot_merger\n*.ini # loader configs\n",
+    );
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        "overlay zero-3e.u-boot: zero-3e.rkbin at f43a462e7a1429a9d407ae52b4745033034a6cf9 (tools), the 2 patterns of",
+        "zero-3e-demo.os.zero-3e.u-boot.overlaid gaia.source.overlay",
+        "zero-3e.u-boot.tree -> zero-3e-demo.os.zero-3e.u-boot.overlaid.source",
+        "zero-3e.rkbin.tree -> zero-3e-demo.os.zero-3e.u-boot.overlaid.overlay",
+        // No patches: the build takes the overlaid tree itself.
+        "zero-3e-demo.os.zero-3e.u-boot.overlaid.tree -> zero-3e-demo.bootloader.inputs",
+    ] {
+        assert!(
+            text.contains(&squeezed(line)),
+            "the plan has no line {line:?}\n{text}"
+        );
+    }
+    // With patches (Gaia's own here), they apply to the overlaid tree.
+    sign_of_life(dir.path(), "true");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let text = squeezed(&String::from_utf8_lossy(&out.stdout));
+    for line in [
+        "zero-3e-demo.os.zero-3e.u-boot.overlaid.tree -> zero-3e-demo.os.zero-3e.u-boot.patched.source",
+        "zero-3e-demo.os.zero-3e.u-boot.patched.tree -> zero-3e-demo.bootloader.inputs",
+    ] {
+        assert!(
+            text.contains(&squeezed(line)),
+            "the plan has no line {line:?}\n{text}"
+        );
+    }
+    let json = plan(dir.path(), &["--json"]);
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let node = both["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo.os.zero-3e.u-boot.overlaid")
+        .expect("the overlay node");
+    assert_eq!(node["consts"]["path"]["value"], "tools");
+    assert_eq!(
+        node["consts"]["keep"]["value"],
+        "# what the board takes\nboot_merger\n*.ini # loader configs\n"
+    );
+}
+
+#[test]
+fn an_overlay_without_its_keep_list_or_with_an_empty_one_fails_by_key() {
+    let dir = project();
+    overlay(dir.path(), "# nothing kept\n");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("bootloader.overlay.keep"), "{err}");
+    assert!(err.contains("u-boot.keep names no file"), "{err}");
+    std::fs::remove_file(dir.path().join("examples/boards/rk35xx/assets/u-boot.keep")).expect("rm");
+    let out = plan(dir.path(), &[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("bootloader.overlay.keep"), "{err}");
 }

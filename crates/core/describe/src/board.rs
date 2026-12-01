@@ -8,7 +8,7 @@
 use crate::common::{FileRef, Mode, RelPath, SizeText, Source, check_source, resolve_sources};
 use crate::{Error, read};
 use gaia_lock::Want;
-use gaia_types::{Arch, Os, PartitionRole, Target};
+use gaia_types::{Arch, Os, PartitionRole, Size, Target};
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -166,6 +166,35 @@ pub struct Bootloader {
     /// family's. Only a board that extends a family states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherit_patches: Option<bool>,
+    /// `true`: U-Boot's console also goes to a USB CDC ACM gadget, from its
+    /// preboot command on, so a host with no serial cable sees the board
+    /// reach the bootloader. Gaia adds its own patches (the boot never
+    /// waits on a host, and the gadget stops before the OS starts) and a
+    /// config fragment, after the board's. They are written for one U-Boot
+    /// commit, and a lock with another is refused. Unset: U-Boot is built
+    /// as without it. A board's value replaces its family's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_sign_of_life: Option<bool>,
+    /// Files of another source copied over the bootloader's source before
+    /// its patches apply: the ones the keep list names, nothing else. A
+    /// board's replaces its family's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<Overlay>,
+}
+
+/// Files of a second source laid over a source tree: those under `path` in
+/// `source` that the keep list `keep` (a file beside the board file: a path
+/// or glob a line, `#` comments) names, each at its path relative to `path`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overlay {
+    /// One of the board's sources, by name.
+    pub source: String,
+    /// The directory in it the overlay is; empty or unset: the whole source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// The keep list.
+    pub keep: RelPath,
 }
 
 /// Trusted firmware built for the bootloader to carry.
@@ -229,7 +258,16 @@ pub struct PartitionNeed {
     pub role: PartitionRole,
     /// Where it starts, when the boot ROM or bootloader needs it there.
     pub offset: Option<SizeText>,
-    pub size: Option<SizeText>,
+    /// Bytes, or `"fit"`: a data partition sized from what the build puts in
+    /// it, the smallest ext4 that holds the tree, plus `margin`.
+    pub size: Option<PartitionSize>,
+    /// With `size = "fit"`: room added to the fitted filesystem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<SizeText>,
+    /// With `size = "fit"`: the most the partition may be. The data run's
+    /// `@data-size@` is this number, the room its tool may fill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<SizeText>,
     /// The partition table's type: a GPT type GUID or an MBR type byte.
     #[serde(rename = "type")]
     pub table_type: Option<String>,
@@ -250,6 +288,56 @@ pub struct PartitionNeed {
     /// description (`assets/u-boot-env.bin`), written there as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<RelPath>,
+}
+
+/// A partition's size in the board's layout: bytes, or sized from its
+/// contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionSize {
+    Bytes(Size),
+    /// `"fit"`: the smallest filesystem that holds what the build puts in it.
+    Fit,
+}
+
+impl PartitionSize {
+    /// The bytes, when the board gives them.
+    pub fn bytes(self) -> Option<Size> {
+        match self {
+            PartitionSize::Bytes(size) => Some(size),
+            PartitionSize::Fit => None,
+        }
+    }
+}
+
+impl Serialize for PartitionSize {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            PartitionSize::Bytes(size) => size.serialize(serializer),
+            PartitionSize::Fit => serializer.serialize_str("fit"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PartitionSize {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bytes(u64),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bytes(bytes) => Ok(PartitionSize::Bytes(Size(bytes))),
+            Raw::Text(text) if text.trim() == "fit" => Ok(PartitionSize::Fit),
+            Raw::Text(text) => crate::common::parse_size(&text)
+                .map(|size| PartitionSize::Bytes(Size(size)))
+                .ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "`{text}` is not a size; write bytes, a number with K, M, G or T, or \"fit\""
+                    ))
+                }),
+        }
+    }
 }
 
 /// The `wrap` values a partition may take.
@@ -466,6 +554,20 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
         extends.resolve(dir);
     }
     resolve_sources(&mut file.sources, dir);
+    crate::dockerfile::check(path, &mut file.sources)?;
+    // A source's objects are for a component's make build; a board's
+    // sources are read by Gaia's own steps, as trees.
+    if let Some((name, _)) = file
+        .sources
+        .iter()
+        .find(|(_, source)| matches!(source, Source::Git { objects: true, .. }))
+    {
+        return Err(Error::new(
+            path,
+            format!("sources.{name}.objects"),
+            "only a component's source has `objects`, for its make build",
+        ));
+    }
     if let Some(kernel) = &mut file.kernel {
         each(&mut kernel.fragments);
         if let Some(config) = &mut kernel.config {
@@ -485,6 +587,9 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
         }
         for patch in bootloader.patches.iter_mut().flatten() {
             patch.resolve(dir);
+        }
+        if let Some(overlay) = &mut bootloader.overlay {
+            overlay.keep.resolve(dir);
         }
         if let Some(tf) = &mut bootloader.trusted_firmware {
             for patch in tf.patches.iter_mut().flatten() {
@@ -538,6 +643,9 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
     if let Some(bootloader) = &file.bootloader {
         for (index, fragment) in bootloader.fragments.iter().flatten().enumerate() {
             local.push((format!("bootloader.fragments[{index}]"), fragment.path()));
+        }
+        if let Some(overlay) = &bootloader.overlay {
+            local.push(("bootloader.overlay.keep".into(), overlay.keep.path()));
         }
         for (name, blob) in &bootloader.blobs {
             if let FileRef::Local { file } = blob {
@@ -684,6 +792,44 @@ fn check_refs(
         check_ref(format!("kernel.patches[{index}]"), file_ref)?;
     }
     for (index, need) in file.partitions.iter().flatten().enumerate() {
+        let fit = need.size == Some(PartitionSize::Fit);
+        for (field, given) in [
+            ("margin", need.margin.is_some()),
+            ("max", need.max.is_some()),
+        ] {
+            if given && !fit {
+                return Err(Error::new(
+                    path,
+                    format!("partitions[{index}].{field}"),
+                    format!(
+                        "partition '{}': a {field} is for a partition sized from its contents (`size = \"fit\"`)",
+                        need.name
+                    ),
+                ));
+            }
+        }
+        if fit && !need.in_table {
+            return Err(Error::new(
+                path,
+                format!("partitions[{index}].size"),
+                format!(
+                    "area '{}' is outside the table; only a partition the build fills is sized from its contents",
+                    need.name
+                ),
+            ));
+        }
+        if let (Some(margin), Some(max)) = (need.margin, need.max)
+            && margin.0.0 >= max.0.0
+        {
+            return Err(Error::new(
+                path,
+                format!("partitions[{index}].max"),
+                format!(
+                    "partition '{}': max {} leaves no room past the margin of {}",
+                    need.name, max.0.0, margin.0.0
+                ),
+            ));
+        }
         if let Some(beside) = &need.file {
             let key = format!("partitions[{index}].file");
             if need.content.is_some() {
@@ -921,6 +1067,8 @@ fn merge(board: BoardFile, family: BoardFile) -> BoardFile {
                 },
                 patches: join_patches(b.patches, f.patches, b.inherit_patches),
                 inherit_patches: None,
+                usb_sign_of_life: b.usb_sign_of_life.or(f.usb_sign_of_life),
+                overlay: b.overlay.or(f.overlay),
                 trusted_firmware: match (b.trusted_firmware, f.trusted_firmware) {
                     (Some(b), Some(f)) => Some(TrustedFirmware {
                         source: b.source.or(f.source),

@@ -4,7 +4,7 @@
 //! - `gaia build <product.toml>`: run the graph; each image output is
 //!   printed with where it sits in the store, and the run is recorded.
 //! - `gaia lock <product.toml>`: resolve the sources and write the lock
-//!   (`gaia_lock_cmd`).
+//!   (`gaia_lock_cmd`), running each prefetch it records (`lock_record`).
 //! - `gaia clean`: remove from the store what the latest runs don't use.
 //! - `gaia show <image>.<output>`: what an output of the latest run holds,
 //!   and the steps it came from.
@@ -16,9 +16,12 @@
 mod args;
 mod build;
 mod clean;
+mod config;
 mod dev;
 mod image_sizes;
+mod lock_record;
 mod project;
+mod provenance;
 mod record;
 mod rootfs_sizes;
 mod show;
@@ -83,7 +86,8 @@ fn main() -> ExitCode {
         args::Command::Show(options) => show::show(&options),
         args::Command::Sizes(options) => sizes::sizes(&options),
         args::Command::Lock(words) => {
-            gaia_lock_cmd::command::run(&words).map_err(|(code, message)| Stop { code, message })
+            gaia_lock_cmd::command::run_with(&words, &lock_record::record)
+                .map_err(|(code, message)| Stop { code, message })
         }
     });
     match result {

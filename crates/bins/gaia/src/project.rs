@@ -21,6 +21,7 @@ const PATH_TOOLS: &[(&str, &str)] = &[
     ("mcopy", "mcopy"),
     ("patch", "patch"),
     ("espflash", "espflash"),
+    ("podman", "podman"),
 ];
 
 pub struct Project {
@@ -42,6 +43,12 @@ impl Project {
             .lock
             .clone()
             .unwrap_or_else(|| dir.join("gaia.lock"));
+        // Read with no `gaia lock` run in progress, held while the project is
+        // opened; a prefetch recorded by `gaia lock` runs under that run's own.
+        let _reading = match options.record {
+            None => Some(gaia_lock::guard::read(&lock_path).map_err(Stop::usage)?),
+            Some(_) => None,
+        };
         let lock = gaia_lock::Lock::read(&lock_path)
             .map_err(|e| Stop::usage(format!("{}: {e}", lock_path.display())))?;
         let recipes_dir = recipes_dir(product, options.recipes.as_deref());
@@ -71,6 +78,11 @@ impl Project {
             store,
             tools,
             inputs: inputs(&options.inputs)?,
+            record: options.record.clone(),
+            git_local: crate::config::git_local(
+                &options.git_local,
+                crate::config::path().as_deref(),
+            )?,
         };
         let registry = registry();
         let built = gaia_graph::build(&loaded, &lock, &recipes, &registry, &setup, &builders())
@@ -561,6 +573,8 @@ fn buildroot_host(
         config_only: false,
         dev_reuse: String::new(),
         bwrap: found("bwrap").unwrap_or_default(),
+        locked: false,
+        patches: std::env::var("GAIA_BUILDROOT_PATCHES").unwrap_or_default(),
     })
 }
 
@@ -671,5 +685,103 @@ mod wrap_kind_tests {
             );
         }
         assert_eq!(parsed.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod nodes_page_tests {
+    use std::collections::BTreeMap;
+
+    /// A node's section: its `- takes:` and `- gives:` lines, once read.
+    type Section = (Option<Vec<String>>, Option<Vec<String>>);
+
+    fn names(line: &str) -> Vec<String> {
+        if line.trim() == "none" {
+            return Vec::new();
+        }
+        line.split(',')
+            .map(|name| name.trim().trim_matches('`').to_string())
+            .collect()
+    }
+
+    /// docs/guide/nodes.md has a section for every node the `gaia` command
+    /// has, and for no other, each naming the node's inputs (`- takes:`) and
+    /// outputs (`- gives:`) in the registry's order. A fan-in input, which
+    /// takes any number of edges on numbered ports, is written as its first
+    /// port and `…` (`layers0…`), after the others.
+    #[test]
+    fn the_nodes_page_is_the_registry() {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let page = std::fs::read_to_string(here.join("../../../docs/guide/nodes.md"))
+            .expect("docs/guide/nodes.md");
+        let mut said: BTreeMap<String, Section> = BTreeMap::new();
+        let mut at: Option<String> = None;
+        for line in page.lines() {
+            if let Some(id) = line
+                .strip_prefix("### `")
+                .and_then(|rest| rest.strip_suffix('`'))
+            {
+                assert!(
+                    said.insert(id.to_string(), (None, None)).is_none(),
+                    "docs/guide/nodes.md has `{id}` twice"
+                );
+                at = Some(id.to_string());
+            } else if line.starts_with('#') {
+                at = None;
+            } else if let Some(id) = &at {
+                let node = said.get_mut(id).expect("entered");
+                if let Some(rest) = line.strip_prefix("- takes: ") {
+                    node.0 = Some(names(rest));
+                } else if let Some(rest) = line.strip_prefix("- gives: ") {
+                    node.1 = Some(names(rest));
+                }
+            }
+        }
+        let list = |names: &[String]| {
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        let registry = super::registry();
+        let mut owed = String::new();
+        let mut known = Vec::new();
+        for entry in registry.entries() {
+            let decl = entry.decl;
+            known.push(decl.id);
+            let takes: Vec<String> = decl
+                .inputs
+                .iter()
+                .map(|p| p.name.to_string())
+                .chain(
+                    decl.fanin
+                        .iter()
+                        .map(|f| format!("{}{}…", f.prefix, f.start)),
+                )
+                .collect();
+            let gives: Vec<String> = decl.outputs.iter().map(|p| p.name.to_string()).collect();
+            if said.get(decl.id) != Some(&(Some(takes.clone()), Some(gives.clone()))) {
+                owed.push_str(&format!(
+                    "### `{}`\n\n- takes: {}\n- gives: {}\n\n",
+                    decl.id,
+                    list(&takes),
+                    list(&gives)
+                ));
+            }
+        }
+        let extra: Vec<&String> = said
+            .keys()
+            .filter(|id| !known.contains(&id.as_str()))
+            .collect();
+        assert!(
+            owed.is_empty() && extra.is_empty(),
+            "docs/guide/nodes.md is not the registry; nodes it has that the command does not: \
+             {extra:?}; the sections it owes, as the registry has them:\n\n{owed}"
+        );
     }
 }

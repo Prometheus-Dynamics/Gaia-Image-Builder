@@ -1,5 +1,6 @@
 //! Node `gaia.source.oci`: a container image, pulled by digest, as its root
-//! filesystem and its config.
+//! filesystem and its config. Node `gaia.source.dockerfile`: an image built
+//! from a Dockerfile, the same outputs (see [`dockerfile`]).
 //!
 //! Inputs: the store, the `curl` program (pinned by path), the image
 //! reference, the manifest digest from the lock, the platform
@@ -20,10 +21,12 @@
 //!   by root; `config`, the image config as an [`Artifact`] of kind
 //!   `config`. The key is the manifest digest and the platform.
 
+mod dockerfile;
 mod layer;
 mod reference;
 mod registry;
 
+pub use dockerfile::{DOCKERFILE_NAME, build};
 pub use reference::Reference;
 
 /// The libraries this node links, pinned in its Cargo.toml. Its step key names
@@ -128,20 +131,7 @@ pub fn source(
         );
         pull(work, &mut registry, reference, want, platform.trim())
     })?;
-    let owners: Vec<FileEntry> = serde_json::from_slice(
-        &fs::read(store.path(&made.outputs["owners"])).map_err(|e| StepError::body(NAME, e))?,
-    )
-    .map_err(|e| StepError::body(NAME, e))?;
-    Ok((
-        Tree {
-            object: made.outputs["rootfs"].into(),
-            entries: owners,
-        },
-        Artifact {
-            kind: ArtifactKind::Config,
-            object: made.outputs["config"].into(),
-        },
-    ))
+    image_outputs(&store, &made, NAME)
 }
 
 fn pull(
@@ -202,7 +192,16 @@ fn pull(
             .map_err(|e| StepError::body(NAME, format!("layer {index} ({digest}): {e}")))?;
         fs::remove_file(&file).map_err(|e| StepError::body(NAME, e))?;
     }
-    rootfs.finish(&root).map_err(|e| StepError::body(NAME, e))?;
+    finish(&mut rootfs, &dir, NAME)?;
+    fs::remove_file(dir.join("manifest.json")).map_err(|e| StepError::body(NAME, e))
+}
+
+/// Finishes the root filesystem under `dir/rootfs` and writes the owners of
+/// its paths not owned by root to `dir/owners.json`.
+fn finish(rootfs: &mut layer::Rootfs, dir: &Path, step: &str) -> Result<(), StepError> {
+    rootfs
+        .finish(&dir.join("rootfs"))
+        .map_err(|e| StepError::body(step, e))?;
     let owners: Vec<FileEntry> = rootfs
         .owners
         .iter()
@@ -214,9 +213,30 @@ fn pull(
             xattrs: Default::default(),
         })
         .collect();
-    let text = serde_json::to_vec_pretty(&owners).map_err(|e| StepError::body(NAME, e))?;
-    fs::write(dir.join("owners.json"), text).map_err(|e| StepError::body(NAME, e))?;
-    fs::remove_file(dir.join("manifest.json")).map_err(|e| StepError::body(NAME, e))
+    let text = serde_json::to_vec_pretty(&owners).map_err(|e| StepError::body(step, e))?;
+    fs::write(dir.join("owners.json"), text).map_err(|e| StepError::body(step, e))
+}
+
+/// The outputs of a step that makes an image's root filesystem, read back.
+fn image_outputs(
+    store: &Store,
+    made: &gaia_step::Made,
+    step: &str,
+) -> Result<(Tree, Artifact), StepError> {
+    let owners: Vec<FileEntry> = serde_json::from_slice(
+        &fs::read(store.path(&made.outputs["owners"])).map_err(|e| StepError::body(step, e))?,
+    )
+    .map_err(|e| StepError::body(step, e))?;
+    Ok((
+        Tree {
+            object: made.outputs["rootfs"].into(),
+            entries: owners,
+        },
+        Artifact {
+            kind: ArtifactKind::Config,
+            object: made.outputs["config"].into(),
+        },
+    ))
 }
 
 /// GETs a manifest by digest and checks its bytes hash to it.
@@ -279,5 +299,5 @@ fn pick(index: &Value, platform: &str) -> Option<Digest> {
     })
 }
 
-/// The node, for a registry.
-pub const NODES: [&NodeRecord; 1] = [&SOURCE_NODE];
+/// The nodes, for a registry.
+pub const NODES: [&NodeRecord; 2] = [&SOURCE_NODE, &dockerfile::BUILD_NODE];

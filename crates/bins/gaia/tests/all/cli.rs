@@ -120,6 +120,38 @@ fn wrong_input_exits_2_naming_the_file() {
     assert!(out.status.success());
 }
 
+/// `gaia clean` takes the Buildroot build records and kept make directories
+/// of builds it does not keep, and `--dry-run` says so first.
+#[test]
+fn clean_takes_buildroot_records_of_builds_not_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    gaia_store::Store::open(&store).expect("store");
+    let key = "b".repeat(64);
+    std::fs::create_dir_all(store.join("buildroot-builds")).expect("records");
+    std::fs::write(
+        store.join("buildroot-builds/old.json"),
+        format!("{{\"key\": \"{key}\"}}"),
+    )
+    .expect("record");
+    std::fs::create_dir_all(store.join("buildroot-resume").join(&key).join("out"))
+        .expect("kept dir");
+    let out = gaia(dir.path(), &["clean", "--dry-run"]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("would remove 1 Buildroot build records and 1 kept make directories"),
+        "{text}"
+    );
+    assert!(store.join("buildroot-builds/old.json").is_file());
+    let out = gaia(dir.path(), &["clean"]);
+    assert!(out.status.success());
+    assert!(!store.join("buildroot-builds/old.json").exists());
+    assert!(!store.join("buildroot-resume").join(&key).exists());
+    let out = gaia(dir.path(), &["clean"]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Buildroot"));
+}
+
 #[test]
 fn lock_check_names_what_the_lock_lacks() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -204,9 +236,99 @@ fn a_package_is_built_from_component_files_with_its_control_fed() {
     assert_ne!(first, second, "a changed [package] kept the key");
 }
 
+/// A build's record says where it came from: the command, the product's
+/// repository and its HEAD (dirty when a tracked file changed), and the lock
+/// by digest; `gaia show` prints it.
+#[test]
+fn a_build_records_where_it_came_from() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/packages");
+    copy_dir(&examples, dir.path());
+    let _ = std::fs::remove_file(dir.path().join("gaia.lock"));
+    assert!(gaia(dir.path(), &["lock", "product.toml"]).status.success());
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=gaia",
+                "-c",
+                "user.email=gaia@example.invalid",
+            ])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let Some(_) = git(&["init", "-q"]) else {
+        println!("git is not available; provenance not compared");
+        return;
+    };
+    std::fs::write(dir.path().join(".gitignore"), "store/\nruns/\n").expect("ignore");
+    git(&["add", "-A"]).expect("add");
+    git(&["commit", "-q", "-m", "product"]).expect("commit");
+    let head = git(&["rev-parse", "HEAD"]).expect("head");
+
+    let latest = |dir: &Path| -> serde_json::Value {
+        let runs = dir.join("runs");
+        let mut names: Vec<_> = std::fs::read_dir(&runs)
+            .expect("runs")
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        serde_json::from_slice(&std::fs::read(names.last().expect("a record")).expect("read"))
+            .expect("json")
+    };
+    let out = gaia(dir.path(), &["build", "product.toml", "--jobs", "2"]);
+    assert!(out.status.success());
+    let run = latest(dir.path());
+    let p = &run["provenance"];
+    assert_eq!(p["command"][1], "build", "{p}");
+    assert_eq!(p["command"][2], "product.toml", "{p}");
+    assert_eq!(p["product_repo"]["head"], head.as_str(), "{p}");
+    assert_eq!(p["product_repo"]["dirty"], false, "{p}");
+    let lock = std::fs::read(dir.path().join("gaia.lock")).expect("lock");
+    let digest = format!("sha256:{}", gaia_store::Digest::of_bytes(&lock).hex());
+    assert_eq!(p["lock"]["digest"], digest.as_str(), "{p}");
+    assert!(
+        p["gaia"].as_str().is_some_and(|g| g.starts_with("gaia ")),
+        "{p}"
+    );
+
+    let out = gaia(dir.path(), &["show", "robot-status.ipk"]);
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    for want in [
+        format!(
+            "product repo {}",
+            dir.path().canonicalize().expect("dir").display()
+        ),
+        format!("at {head}"),
+        "command ".to_string(),
+        format!("lock    {}", dir.path().join("gaia.lock").display()),
+    ] {
+        assert!(text.contains(&want), "no `{want}` in:\n{text}");
+    }
+
+    // A tracked file changed: the record says dirty.
+    let readme = dir.path().join("product.toml");
+    let text = std::fs::read_to_string(&readme).expect("read");
+    std::fs::write(&readme, format!("{text}\n# a note\n")).expect("write");
+    assert!(
+        gaia(dir.path(), &["build", "product.toml"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        latest(dir.path())["provenance"]["product_repo"]["dirty"],
+        true
+    );
+}
+
 /// The commit part of a `gaia <version> (<commit>)` line, or `None` when the
-/// line is not that shape: a 40-hex commit with an optional `-dirty`, or
-/// `unknown`.
+/// line is not that shape: a 40-hex commit with an optional `-dirty`,
+/// `unknown`, or `gate` (what the gate builds with).
 fn version_commit(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("gaia ")?;
     let (version, rest) = rest.split_once(" (")?;
@@ -214,7 +336,7 @@ fn version_commit(line: &str) -> Option<&str> {
         return None;
     }
     let commit = rest.strip_suffix(')')?;
-    if commit == "unknown" {
+    if commit == "unknown" || commit == "gate" {
         return Some(commit);
     }
     let hex = commit.strip_suffix("-dirty").unwrap_or(commit);
@@ -240,32 +362,62 @@ fn version_prints_one_line_with_the_build_commit() {
     }
 }
 
+/// The build script, as a module: what it records for a build.
+#[allow(dead_code)]
+#[path = "../../build.rs"]
+mod build_script;
+
 #[test]
-fn version_commit_is_the_head_the_binary_was_built_from() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let head = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(manifest)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    let Some(head) = head else {
-        println!(
-            "git is not available in {}; commit not compared",
-            manifest.display()
-        );
-        return;
-    };
+fn version_commit_is_what_the_build_script_recorded() {
+    // The test binary and `gaia` come from one build of this package: the
+    // same build script run, the same recorded commit.
     let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
         .arg("--version")
         .output()
         .expect("runs");
     let text = String::from_utf8(out.stdout).expect("utf-8");
     let line = text.strip_suffix('\n').expect("ends with a newline");
-    let commit = version_commit(line).expect("version line");
-    let commit = commit.strip_suffix("-dirty").unwrap_or(commit);
-    assert_eq!(commit, head, "built from another commit: {line}");
+    assert_eq!(
+        version_commit(line).expect("version line"),
+        env!("GAIA_COMMIT"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_build_outside_the_gate_records_the_head_it_is_built_from() {
+    // Without GAIA_COMMIT (a shipped or a release build, `cargo install`):
+    // the checkout's HEAD, `-dirty` when a tracked file is changed. With
+    // the gate's value: that value.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(manifest)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let Some(head) = git(&["rev-parse", "HEAD"]) else {
+        println!(
+            "git is not available in {}; commit not compared",
+            manifest.display()
+        );
+        return;
+    };
+    let dirty = !git(&["status", "--porcelain", "--untracked-files=no"])
+        .expect("status")
+        .is_empty();
+    let real = if dirty { format!("{head}-dirty") } else { head };
+    for given in [None, Some(String::new())] {
+        assert_eq!(
+            build_script::commit(manifest, given.clone()),
+            real,
+            "{given:?}"
+        );
+    }
+    assert_eq!(build_script::commit(manifest, Some("gate".into())), "gate");
 }
 
 /// The tarball recipe with a compression stage: `level` has no default,
@@ -564,4 +716,53 @@ fn a_toolchain_tool_is_refused() {
         err.contains("--tool toolchain: a Rust build takes its toolchain from its component's `[sources.toolchain]`"),
         "{err}"
     );
+}
+
+/// A Rust build's `env` input: each git source's locked commit as
+/// `GAIA_SOURCE_REV_<NAME>`, and `@source-rev:<name>@` in the build's own
+/// `env` as that commit. A path or image source has no variable.
+#[test]
+fn a_rust_build_gets_each_git_sources_locked_commit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    product(dir.path());
+    let file = dir.path().join("components/hello/component.toml");
+    let text = std::fs::read_to_string(&file).expect("read");
+    write(
+        &file,
+        &text.replace(
+            "source = \"src\"\n[build.settings]",
+            "source = \"src\"\nenv = { HELLO_REV = \"v=@source-rev:src@\" }\n[build.settings]",
+        ),
+    );
+    let out = gaia(dir.path(), &["plan", "product.toml", "--json"]);
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let node = json["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["id"] == "gaia.build.rust")
+        .expect("the rust build");
+    let env = node["consts"]["env"]["value"]
+        .as_str()
+        .expect("env")
+        .to_string();
+    assert!(
+        env.contains(&format!("GAIA_SOURCE_REV_SRC={COMMIT}\n")),
+        "the locked commit: {env}"
+    );
+    assert!(
+        env.contains(&format!("HELLO_REV=v={COMMIT}\n")),
+        "the token, expanded: {env}"
+    );
+    for none in [
+        "GAIA_SOURCE_REV_VENDOR",
+        "GAIA_SOURCE_REV_ROOT",
+        "GAIA_SOURCE_REV_TOOLCHAIN",
+    ] {
+        assert!(
+            !env.contains(none),
+            "a source that is not git has no {none}: {env}"
+        );
+    }
 }

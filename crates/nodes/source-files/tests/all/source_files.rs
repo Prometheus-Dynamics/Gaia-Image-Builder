@@ -2,7 +2,7 @@
 
 use gaia_source_files::{partial_dir, source_archive, source_download, source_path};
 use gaia_step::{Ctx, StepError, logs_dir, step_records};
-use gaia_store::{Digest, Store, tree_digest};
+use gaia_store::{Digest, Store, source_tree_digest, tree_digest};
 use gaia_types::{Artifact, ArtifactKind};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -33,7 +33,7 @@ fn a_path_is_stored_as_its_tree() {
     let root = tempfile::tempdir().expect("tempdir");
     let src = root.path().join("src");
     sample(&src);
-    let want = tree_digest(&src).expect("digest");
+    let want = source_tree_digest(&src).expect("digest");
     let tree = source_path(
         &store_str(root.path()),
         &src.display().to_string(),
@@ -67,6 +67,64 @@ fn a_path_is_stored_as_its_tree() {
 }
 
 /// `entries` (path, data or symlink target, mode) as a tar, under `top/`.
+/// A path source is stored with the modes git keeps: the same checkout made
+/// under umask 002 and under 022 is one tree, with files 0644 or 0755 and
+/// directories 0755, while a file made executable is another.
+#[test]
+fn a_path_is_the_same_tree_under_any_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let chmod = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod")
+    };
+    let stored = |src: &Path| {
+        source_path(
+            &store_str(root.path()),
+            &src.display().to_string(),
+            &Ctx::new(),
+        )
+        .expect("stores")
+    };
+    let narrow = root.path().join("narrow");
+    let wide = root.path().join("wide");
+    sample(&narrow);
+    sample(&wide);
+    for (dir, file, run, sub) in [(&narrow, 0o644, 0o755, 0o755), (&wide, 0o664, 0o775, 0o775)] {
+        chmod(&dir.join("a.txt"), file);
+        chmod(&dir.join("sub/run"), run);
+        chmod(&dir.join("sub"), sub);
+    }
+    assert_ne!(
+        tree_digest(&narrow).expect("digest"),
+        tree_digest(&wide).expect("digest"),
+        "the raw trees differ by their modes"
+    );
+    let one = stored(&narrow);
+    let two = stored(&wide);
+    assert_eq!(digest_of(&one.object), digest_of(&two.object));
+    assert_eq!(
+        digest_of(&two.object),
+        source_tree_digest(&wide).expect("digest")
+    );
+    let store = Store::open(root.path().join("store")).expect("store");
+    let at = one.object.path_in(&store).expect("in the store");
+    let mode = |p: &str| {
+        std::fs::metadata(at.join(p))
+            .expect("stat")
+            .permissions()
+            .mode()
+            & 0o7777
+    };
+    assert_eq!(
+        (mode("a.txt"), mode("sub/run"), mode("sub")),
+        (0o644, 0o755, 0o755)
+    );
+
+    // The execute bit is kept: a file made executable is another tree.
+    chmod(&wide.join("a.txt"), 0o744);
+    assert_ne!(digest_of(&stored(&wide).object), digest_of(&one.object));
+}
+
 fn tar_bytes() -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     let mut add = |path: &str, data: &[u8], mode: u32, kind: tar::EntryType| {
@@ -292,6 +350,7 @@ fn fetch(root: &Path, url: &str, digest: &Digest) -> Result<Digest, StepError> {
         url,
         &digest.to_string(),
         "archive",
+        None,
         &Ctx::new(),
     )?;
     assert_eq!(file.kind, ArtifactKind::Archive);
@@ -386,4 +445,44 @@ fn the_nodes_register() {
     registry
         .register_all(&gaia_source_files::NODES)
         .expect("registers");
+}
+
+#[test]
+fn a_dead_place_and_a_wrong_mirror_give_way_to_the_next_mirror() {
+    let body = payload();
+    let want = Digest::of_bytes(&body);
+    let dead = server(|_, _| (404, Vec::new(), 0));
+    let wrong = server(|_, _| (200, b"not it".to_vec(), 6));
+    let served = body.clone();
+    let good = server(move |_, _| (200, served.clone(), served.len()));
+    let root = tempfile::tempdir().expect("tempdir");
+    let fetch = |mirrors: Vec<String>| {
+        let mirrors = mirrors.join("\n");
+        source_download(
+            &store_str(root.path()),
+            "/usr/bin/curl",
+            &dead.url,
+            &want.to_string(),
+            "archive",
+            Some(&mirrors),
+            &Ctx::new(),
+        )
+    };
+    let error = fetch(vec![wrong.url.clone()]).expect_err("no place has it");
+    println!("{error}");
+    let text = error.to_string();
+    assert!(text.contains("every place failed"), "{text}");
+    assert!(
+        text.contains(&dead.url) && text.contains(&wrong.url),
+        "{text}"
+    );
+    assert!(text.contains("digest mismatch"), "{text}");
+    let file = fetch(vec![wrong.url.clone(), good.url.clone()]).expect("the last mirror has it");
+    assert_eq!(digest_of(&file.object), want);
+    assert_eq!(
+        dead.ranges.lock().expect("lock").len(),
+        2,
+        "upstream first, each run"
+    );
+    assert_eq!(good.ranges.lock().expect("lock").len(), 1);
 }

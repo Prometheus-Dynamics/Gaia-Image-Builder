@@ -11,17 +11,33 @@
 //! rounded up to a block), the inode tables, the metadata overhead and the
 //! journal, plus a declared margin, rounded up to 1 MiB.
 //!
+//! Or, with `fit`, the smallest size in whole MiB at which mke2fs, with
+//! these same options, takes the tree, plus `margin`, rounded up to 1 MiB:
+//! found by making it, from a lower bound up. The image is then the very one
+//! a fixed size of that many bytes makes. `max`, when not 0, is the most it
+//! may be; a tree that needs more fails, saying both.
+//!
 //! Three settings are for a filesystem that grows on the device (a data
 //! partition): `inode_ratio` (`-i`, bytes per inode; 0 gives the inode count
 //! the tree needs, `-N`), `features` (`-O`, a comma list such as
 //! `meta_bg,^resize_inode`; empty for mke2fs's defaults) and `journal_size`
 //! (`-J size=`, in MiB; 0 is 1/64 of the image, 4 to 128 MiB).
 //!
+//! `inode_ratio_for` says what the ratio is over. `image`, the default, is
+//! mke2fs's own `-i`: inodes for the image as made, which every group a
+//! grow adds then copies. So a small image keeps the inodes per group of its
+//! one partial group, and a filesystem grown from it gets far fewer than the
+//! ratio. `full-group` gives each group the inodes of a full group at the
+//! ratio (`-N` of groups × 32768 blocks × 4 KiB / ratio: 8192 at 16 KiB), so a
+//! filesystem grown on the device has one inode per `inode_ratio` bytes
+//! whatever size it was made at. Its inode tables are a full group's from
+//! the start, and a fitted size counts them.
+//!
 //! `mke2fs` and `debugfs` are pinned by path; their versions are in the key.
 //! The key is the tree's `owned_digest`, so an owner change remakes it.
 
 use daedalus::prelude::*;
-use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store, Stream, Tool};
+use gaia_step::{Ctx, ErrorKind, KeyBuilder, Step, StepError, Store, Stream, Tool};
 use gaia_store::Digest;
 use gaia_types::owned_digest;
 use gaia_types::{FileEntry, Image, ImageKind, Size, Tree};
@@ -36,6 +52,8 @@ const INODE_BYTES: u64 = 256;
 const MIB: u64 = 1024 * 1024;
 /// Group descriptors, bitmaps and the like.
 const OVERHEAD: u64 = 8 * MIB;
+/// The bytes of a full block group: mke2fs's 32768 blocks of 4 KiB.
+const GROUP: u64 = 32768 * BLOCK;
 /// `E2FSPROGS_FAKE_TIME` takes 0 as unset; the epoch plus one stands in,
 /// and every inode is then set to 0.
 const FAKE_TIME: &str = "1";
@@ -58,7 +76,10 @@ const FAKE_TIME: &str = "1";
         journal,
         inode_ratio,
         features,
-        journal_size
+        journal_size,
+        fit,
+        max,
+        inode_ratio_for
     ),
     outputs(image)
 )]
@@ -75,11 +96,28 @@ pub fn fs_ext4(
     inode_ratio: u64,
     features: &str,
     journal_size: u64,
+    fit: Option<&bool>,
+    max: Option<&u64>,
+    inode_ratio_for: Option<&String>,
     cx: &Ctx,
 ) -> Result<Image, StepError> {
+    let fit = fit.copied().unwrap_or(false);
+    let max = max.copied().unwrap_or(0);
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |e: String| StepError::body(NAME, e);
-    let options = Options::new(journal, inode_ratio, features, journal_size).map_err(fail)?;
+    let ratio_for = inode_ratio_for.map_or("image", String::as_str);
+    let options =
+        Options::new(journal, inode_ratio, ratio_for, features, journal_size).map_err(fail)?;
+    if fit && size != 0 {
+        return Err(fail(format!(
+            "size {size} with fit: a fitted filesystem is sized from its tree"
+        )));
+    }
+    if max != 0 && !fit {
+        return Err(fail(format!(
+            "max {max}: the most a fitted filesystem may be, and this one is not fitted"
+        )));
+    }
     let owned =
         owned_digest(&tree).ok_or_else(|| fail("a tree that is not in the store".into()))?;
     let dir = tree
@@ -94,7 +132,16 @@ pub fn fs_ext4(
             .map_err(|e| fail(format!("{program} -V: {e}")))
             .map(|o| [o.stdout, o.stderr].concat())
     };
-    let key = KeyBuilder::new(NAME, 2)
+    let mut key = KeyBuilder::new(NAME, 2);
+    // Only a fitted image's key says so: every other key is as it was.
+    if fit {
+        key = key.config("fit", "yes").config("max", max.to_string());
+    }
+    // Only when it is not the default: every other key is as it was.
+    if options.full_group {
+        key = key.config("inode ratio for", "full-group");
+    }
+    let key = key
         .config("mke2fs", version(mke2fs)?)
         .config("debugfs", version(debugfs)?)
         .config("size", size.to_string())
@@ -111,49 +158,85 @@ pub fn fs_ext4(
         &[("image", Path::new("image.ext4"))],
         |work| {
             let image = work.dir().join("image.ext4");
-            let bytes = if size > 0 {
-                size
-            } else {
-                auto_bytes(&paths, margin, &options)
-            };
-            if bytes % BLOCK != 0 {
-                return Err(fail(format!(
-                    "{bytes} bytes is not a whole number of 4 KiB blocks"
-                )));
-            }
-            let file = std::fs::File::create(&image).map_err(|e| fail(e.to_string()))?;
-            file.set_len(bytes).map_err(|e| fail(e.to_string()))?;
-            drop(file);
             let uuid = uuid_of(&owned);
-            if let Some(ratio) = options.inode_ratio {
-                let inodes = bytes / ratio;
-                let needed = inode_count(paths.len());
-                if inodes < needed {
+            // The tree as an ext4 of `bytes` into `image`: Ok(false) when
+            // mke2fs, or the inode count, says it does not fit.
+            let mut make = |bytes: u64| -> Result<Result<(), String>, StepError> {
+                if !bytes.is_multiple_of(BLOCK) {
                     return Err(fail(format!(
-                        "{bytes} bytes at one inode per {ratio} bytes is {inodes} inodes; the tree needs {needed}"
+                        "{bytes} bytes is not a whole number of 4 KiB blocks"
                     )));
                 }
+                if let (Some(ratio), Some(inodes)) = (options.inode_ratio, options.inodes(bytes)) {
+                    let needed = inode_count(paths.len());
+                    if inodes < needed {
+                        return Ok(Err(format!(
+                            "{bytes} bytes at one inode per {ratio} bytes is {inodes} inodes; the tree needs {needed}"
+                        )));
+                    }
+                }
+                let file = std::fs::File::create(&image).map_err(|e| fail(e.to_string()))?;
+                file.set_len(bytes).map_err(|e| fail(e.to_string()))?;
+                drop(file);
+                let mut mkfs = Tool::new(mke2fs)
+                    .env("E2FSPROGS_FAKE_TIME", FAKE_TIME)
+                    .args([
+                        "-q", "-F", "-t", "ext4", "-b", "4096", "-I", "256", "-m", "0",
+                    ])
+                    .args(options.mke2fs_args(paths.len(), bytes))
+                    .arg("-U")
+                    .arg(&uuid)
+                    .arg("-E")
+                    .arg(format!("hash_seed={uuid},root_owner=0:0"));
+                if !label.is_empty() {
+                    mkfs = mkfs.arg("-L").arg(label);
+                }
+                // mke2fs leaves the journal out of an image it finds too
+                // small for one, and says so: not a fit for one that asks
+                // for it.
+                let no_journal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let said = no_journal.clone();
+                match work.run(
+                    &mkfs
+                        .arg("-d")
+                        .arg(&dir)
+                        .arg(&image)
+                        .arg((bytes / BLOCK).to_string())
+                        .on_line(move |_, line| {
+                            if line.contains("too small for a journal") {
+                                said.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }),
+                ) {
+                    Ok(_) if fit && journal && no_journal.load(std::sync::atomic::Ordering::Relaxed) => {
+                        Ok(Err(format!("{bytes} bytes is too small for a journal, mke2fs says")))
+                    }
+                    Ok(_) => Ok(Ok(())),
+                    Err(e) if fit && matches!(e.kind(), ErrorKind::Exit(_)) => Ok(Err(e.to_string())),
+                    Err(e) => Err(e),
+                }
+            };
+            if fit {
+                let need = fitted(&paths, &options, max, margin, &mut make)?;
+                let bytes = (need + margin).div_ceil(MIB) * MIB;
+                if max != 0 && bytes > max {
+                    return Err(fail(format!(
+                        "the tree needs {need} bytes as this ext4, {bytes} with the margin of {margin}, and the partition may be at most {max} bytes"
+                    )));
+                }
+                // The last image made is the smallest that fits: kept
+                // when there is no margin.
+                if bytes != need {
+                    make(bytes)?.map_err(fail)?;
+                }
+            } else {
+                let bytes = if size > 0 {
+                    size
+                } else {
+                    auto_bytes(&paths, margin, &options)
+                };
+                make(bytes)?.map_err(fail)?;
             }
-            let mut mkfs = Tool::new(mke2fs)
-                .env("E2FSPROGS_FAKE_TIME", FAKE_TIME)
-                .args([
-                    "-q", "-F", "-t", "ext4", "-b", "4096", "-I", "256", "-m", "0",
-                ])
-                .args(options.mke2fs_args(paths.len(), bytes))
-                .arg("-U")
-                .arg(&uuid)
-                .arg("-E")
-                .arg(format!("hash_seed={uuid},root_owner=0:0"));
-            if !label.is_empty() {
-                mkfs = mkfs.arg("-L").arg(label);
-            }
-            work.run(
-                &mkfs
-                    .arg("-d")
-                    .arg(&dir)
-                    .arg(&image)
-                    .arg((bytes / BLOCK).to_string()),
-            )?;
 
             let script = work.dir().join("normalize.debugfs");
             let values = work.dir().join("xattrs");
@@ -243,6 +326,9 @@ struct Options {
     journal: bool,
     /// `-i`: bytes per inode, or `None` for the tree's count (`-N`).
     inode_ratio: Option<u64>,
+    /// The ratio is over a full group, not the image (`inode_ratio_for =
+    /// "full-group"`): `-N` from the groups.
+    full_group: bool,
     /// `-O` words, the journal's `^has_journal` among them when it has none.
     features: Vec<String>,
     /// `-J size=` in MiB, or `None` for 1/64 of the image.
@@ -253,6 +339,7 @@ impl Options {
     fn new(
         journal: bool,
         inode_ratio: u64,
+        ratio_for: &str,
         features: &str,
         journal_size: u64,
     ) -> Result<Options, String> {
@@ -263,6 +350,20 @@ impl Options {
                 64 * MIB
             ));
         }
+        let full_group = match ratio_for {
+            "image" => false,
+            "full-group" if inode_ratio == 0 => {
+                return Err(
+                    "inode_ratio_for \"full-group\" with no inode_ratio: there is no ratio to give a full group".into(),
+                );
+            }
+            "full-group" => true,
+            other => {
+                return Err(format!(
+                    "inode_ratio_for {other:?} is not \"image\" or \"full-group\""
+                ));
+            }
+        };
         let mut words = Vec::new();
         for word in features.split(',').filter(|w| !w.is_empty()) {
             let name = word.strip_prefix('^').unwrap_or(word);
@@ -298,6 +399,7 @@ impl Options {
         Ok(Options {
             journal,
             inode_ratio: (inode_ratio != 0).then_some(inode_ratio),
+            full_group,
             features: words,
             journal_mib: (journal_size != 0).then_some(journal_size),
         })
@@ -312,12 +414,30 @@ impl Options {
         }
     }
 
+    /// A full group's inodes at the ratio, at least one inode table block.
+    fn per_group(&self) -> Option<u64> {
+        let ratio = self.inode_ratio.filter(|_| self.full_group)?;
+        Some((GROUP / ratio).max(BLOCK / INODE_BYTES))
+    }
+
+    /// The inodes an image of `bytes` has at the ratio: `None` with no
+    /// ratio. Over the image, mke2fs's own count before its rounding.
+    fn inodes(&self, bytes: u64) -> Option<u64> {
+        match self.per_group() {
+            Some(per_group) => Some(bytes.div_ceil(GROUP) * per_group),
+            None => self.inode_ratio.map(|ratio| bytes / ratio),
+        }
+    }
+
     /// mke2fs's inode, feature and journal words for a tree of `paths`
     /// entries in `bytes`.
     fn mke2fs_args(&self, paths: usize, bytes: u64) -> Vec<String> {
-        let mut args = match self.inode_ratio {
-            Some(ratio) => vec!["-i".to_string(), ratio.to_string()],
-            None => vec!["-N".to_string(), inode_count(paths).to_string()],
+        let mut args = match (self.inode_ratio, self.inodes(bytes)) {
+            (Some(_), Some(inodes)) if self.full_group => {
+                vec!["-N".to_string(), inodes.to_string()]
+            }
+            (Some(ratio), _) => vec!["-i".to_string(), ratio.to_string()],
+            (None, _) => vec!["-N".to_string(), inode_count(paths).to_string()],
         };
         if !self.features.is_empty() {
             args.push("-O".into());
@@ -348,14 +468,109 @@ fn auto_bytes(paths: &BTreeMap<String, Found>, margin: u64, options: &Options) -
             .values()
             .map(|f| f.len.map_or(BLOCK, |len| len.div_ceil(BLOCK) * BLOCK))
             .sum::<u64>();
-    let base = match options.inode_ratio {
-        None => content + inode_count(paths.len()) * INODE_BYTES + OVERHEAD + margin,
-        Some(ratio) => {
+    let base = match (options.inode_ratio, options.per_group()) {
+        (_, Some(per_group)) => {
+            // Each group's inode table is a full group's.
+            let rest = content + OVERHEAD + margin;
+            let table = per_group * INODE_BYTES;
+            rest + rest.div_ceil(GROUP.saturating_sub(table).max(BLOCK)) * table
+        }
+        (None, _) => content + inode_count(paths.len()) * INODE_BYTES + OVERHEAD + margin,
+        (Some(ratio), None) => {
             let rest = content + OVERHEAD + margin;
             (rest * ratio).div_ceil(ratio - INODE_BYTES)
         }
     };
     (base + options.journal_bytes(base)).div_ceil(MIB) * MIB
+}
+
+/// The fewest bytes, in whole MiB, at which `make` takes the tree, `make`
+/// having last made that size. From a lower bound (the content, the inode
+/// tables and the journal, no other metadata) up by 1, 2, 4… MiB until it
+/// fits, then halving between the last that did not and the first that did.
+/// The ceiling is `max` less the margin, or twice the content estimate with
+/// no `max`; a tree that does not fit there fails with mke2fs's last words.
+fn fitted(
+    paths: &BTreeMap<String, Found>,
+    options: &Options,
+    max: u64,
+    margin: u64,
+    make: &mut dyn FnMut(u64) -> Result<Result<(), String>, StepError>,
+) -> Result<u64, StepError> {
+    let fail = |e: String| StepError::body(NAME, e);
+    let floor = lower_bytes(paths, options);
+    let ceiling = if max != 0 {
+        max.saturating_sub(margin) / MIB * MIB
+    } else {
+        2 * auto_bytes(paths, 0, options)
+    };
+    let too_big = |at: u64, why: &str| {
+        fail(format!(
+            "the tree does not fit an ext4 of {at} bytes, the most {}: {why}",
+            if max != 0 {
+                format!("the partition's max of {max} bytes less the margin of {margin} allows")
+            } else {
+                "tried".to_string()
+            }
+        ))
+    };
+    if floor > ceiling {
+        return Err(too_big(
+            ceiling,
+            &format!("its content alone is {floor} bytes"),
+        ));
+    }
+    // Below `low` it does not fit; at `high` it does.
+    let mut low = floor;
+    let mut step = MIB;
+    let mut at = floor;
+    let mut high = loop {
+        match make(at)? {
+            Ok(()) => break at,
+            Err(why) if at >= ceiling => return Err(too_big(at, &why)),
+            Err(_) => {
+                low = at + MIB;
+                at = (at + step).min(ceiling);
+                step *= 2;
+            }
+        }
+    };
+    // Whether the image last made is the one at `high`: a failed try
+    // leaves its own behind.
+    let mut kept = true;
+    while low < high {
+        let mid = (low + high) / 2 / MIB * MIB;
+        kept = make(mid)?.is_ok();
+        if kept {
+            high = mid;
+        } else {
+            low = mid + MIB;
+        }
+    }
+    if !kept {
+        make(high)?.map_err(fail)?;
+    }
+    Ok(high)
+}
+
+/// No ext4 of these options holds the tree in fewer bytes: its files and
+/// directories in whole blocks, the root and `lost+found`, the inode tables
+/// and the journal, in whole MiB.
+fn lower_bytes(paths: &BTreeMap<String, Found>, options: &Options) -> u64 {
+    let content: u64 = 2 * BLOCK
+        + paths
+            .values()
+            .map(|f| f.len.map_or(BLOCK, |len| len.div_ceil(BLOCK) * BLOCK))
+            .sum::<u64>();
+    let base = match (options.inode_ratio, options.per_group()) {
+        // At least the groups the content alone spans, each with a full
+        // group's inode table.
+        (_, Some(per_group)) => content + content.div_ceil(GROUP) * per_group * INODE_BYTES,
+        (None, _) => content + inode_count(paths.len()) * INODE_BYTES,
+        (Some(ratio), None) => (content * ratio).div_ceil(ratio - INODE_BYTES),
+    };
+    let rounded = base.div_ceil(MIB) * MIB;
+    (rounded + options.journal_bytes(rounded)).div_ceil(MIB) * MIB
 }
 
 /// A UUID from the tree's digest, version 4 and variant bits set.

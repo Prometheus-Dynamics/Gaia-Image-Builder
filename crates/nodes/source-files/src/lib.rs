@@ -21,19 +21,30 @@
 //!   the `patch` program given, `-p1 --fuzz=0`: a directory in its `series`
 //!   order or, without one, its `*.patch` files in name order. Keyed on the
 //!   source, each patch's bytes and name in order, and `patch`'s version.
+//! - **`gaia.source.overlay`**: a source tree with the files of another
+//!   tree that a keep list names (paths and globs, one a line) copied over
+//!   it, replacing what is there. A line that matches nothing fails. Keyed
+//!   on both trees, the path in the overlay, and the keep list's text.
+//! - **`gaia.source.text`**: a file Gaia itself carries (a patch, a config
+//!   fragment), given as its text, stored as one file under its name, keyed
+//!   on the text's digest and that name.
 
 mod archive;
 mod download;
 mod files;
 mod input;
+mod overlay;
 mod patch;
 mod path;
+mod text;
 
 pub use archive::source_archive;
 pub use download::{partial_dir, source_download};
 pub use input::source_input;
+pub use overlay::source_overlay;
 pub use patch::source_patch;
 pub use path::source_path;
+pub use text::source_text;
 
 /// The libraries this node links, pinned in its Cargo.toml. Its step key names
 /// them, and `tests/libs.rs` checks each version against the pin.
@@ -54,10 +65,12 @@ pub fn runtime_libs() -> [(&'static str, &'static str); 1] {
 use daedalus::prelude::NodeRecord;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 5] = [
+pub const NODES: [&NodeRecord; 7] = [
     &input::SOURCE_INPUT_NODE,
     &path::SOURCE_PATH_NODE,
     &archive::SOURCE_ARCHIVE_NODE,
     &download::SOURCE_DOWNLOAD_NODE,
+    &overlay::SOURCE_OVERLAY_NODE,
     &patch::SOURCE_PATCH_NODE,
+    &text::SOURCE_TEXT_NODE,
 ];

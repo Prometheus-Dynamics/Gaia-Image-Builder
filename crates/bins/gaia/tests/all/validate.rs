@@ -158,9 +158,73 @@ fn no_file_a_missing_file_and_a_bad_kind_are_errors() {
     let out = validate(dir.path(), &["examples/nothing.toml"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot read"));
-    let out = validate(dir.path(), &["--kind", "recipe", BOARD]);
+    let out = validate(dir.path(), &["--kind", "image", BOARD]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--kind takes"));
+}
+
+/// Every recipe of Gaia's is told by its `stages` and read as a recipe.
+#[test]
+fn each_of_gaias_recipes_is_ok_and_named_a_recipe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    recipes(dir.path());
+    let mut files: Vec<String> = std::fs::read_dir(dir.path().join("recipes"))
+        .expect("recipes")
+        .map(|entry| {
+            format!(
+                "recipes/{}",
+                entry.expect("entry").file_name().to_string_lossy()
+            )
+        })
+        .filter(|name| name.ends_with(".toml"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    let args: Vec<&str> = files.iter().map(String::as_str).collect();
+    let out = validate(dir.path(), &args);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let want: Vec<String> = files.iter().map(|f| format!("ok  recipe  {f}")).collect();
+    assert_eq!(text.lines().collect::<Vec<_>>(), want);
+}
+
+/// A recipe with a key a recipe does not have is refused in a recipe's
+/// words: the recipe named, and the keys a recipe has. (It was read as a
+/// component, and refused with a component's keys.)
+#[test]
+fn a_recipe_with_an_unknown_key_is_refused_as_a_recipe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    recipes(dir.path());
+    edit(
+        &dir.path().join("recipes/firmware.toml"),
+        "[[connects]]",
+        "[[connect]]",
+    );
+    let out = validate(dir.path(), &["recipes/firmware.toml"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        err.trim_end(),
+        "gaia: recipes/firmware.toml:11: recipe firmware: connect: unknown key; \
+         did you mean `connects`?"
+    );
+}
+
+/// `--kind recipe` reads a file as a recipe whatever its keys.
+#[test]
+fn kind_recipe_reads_any_file_as_a_recipe() {
+    let dir = examples();
+    let out = validate(dir.path(), &["--kind", "recipe", COMPONENT]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!(
+            "gaia: {COMPONENT}:15: recipe usb-gadget-network: install: unknown key; \
+             the keys here are version, name, description, stages, connects, inputs, \
+             outputs, parameters, consts"
+        )),
+        "{err}"
+    );
 }
 
 /// The repository's recipes, copied into the temp dir as `recipes/`.

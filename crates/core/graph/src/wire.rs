@@ -37,6 +37,11 @@ struct Graph<'r> {
     host_tools: BTreeMap<String, u32>,
     /// What the plan says about its tools, a line each (the erofs tool).
     notes: Vec<String>,
+    /// `gaia lock` recording a prefetch ([`crate::Setup::record`]).
+    record: bool,
+    /// Local repositories to fetch a remote's commit from first
+    /// ([`crate::Setup::git_local`]).
+    git_local: BTreeMap<String, Vec<PathBuf>>,
 }
 
 /// A component's `[generate]` step in one image.
@@ -102,6 +107,13 @@ impl Graph<'_> {
 
     fn has_input(&self, node: u32, port: &str) -> bool {
         self.inputs(node).iter().any(|p| p.name == port)
+    }
+
+    fn has_output(&self, node: u32, port: &str) -> bool {
+        let id = &self.nodes[node as usize].id;
+        self.registry
+            .entry(id)
+            .is_some_and(|entry| entry.decl.outputs.iter().any(|p| p.name == port))
     }
 
     fn first_output(&self, node: u32) -> Option<&'static str> {
@@ -244,7 +256,29 @@ pub(crate) fn wire(
         generators: BTreeMap::new(),
         host_tools: BTreeMap::new(),
         notes: Vec::new(),
+        record: setup.record.is_some(),
+        git_local: setup.git_local.clone(),
     };
+    if let Some(name) = &setup.record {
+        let mut inputs = BTreeMap::new();
+        match name.strip_suffix(".os.downloads") {
+            Some(image) => {
+                record_downloads(&mut g, loaded, lock, setup, builders, image, &mut inputs)?
+            }
+            None => record_prefetch(&mut g, loaded, lock, builders, name)?,
+        }
+        g.fill(setup)?;
+        return Ok((
+            GraphBody {
+                nodes: g.nodes,
+                edges: g.edges,
+                groups: Vec::new(),
+            },
+            g.origins,
+            inputs,
+            g.notes,
+        ));
+    }
     // Each built component once, by the product's name for it.
     let mut built: BTreeMap<String, u32> = BTreeMap::new();
     let mut host_ports: BTreeMap<String, String> = BTreeMap::new();
@@ -307,6 +341,24 @@ pub(crate) fn wire(
                         ));
                     }
                     initramfs_members.push(component);
+                }
+                // What only an OS's root filesystem (or an initramfs) takes
+                // would be in no output: refused, by its key.
+                if let Some((key, why)) = unplaced(component, list, image.os.is_some()) {
+                    return Err(Error::at(
+                        &product_file,
+                        format!("images[{i}].{list}"),
+                        format!(
+                            "the image {} {}, so {name}'s {key} would be dropped: {why}",
+                            image.name,
+                            match list {
+                                "data" => "takes its data components' build output alone",
+                                "initramfs" =>
+                                    "checks no kernel contract of an initramfs component",
+                                _ => "has no `os`",
+                            },
+                        ),
+                    ));
                 }
                 if component.build.is_none() {
                     continue;
@@ -434,6 +486,106 @@ pub(crate) fn wire(
         inputs,
         g.notes,
     ))
+}
+
+/// `gaia lock` recording an image's Buildroot downloads: the graph is the
+/// front of the image's OS alone, up to its download list
+/// (`<image>.os-sources`), which needs no setting and no component.
+fn record_downloads(
+    g: &mut Graph<'_>,
+    loaded: &Loaded,
+    lock: &Lock,
+    setup: &Setup,
+    builders: &Builders,
+    image: &str,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<(), Error> {
+    let file = &loaded.product.file;
+    let (index, spec) = loaded
+        .product
+        .images
+        .iter()
+        .enumerate()
+        .find(|(_, spec)| spec.name == image)
+        .ok_or_else(|| Error::at(file, "images", format!("no image {image}")))?;
+    let os = spec.os.as_ref().ok_or_else(|| {
+        Error::at(
+            file,
+            format!("images[{index}]"),
+            format!("the image {image} has no OS, so no downloads"),
+        )
+    })?;
+    let at = OsIn {
+        index,
+        image: spec,
+        spec: os,
+        board: &loaded.boards[spec.board.path()],
+        members: &[],
+        builds: &[],
+        initramfs: &[],
+        initramfs_builds: &[],
+        loaded,
+        lock,
+        setup,
+        wants_system: false,
+        builders,
+    };
+    let mut host_ports = BTreeMap::new();
+    os_front(g, &at, &mut BTreeMap::new(), &mut host_ports, inputs)?;
+    g.nodes[0].port_types = host_ports;
+    Ok(())
+}
+
+/// The graph `gaia lock` runs to record `name`'s prefetch: the prefetch's
+/// own make step and what it takes, for the board of the first image that
+/// has the component. No image, OS or generate step is wired, so a setting
+/// the product leaves to the command line (`--setting`) is not needed.
+fn record_prefetch(
+    g: &mut Graph<'_>,
+    loaded: &Loaded,
+    lock: &Lock,
+    builders: &Builders,
+    name: &str,
+) -> Result<(), Error> {
+    let product_file = &loaded.product.file;
+    let component = loaded.components.get(name).ok_or_else(|| {
+        Error::at(
+            product_file,
+            "components",
+            format!("no component {name} to record the prefetch of"),
+        )
+    })?;
+    let prefetch = component.prefetch.as_ref().ok_or_else(|| {
+        Error::at(
+            &component.file,
+            "prefetch",
+            format!("{name} has no [prefetch]"),
+        )
+    })?;
+    let image = loaded
+        .product
+        .images
+        .iter()
+        .find(|image| {
+            image
+                .components
+                .iter()
+                .chain(&image.data)
+                .chain(&image.initramfs)
+                .any(|c| c == name)
+        })
+        .ok_or_else(|| {
+            Error::at(
+                product_file,
+                "images",
+                format!("{name} is in no image, so no board to record its prefetch for"),
+            )
+        })?;
+    let board = &loaded.boards[image.board.path()];
+    component_build(
+        g, component, prefetch, "prefetch", lock, builders, board, false,
+    )?;
+    Ok(())
 }
 
 /// A Rust component build the product makes, for grouping: the component,
@@ -635,7 +787,9 @@ fn rust_shape(
         features,
         cpu,
         cc: text("cc"),
-        env: text("env"),
+        // What the step's `env` input is: a build whose variables are
+        // refused is made alone, and refused there.
+        env: rust_env(component, build, lock, "build").ok()?,
         tools,
         toolchain,
         linker: text("linker"),
@@ -775,6 +929,74 @@ fn component_build(
             .map_err(|e| Error::at(file, format!("{word}.settings.{key}"), e))?;
         g.set(node, key, lit);
     }
+    // Variables: each git source's locked commit, then the build's own, for
+    // a make or Rust build. In the key, since the node's inputs are.
+    if id == "gaia.build.make" {
+        let vars: BTreeMap<String, String> = build_variables(component, build, lock, word)?
+            .into_iter()
+            .collect();
+        if !vars.is_empty() {
+            g.set(
+                node,
+                "env",
+                Lit::Str(serde_json::to_string(&vars).unwrap_or_default()),
+            );
+        }
+    } else if id == RUST_BUILD {
+        let lines = rust_env(component, build, lock, word)?;
+        if !lines.is_empty() {
+            g.set(node, "env", Lit::Str(lines));
+        }
+    }
+    // Declared outputs, and env for a builder that takes no variables.
+    for (field, given, value) in [
+        (
+            "env",
+            !build.env.is_empty() && id != "gaia.build.make" && id != RUST_BUILD,
+            serde_json::to_string(&build.env),
+        ),
+        (
+            "outputs",
+            !build.outputs.is_empty(),
+            serde_json::to_string(&build.outputs),
+        ),
+    ] {
+        if !given {
+            continue;
+        }
+        if !g.has_input(node, field) {
+            return Err(Error::at(
+                file,
+                format!("{word}.{field}"),
+                format!("{id} takes no `{field}`; a make build does"),
+            ));
+        }
+        g.set(node, field, Lit::Str(value.unwrap_or_default()));
+    }
+    // A prefetch: its output digest from the lock, which records it for
+    // what the prefetch is made from.
+    if word == "prefetch" {
+        let name = format!("{}.prefetch", component.name);
+        let refused = |why: String| Err(Error::at(file, "prefetch", why));
+        let fixed = match lock.get(&name) {
+            Some(Entry::Fixed { inputs, digest }) if *inputs == component.prefetch_inputs => {
+                digest.clone()
+            }
+            _ if g.record => crate::PREFETCH_RECORD.to_string(),
+            Some(Entry::Fixed { .. }) => {
+                return refused(format!(
+                    "{name}: the lock records the prefetch made from another description; run `gaia lock`, which runs it and records what it makes"
+                ));
+            }
+            Some(_) => return refused(format!("the lock has {name} as another kind")),
+            None => {
+                return refused(format!(
+                    "{name} is not in the lock; run `gaia lock`, which runs the prefetch and records what it makes"
+                ));
+            }
+        };
+        g.set(node, "fixed", Lit::Str(fixed));
+    }
     // The source it builds, then any input named like another source.
     let mut wanted = vec![(build.source.clone(), "source".to_string())];
     for (name, source) in &component.sources {
@@ -796,7 +1018,48 @@ fn component_build(
                 dep_names.push(name.clone());
             }
         }
+        // A git source with `objects`: also its commit's objects, a bare
+        // repository at /deps/<name>.git.
+        for (name, source) in &component.sources {
+            if let Source::Git { objects: true, .. } = source {
+                let repo = objects_node(g, component, name, source, lock)?;
+                g.edge((repo, "repo"), (node, &format!("deps{}", dep_names.len())));
+                dep_names.push(format!("{name}.git"));
+            }
+        }
+        // The component's prefetch, at /deps/prefetch: its own make step,
+        // the one on the network; this build stays offline.
+        if word == "build"
+            && let Some(prefetch) = &component.prefetch
+        {
+            let made = component_build(
+                g,
+                component,
+                prefetch,
+                "prefetch",
+                lock,
+                builders,
+                board,
+                several_boards,
+            )?;
+            let out = g.first_output(made).unwrap_or("tree");
+            g.edge((made, out), (node, &format!("deps{}", dep_names.len())));
+            dep_names.push("prefetch".into());
+        }
         g.set(node, "dep_names", Lit::Str(dep_names.join(" ")));
+    } else if let Some((name, _)) = component
+        .sources
+        .iter()
+        .find(|(_, source)| matches!(source, Source::Git { objects: true, .. }))
+    {
+        return Err(Error::at(
+            file,
+            format!("sources.{name}.objects"),
+            format!(
+                "only a make build reads a source's objects; {} is built by `{}`",
+                component.name, build.builder
+            ),
+        ));
     }
     let mut built_from = None;
     for (source_name, port) in wanted {
@@ -824,6 +1087,10 @@ fn component_build(
         }
         let out = g.first_output(from).unwrap_or("tree");
         g.edge((from, out), (node, &port));
+        // An image root's config, for a builder that starts from its Env.
+        if port == "root" && g.has_input(node, "config") && g.has_output(from, "config") {
+            g.edge((from, "config"), (node, "config"));
+        }
         if port == "source" {
             built_from = Some((from, out));
         }
@@ -1009,6 +1276,197 @@ fn component_source(
     source_node(g, &component.file, name, &lock_name, source, lock, board)
 }
 
+/// The variable that holds a git source's locked commit in a make or Rust
+/// build: `GAIA_SOURCE_REV_` and the source's name, upper-cased, with each
+/// character other than a letter or digit as `_`.
+const SOURCE_REV: &str = "GAIA_SOURCE_REV_";
+
+/// The token in a build's `env` value that is a git source's locked commit.
+const SOURCE_REV_TOKEN: &str = "@source-rev:";
+
+fn source_rev_name(source: &str) -> String {
+    let tail: String = source
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{SOURCE_REV}{tail}")
+}
+
+/// Each git source of the component and its locked commit, as variables. A
+/// source the lock lacks has none: its source node refuses it.
+fn source_revs(component: &Component, lock: &Lock) -> Vec<(String, String)> {
+    component
+        .sources
+        .iter()
+        .filter(|(_, source)| matches!(source, Source::Git { .. }))
+        .filter_map(
+            |(name, _)| match lock.get(&format!("{}.{name}", component.name)) {
+                Some(Entry::Git { commit, .. }) => Some((source_rev_name(name), commit.clone())),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// `value` with each `@source-rev:<name>@` as that git source's locked
+/// commit; the error says why a token is not one.
+fn expand_source_revs(component: &Component, lock: &Lock, value: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(at) = rest.find(SOURCE_REV_TOKEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + SOURCE_REV_TOKEN.len()..];
+        let Some(end) = after.find('@') else {
+            return Err(format!(
+                "`{SOURCE_REV_TOKEN}` has no closing `@`: write {SOURCE_REV_TOKEN}<source>@"
+            ));
+        };
+        let name = &after[..end];
+        match component.sources.get(name) {
+            Some(Source::Git { .. }) => {}
+            Some(_) => {
+                return Err(format!(
+                    "{SOURCE_REV_TOKEN}{name}@: {name} is not a git source, so it has no commit"
+                ));
+            }
+            None => {
+                let known: Vec<&str> = component.sources.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "{SOURCE_REV_TOKEN}{name}@: no source {name}; the sources are {}",
+                    known.join(", ")
+                ));
+            }
+        }
+        let lock_name = format!("{}.{name}", component.name);
+        let Some(Entry::Git { commit, .. }) = lock.get(&lock_name) else {
+            return Err(format!(
+                "{SOURCE_REV_TOKEN}{name}@: {lock_name} is not in the lock as a git source; run `gaia lock`"
+            ));
+        };
+        out.push_str(commit);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// A make or Rust build's variables: each git source's commit
+/// (`GAIA_SOURCE_REV_<NAME>`), then the build's own `env` with its tokens
+/// expanded. An error is at its key, from `table` (`build`, `prefetch`).
+fn build_variables(
+    component: &Component,
+    build: &gaia_describe::Build,
+    lock: &Lock,
+    table: &str,
+) -> Result<Vec<(String, String)>, Error> {
+    let mut vars = source_revs(component, lock);
+    for (name, value) in &build.env {
+        let at = || format!("{table}.env.{name}");
+        if name.starts_with(SOURCE_REV) {
+            return Err(Error::at(
+                &component.file,
+                at(),
+                format!("`{SOURCE_REV}*` is a git source's locked commit, which Gaia sets"),
+            ));
+        }
+        let value = expand_source_revs(component, lock, value)
+            .map_err(|e| Error::at(&component.file, at(), e))?;
+        vars.push((name.clone(), value));
+    }
+    Ok(vars)
+}
+
+/// A Rust build's `env` input: its `settings.env` lines (tokens expanded),
+/// then [`build_variables`] as `NAME=value` lines.
+fn rust_env(
+    component: &Component,
+    build: &gaia_describe::Build,
+    lock: &Lock,
+    table: &str,
+) -> Result<String, Error> {
+    let mut lines = String::new();
+    if let Some(value) = build.settings.get("env") {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string);
+        for line in text.lines() {
+            if line.trim().starts_with(SOURCE_REV) {
+                return Err(Error::at(
+                    &component.file,
+                    format!("{table}.settings.env"),
+                    format!("`{SOURCE_REV}*` is a git source's locked commit, which Gaia sets"),
+                ));
+            }
+        }
+        let text = expand_source_revs(component, lock, &text)
+            .map_err(|e| Error::at(&component.file, format!("{table}.settings.env"), e))?;
+        lines.push_str(&text);
+        if !lines.is_empty() && !lines.ends_with('\n') {
+            lines.push('\n');
+        }
+    }
+    for (name, value) in build_variables(component, build, lock, table)? {
+        if value.contains('\n') {
+            return Err(Error::at(
+                &component.file,
+                format!("{table}.env.{name}"),
+                "a Rust build's variable is one line",
+            ));
+        }
+        lines.push_str(&format!("{name}={value}\n"));
+    }
+    Ok(lines)
+}
+
+/// A node that gives a git source's commit with everything reachable from
+/// it, as a bare repository: `sources.<name>` with `objects = true`.
+fn objects_node(
+    g: &mut Graph<'_>,
+    component: &Component,
+    name: &str,
+    source: &Source,
+    lock: &Lock,
+) -> Result<u32, Error> {
+    let file = &component.file;
+    let key = format!("sources.{name}");
+    let lock_name = format!("{}.{name}", component.name);
+    let Source::Git { url: described, .. } = source else {
+        return Err(Error::at(file, key, "only a git source has objects"));
+    };
+    let Some(Entry::Git { url, commit, .. }) = lock.get(&lock_name) else {
+        return Err(Error::at(
+            file,
+            key,
+            format!("{lock_name} is not in the lock as a git source; lock it first"),
+        ));
+    };
+    let node = g.add(
+        "gaia.source.git-objects",
+        format!("{lock_name}.objects"),
+        file,
+        &key,
+    )?;
+    let s = |v: &str| Lit::Str(v.to_string());
+    // Fetched from where the checkout is: see `source_node`.
+    if gaia_describe::local_git(described).is_some() {
+        g.set(node, "url", s(described));
+    } else {
+        g.set(node, "url", s(url));
+        if let Some(local) = g.git_local.get(url).filter(|l| !l.is_empty()) {
+            let local: Vec<String> = local.iter().map(|p| p.display().to_string()).collect();
+            g.set(node, "local", s(&local.join("\n")));
+        }
+    }
+    g.set(node, "commit", s(commit));
+    Ok(node)
+}
+
 /// A node that gives one source, written in `file` under `sources.<name>`,
 /// pinned by the lock under `lock_name`, and labelled by it.
 fn source_node(
@@ -1034,7 +1492,11 @@ fn source_node(
     };
     let s = |v: &str| Lit::Str(v.to_string());
     let node = match source {
-        Source::Git { subdir, .. } => {
+        Source::Git {
+            subdir,
+            url: described,
+            ..
+        } => {
             let Entry::Git { url, commit, .. } = pinned()? else {
                 return Err(Error::at(
                     file,
@@ -1043,7 +1505,20 @@ fn source_node(
                 ));
             };
             let node = g.add("gaia.source.git", label, file, &key)?;
-            g.set(node, "url", s(url));
+            // A repository on this machine is fetched from where the
+            // description names it (the lock records its place relative
+            // to the lock); a remote from its URL, after any local clones
+            // this machine names for it.
+            if gaia_describe::local_git(described).is_some() {
+                g.set(node, "url", s(described));
+            } else {
+                g.set(node, "url", s(url));
+                if let Some(local) = g.git_local.get(url).filter(|l| !l.is_empty()) {
+                    let local: Vec<String> =
+                        local.iter().map(|p| p.display().to_string()).collect();
+                    g.set(node, "local", s(&local.join("\n")));
+                }
+            }
             g.set(node, "commit", s(commit));
             if let Some(subdir) = subdir {
                 g.set(node, "subdir", s(subdir.as_str()));
@@ -1103,6 +1578,45 @@ fn source_node(
             g.set(node, "digest", s(digest));
             g.set(node, "platform", s(&format!("linux/{arch}")));
             g.set(node, "credentials", s(""));
+            node
+        }
+        Source::Dockerfile {
+            dockerfile,
+            context,
+            args,
+            digest,
+        } => {
+            let Entry::Dockerfile { digest: locked, .. } = pinned()? else {
+                return Err(Error::at(
+                    file,
+                    key,
+                    format!("the lock has {lock_name} as another kind"),
+                ));
+            };
+            // The description's inputs are hashed as it is read; the lock
+            // must be for those inputs, not ones since changed.
+            if locked != digest {
+                return Err(Error::at(
+                    file,
+                    format!("{key}.image"),
+                    format!(
+                        "{lock_name}: the lock records build inputs {locked}, and they are now {digest}; run `gaia lock`"
+                    ),
+                ));
+            }
+            let node = g.add("gaia.source.dockerfile", label, file, &key)?;
+            g.set(
+                node,
+                "dockerfile",
+                s(&dockerfile.path().display().to_string()),
+            );
+            g.set(node, "context", s(&context.path().display().to_string()));
+            g.set(
+                node,
+                "args",
+                s(&serde_json::to_string(args).unwrap_or_default()),
+            );
+            g.set(node, "digest", s(digest));
             node
         }
         Source::Path { path } => {
@@ -1472,7 +1986,16 @@ fn image_recipe(
                         }
                     }
                     if table == "generate.data" {
-                        data_size(g, at, recipe, &group, &stages, &p.stage, &generator.file)?;
+                        let names_size = runs.contains("@data-size@");
+                        data_size(
+                            g,
+                            at,
+                            recipe,
+                            &group,
+                            &stages,
+                            (&p.stage, names_size),
+                            &generator.file,
+                        )?;
                     }
                 }
             } else if let Some(role) = input.strip_prefix("provides.") {
@@ -1678,8 +2201,10 @@ fn image_recipe(
         }
     }
     let mut emitted = BTreeMap::new();
+    let budget = image_budget(g, at, recipe, &group, &stages)?;
     for (output, at) in &group.outputs {
-        let node = stages[&at.stage];
+        let mut node = stages[&at.stage];
+        let mut port_from = at.port.as_str();
         let id = g.nodes[node as usize].id.clone();
         let decl = g.registry.entry(&id).and_then(|e| {
             e.decl
@@ -1706,11 +2231,121 @@ fn image_recipe(
                 format!("the host port {port} is taken by another input or output"),
             ));
         }
+        if let Some((name, check)) = &budget
+            && name == output
+        {
+            g.edge((node, port_from), (*check, "image"));
+            (node, port_from) = (*check, "image");
+        }
         host_ports.insert(port.clone(), ty);
-        g.edge((node, &at.port), (0, &port));
-        emitted.insert(output.clone(), (node, at.port.clone()));
+        g.edge((node, port_from), (0, &port));
+        emitted.insert(output.clone(), (node, port_from.to_string()));
     }
     Ok(emitted)
+}
+
+/// The step that holds the image to its `budget`, and the recipe output it
+/// checks: the recipe's one output of type `gaia:image`, or, of several, the
+/// one no stage takes (an SD image's disk, not the slot inside it). The
+/// step gives the image on unchanged, so the output is the same file; over
+/// budget, it fails, naming the image's size, the budget and the largest
+/// contributors (its partitions, and the components by the files they own
+/// in the root).
+fn image_budget(
+    g: &mut Graph<'_>,
+    at: &ImageIn<'_>,
+    recipe: &gaia_recipe::Recipe,
+    group: &daedalus::layers::graph::GroupDoc,
+    stages: &BTreeMap<String, u32>,
+) -> Result<Option<(String, u32)>, Error> {
+    let (i, image, product_file) = (at.index, at.image, at.product_file);
+    let Some(budget) = &image.budget else {
+        return Ok(None);
+    };
+    let key = format!("images[{i}].budget");
+    let Some(os) = at.os else {
+        return Err(Error::at(
+            product_file,
+            key,
+            format!(
+                "the image {} has no `os`: a budget is checked with the root's files by owner, and this image has no root",
+                image.name
+            ),
+        ));
+    };
+    let taken: Vec<(&str, &str)> = group
+        .connects
+        .iter()
+        .map(|(from, _)| (from.stage.as_str(), from.port.as_str()))
+        .collect();
+    let images: Vec<(&String, bool)> = group
+        .outputs
+        .iter()
+        .filter(|(_, out)| {
+            let id = &g.nodes[stages[&out.stage] as usize].id;
+            g.registry.entry(id).is_some_and(|e| {
+                e.decl.outputs.iter().any(|p| {
+                    p.name == out.port
+                        && matches!(e.port_type(p), TypeRef::Key(k) if k.as_str() == "gaia:image")
+                })
+            })
+        })
+        .map(|(name, out)| {
+            let free = !taken.contains(&(out.stage.as_str(), out.port.as_str()));
+            (name, free)
+        })
+        .collect();
+    // One image: that one, even when a stage also takes it (a boot image
+    // served in a tree). Several: the one no stage takes, the last made.
+    let last: Vec<&String> = match images.as_slice() {
+        [(name, _)] => vec![*name],
+        _ => images
+            .iter()
+            .filter(|(_, free)| *free)
+            .map(|(name, _)| *name)
+            .collect(),
+    };
+    let [output] = last.as_slice() else {
+        let gives = if images.is_empty() {
+            "no image (an output of type `gaia:image`)".to_string()
+        } else if last.is_empty() {
+            format!(
+                "{} images, each taken by another of its stages, so none is the image's last",
+                images.len()
+            )
+        } else {
+            format!(
+                "{} images taken by no stage ({}), and a budget checks one",
+                last.len(),
+                last.iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        return Err(Error::at(
+            product_file,
+            key,
+            format!(
+                "recipe {} gives {gives}: the image {} cannot be held to its budget",
+                recipe.name, image.name
+            ),
+        ));
+    };
+    let node = g.add(
+        "gaia.size.budget",
+        format!("{}.budget", image.name),
+        product_file,
+        &key,
+    )?;
+    g.edge((os.owned, "tree"), (node, "tree"));
+    g.edge((os.owned, "owners"), (node, "owners"));
+    g.set(
+        node,
+        "budget",
+        Lit::Str(serde_json::json!({ "total": budget.0.0 }).to_string()),
+    );
+    Ok(Some(((*output).clone(), node)))
 }
 
 /// The tool that makes each EROFS stage of the image, and the plan's words
@@ -2053,7 +2688,7 @@ fn image_disk(at: &ImageIn<'_>, recipe: &str) -> Result<gaia_types::DiskLayout, 
             table_type,
             bootable: false,
             offset: need.offset.map(|s| s.0),
-            size: need.size.map(|s| s.0),
+            size: need.size.and_then(gaia_describe::PartitionSize::bytes),
             content: None,
         });
     }
@@ -2068,6 +2703,9 @@ struct OsNodes {
     kernel: Option<u32>,
     bootloader: Option<u32>,
     merged: u32,
+    /// The merge itself, before the runtime libraries are removed: its tree
+    /// and the owner of each file in it (`owners`).
+    owned: u32,
     /// The root filesystem without the kernel's image and device trees
     /// under /boot: what a slot holds, whose kernel is read from elsewhere.
     /// The same node as `merged` when nothing is under /boot.
@@ -2111,16 +2749,24 @@ struct OsIn<'a> {
     builders: &'a Builders,
 }
 
-/// The image's OS step, its input trees and host inputs, and the image's
-/// root filesystem: the OS's tree, then each component's layer, merged.
-/// Gives the OS node and the merge node.
-fn image_os(
+/// The front of an image's OS: its plan, the node of the Buildroot tree,
+/// the host plan and the download list (`<image>.os-sources`), which both
+/// take the same trees: the config's and only those the plan reads.
+struct Front {
+    plan: os::OsPlan,
+    from: u32,
+    plan_node: u32,
+    sources: u32,
+    buildroot: gaia_types::BuildrootHost,
+}
+
+fn os_front(
     g: &mut Graph<'_>,
     at: &OsIn<'_>,
     os_inputs: &mut BTreeMap<String, u32>,
     host_ports: &mut BTreeMap<String, String>,
     inputs: &mut BTreeMap<String, HostInput>,
-) -> Result<OsNodes, Error> {
+) -> Result<Front, Error> {
     let product = &at.loaded.product;
     let file = &product.file;
     let i = at.index;
@@ -2132,6 +2778,209 @@ fn image_os(
         .iter()
         .map(|account| account.name.clone())
         .collect();
+    let source = product.sources.get(&at.spec.source).ok_or_else(|| {
+        Error::at(
+            file,
+            format!("{key}.source"),
+            format!("no source named `{}`", at.spec.source),
+        )
+    })?;
+    let lock_name = format!("{}.{}", product.name, at.spec.source);
+    let from = match os_inputs.get(&format!("source:{lock_name}")) {
+        Some(&node) => node,
+        None => {
+            let node = source_node(
+                g,
+                file,
+                &at.spec.source,
+                &lock_name,
+                source,
+                at.lock,
+                at.board,
+            )?;
+            os_inputs.insert(format!("source:{lock_name}"), node);
+            node
+        }
+    };
+    let buildroot = at.setup.buildroot.clone().ok_or_else(|| {
+        Error::at(
+            file,
+            key.clone(),
+            "the image has an OS, and the host gives no Buildroot setup (make, jobs, download directory)",
+        )
+    })?;
+    // The host plan: what the host tools are built with, from the Buildroot
+    // tree, the config and only the input trees the plan reads or needs
+    // (`OsConfig::plan_inputs`). It does not wait for the others, so it starts
+    // when the Buildroot tree is stored, not when the kernel's source is.
+    let mut planned = Vec::new();
+    for (id, what) in [
+        ("gaia.os.buildroot.host-plan", "host-plan"),
+        ("gaia.os.buildroot.sources", "os-sources"),
+    ] {
+        let plan_node = g.add(id, format!("{}.{what}", at.image.name), file, &key)?;
+        let out = g.first_output(from).unwrap_or("tree");
+        g.edge((from, out), (plan_node, "source"));
+        for (k, input_name) in plan.config.plan_inputs().iter().enumerate() {
+            let Some((_, input)) = plan.inputs.iter().find(|(n, _)| n == input_name) else {
+                return Err(Error::at(
+                    file,
+                    key.clone(),
+                    format!(
+                        "the host plan needs the input {input_name}, which the config does not name"
+                    ),
+                ));
+            };
+            let node = os_input_node(g, at, file, &key, input_name, input, os_inputs)?;
+            let out = g.first_output(node).unwrap_or("tree");
+            g.edge((node, out), (plan_node, &format!("inputs{k}")));
+        }
+        host_input(
+            g,
+            host_ports,
+            inputs,
+            &format!("{}.os.host-tools", at.image.name),
+            // The same value as the host tools' step gives this port.
+            HostInput::Os(gaia_types::OsConfig {
+                output: format!("{}.os.host-tools", at.image.name),
+                ..plan.config.clone()
+            }),
+            (plan_node, "os"),
+        )?;
+        host_input(
+            g,
+            host_ports,
+            inputs,
+            "buildroot-host",
+            HostInput::Buildroot(buildroot.clone()),
+            (plan_node, "host"),
+        )?;
+        planned.push(plan_node);
+    }
+    Ok(Front {
+        plan,
+        from,
+        plan_node: planned[0],
+        sources: planned[1],
+        buildroot,
+    })
+}
+
+/// The image's Buildroot downloads, from the lock: a fetch of each file by
+/// its digest (once for the product, however many images lock it), and the
+/// step that checks them against the config's list (`<image>.os-sources`)
+/// and puts them in the download directory. The lock must have them.
+fn locked_downloads(
+    g: &mut Graph<'_>,
+    at: &OsIn<'_>,
+    sources: u32,
+    os_inputs: &mut BTreeMap<String, u32>,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<u32, Error> {
+    let file = &at.loaded.product.file;
+    let key = format!("images[{}].os", at.index);
+    let name = format!("{}.os.downloads", at.image.name);
+    let files = match at.lock.get(&name) {
+        Some(Entry::Downloads { files, .. }) => files,
+        Some(other) => {
+            return Err(Error::at(
+                file,
+                key,
+                format!("the lock has {name} as a {}, not downloads", other.kind()),
+            ));
+        }
+        None => {
+            return Err(Error::at(
+                file,
+                key,
+                format!(
+                    "{name} is not in the lock; run `gaia lock {}`, which asks Buildroot what the image downloads and records each file",
+                    file.display()
+                ),
+            ));
+        }
+    };
+    let fill = g.add(
+        "gaia.os.buildroot.locked-downloads",
+        format!("{}.os-downloads", at.image.name),
+        file,
+        &key,
+    )?;
+    g.edge((sources, "sources"), (fill, "sources"));
+    g.set(fill, "entry", Lit::Str(name.clone()));
+    let mut lines = String::new();
+    for (k, locked) in files.iter().enumerate() {
+        lines.push_str(&format!("{} {}\n", locked.path, locked.digest));
+        let id = format!("download:{} {}", locked.path, locked.digest);
+        let node = match os_inputs.get(&id) {
+            Some(&node) => node,
+            None => {
+                let (first, rest) = locked.urls.split_first().ok_or_else(|| {
+                    Error::at(file, &key, format!("{name}: {} has no URL", locked.path))
+                })?;
+                let label = if os_inputs
+                    .keys()
+                    .any(|k| k.starts_with(&format!("download:{} ", locked.path)))
+                {
+                    format!("buildroot-dl.{}@{}", locked.path, &locked.digest[7..19])
+                } else {
+                    format!("buildroot-dl.{}", locked.path)
+                };
+                let node = g.add("gaia.source.download", label, file, &key)?;
+                g.set(node, "url", Lit::Str(first.clone()));
+                g.set(node, "digest", Lit::Str(locked.digest.clone()));
+                g.set(node, "kind", Lit::Str("archive".into()));
+                if !rest.is_empty() {
+                    g.set(node, "mirrors", Lit::Str(rest.join("\n")));
+                }
+                os_inputs.insert(id, node);
+                node
+            }
+        };
+        g.edge((node, "file"), (fill, &format!("fetched{k}")));
+    }
+    g.set(fill, "files", Lit::Str(lines));
+    let buildroot = at.setup.buildroot.clone().ok_or_else(|| {
+        Error::at(
+            file,
+            &key,
+            "the host gives no Buildroot setup (download directory)",
+        )
+    })?;
+    host_input(
+        g,
+        host_ports,
+        inputs,
+        "buildroot-host",
+        HostInput::Buildroot(buildroot),
+        (fill, "host"),
+    )?;
+    Ok(fill)
+}
+
+/// The image's OS step, its input trees and host inputs, and the image's
+/// root filesystem: the OS's tree, then each component's layer, merged.
+/// Gives the OS node and the merge node.
+fn image_os(
+    g: &mut Graph<'_>,
+    at: &OsIn<'_>,
+    os_inputs: &mut BTreeMap<String, u32>,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<OsNodes, Error> {
+    let Front {
+        plan,
+        from,
+        plan_node,
+        sources,
+        buildroot,
+    } = os_front(g, at, os_inputs, host_ports, inputs)?;
+    let downloads = locked_downloads(g, at, sources, os_inputs, host_ports, inputs)?;
+    g.notes.extend(os::way_in(&at.image.name, &plan.config));
+    let file = &at.loaded.product.file;
+    let i = at.index;
+    let key = format!("images[{i}].os");
     let mut parts = os::split(&plan, at.board);
     // A component's kernel contract is checked in the kernel's build, with
     // the board's storage drivers and the kind of image the board takes.
@@ -2208,79 +3057,6 @@ fn image_os(
             },
         );
     }
-    let source = product.sources.get(&at.spec.source).ok_or_else(|| {
-        Error::at(
-            file,
-            format!("{key}.source"),
-            format!("no source named `{}`", at.spec.source),
-        )
-    })?;
-    let lock_name = format!("{}.{}", product.name, at.spec.source);
-    let from = match os_inputs.get(&format!("source:{lock_name}")) {
-        Some(&node) => node,
-        None => {
-            let node = source_node(
-                g,
-                file,
-                &at.spec.source,
-                &lock_name,
-                source,
-                at.lock,
-                at.board,
-            )?;
-            os_inputs.insert(format!("source:{lock_name}"), node);
-            node
-        }
-    };
-    let buildroot = at.setup.buildroot.clone().ok_or_else(|| {
-        Error::at(
-            file,
-            key.clone(),
-            "the image has an OS, and the host gives no Buildroot setup (make, jobs, download directory)",
-        )
-    })?;
-    // The host plan: what the host tools are built with, from the Buildroot
-    // tree, the config and only the input trees the plan reads or needs
-    // (`OsConfig::plan_inputs`). It does not wait for the others, so it starts
-    // when the Buildroot tree is stored, not when the kernel's source is.
-    let plan_node = g.add(
-        "gaia.os.buildroot.host-plan",
-        format!("{}.host-plan", at.image.name),
-        file,
-        &key,
-    )?;
-    let out = g.first_output(from).unwrap_or("tree");
-    g.edge((from, out), (plan_node, "source"));
-    for (k, input_name) in plan.config.plan_inputs().iter().enumerate() {
-        let Some((_, input)) = plan.inputs.iter().find(|(n, _)| n == input_name) else {
-            return Err(Error::at(
-                file,
-                key.clone(),
-                format!(
-                    "the host plan needs the input {input_name}, which the config does not name"
-                ),
-            ));
-        };
-        let node = os_input_node(g, at, file, &key, input_name, input, os_inputs)?;
-        let out = g.first_output(node).unwrap_or("tree");
-        g.edge((node, out), (plan_node, &format!("inputs{k}")));
-    }
-    host_input(
-        g,
-        host_ports,
-        inputs,
-        &format!("{}.os.host-tools", at.image.name),
-        HostInput::Os(plan.config.clone()),
-        (plan_node, "os"),
-    )?;
-    host_input(
-        g,
-        host_ports,
-        inputs,
-        "buildroot-host",
-        HostInput::Buildroot(buildroot.clone()),
-        (plan_node, "host"),
-    )?;
     // One build per part: `<image>.os` is the root filesystem's,
     // `<image>.kernel` and `<image>.bootloader` the board's.
     // `only`: the inputs the build is given, by name (the host tools take
@@ -2289,11 +3065,14 @@ fn image_os(
                     id: &str,
                     what: &str,
                     port: String,
-                    plan: os::OsPlan,
+                    mut plan: os::OsPlan,
                     only: Option<Vec<String>>,
                     host_ports: &mut BTreeMap<String, String>,
                     inputs: &mut BTreeMap<String, HostInput>|
      -> Result<u32, Error> {
+        // The output's name, which its last build is recorded under: a
+        // build that starts from nothing says why against it.
+        plan.config.output.clone_from(&port);
         let os = g.add(id, format!("{}.{what}", at.image.name), file, &key)?;
         let out = g.first_output(from).unwrap_or("tree");
         g.edge((from, out), (os, "source"));
@@ -2350,6 +3129,7 @@ fn image_os(
         inputs,
     )?;
     g.edge((plan_node, "plan"), (tools, "plan"));
+    g.edge((downloads, "downloads"), (tools, "downloads"));
     g.host_tools.insert(name.to_string(), tools);
     let os = step(
         g,
@@ -2362,6 +3142,7 @@ fn image_os(
         inputs,
     )?;
     g.edge((tools, "seed"), (os, "seed"));
+    g.edge((downloads, "downloads"), (os, "downloads"));
     let kernel = match parts.kernel {
         Some(plan) => {
             let node = step(
@@ -2375,6 +3156,7 @@ fn image_os(
                 inputs,
             )?;
             g.edge((tools, "seed"), (node, "seed"));
+            g.edge((downloads, "downloads"), (node, "downloads"));
             Some(node)
         }
         None => None,
@@ -2392,6 +3174,7 @@ fn image_os(
                 inputs,
             )?;
             g.edge((tools, "seed"), (node, "seed"));
+            g.edge((downloads, "downloads"), (node, "downloads"));
             Some(node)
         }
         None => None,
@@ -2645,6 +3428,7 @@ fn image_os(
     // The root without the toolchain runtime libraries nothing in it links,
     // and the libraries the product names under the same rule: what the
     // recipe is given as `build` and `system`.
+    let owned = merge;
     let (extra, keep) = runtime_lists(at.image, file, i)?;
     let pruned = |g: &mut Graph<'_>, from: u32, name: &str| -> Result<u32, Error> {
         let node = g.add(
@@ -2706,6 +3490,7 @@ fn image_os(
         kernel,
         bootloader,
         merged: merge,
+        owned,
         system,
         initramfs,
     })
@@ -2754,6 +3539,61 @@ fn runtime_lists(
 }
 
 /// Whether the component's build is an out-of-tree kernel module.
+/// The first thing `component` states that its place in an image (`list`:
+/// `components`, `data` or `initramfs`) would drop without a word, by its
+/// key, and why. In `components` with an OS everything is taken: installs,
+/// fragments, accounts and services go into the OS's root filesystem, a
+/// kernel contract and a kernel module go to its kernel, a generator runs
+/// for it. With no OS, only the build output reaches the recipe. `data`
+/// takes the build output alone. `initramfs` takes installs and a
+/// generator (accounts, services and fragments are refused when the
+/// product is read, a kernel module where the builds are made), and no
+/// kernel contract.
+fn unplaced(component: &Component, list: &str, os: bool) -> Option<(String, &'static str)> {
+    const INSTALL: &str = "install entries are placed into an OS's root filesystem or an initramfs, and this image takes neither from it";
+    const FRAGMENTS: &str = "fragments are assembled into a file of an OS's root filesystem";
+    const ACCOUNTS: &str = "users, groups and services are written into an OS's root filesystem";
+    const CONTRACT: &str = "a kernel contract is checked in an OS's kernel build, for the components under `components`";
+    const GENERATE: &str = "a [generate] tool runs for an OS's root filesystem or an initramfs";
+    const MODULE: &str = "a kernel module is built with an OS's kernel";
+    let contract = component
+        .requires
+        .as_ref()
+        .is_some_and(|r| r.kernel_contract.is_some());
+    if list == "initramfs" {
+        return contract.then(|| ("requires.kernel_contract".to_string(), CONTRACT));
+    }
+    if list == "components" && os {
+        return None;
+    }
+    let first = |what: &str, n: usize| (n > 0).then(|| format!("{what}[0]"));
+    if let Some(key) = first("install", component.install.len()) {
+        return Some((key, INSTALL));
+    }
+    if let Some(key) = first("fragments", component.fragments.len()) {
+        return Some((key, FRAGMENTS));
+    }
+    for (what, n) in [
+        ("users", component.users.len()),
+        ("groups", component.groups.len()),
+        ("services", component.services.len()),
+    ] {
+        if let Some(key) = first(what, n) {
+            return Some((key, ACCOUNTS));
+        }
+    }
+    if contract {
+        return Some(("requires.kernel_contract".into(), CONTRACT));
+    }
+    if component.generate.is_some() {
+        return Some(("generate".into(), GENERATE));
+    }
+    if is_kernel_module(component) && list == "components" {
+        return Some(("build".into(), MODULE));
+    }
+    None
+}
+
 fn is_kernel_module(component: &Component) -> bool {
     component
         .build
@@ -2915,6 +3755,9 @@ fn generate_node(g: &mut Graph<'_>, at: &OsIn<'_>, component: &Component) -> Res
         builder: "rust".into(),
         source: generate.tool.source.clone(),
         settings,
+        env: BTreeMap::new(),
+        outputs: Vec::new(),
+        network: false,
     };
     let tool = component_build(
         g,
@@ -3139,14 +3982,17 @@ fn generate_node(g: &mut Graph<'_>, at: &OsIn<'_>, component: &Component) -> Res
 /// the recipe makes an ext4 of, put in a partition by name, is for the
 /// board's partition of that name. Its size, which the board must give, is
 /// the run's `@data-size@` and the ext4's size, so the two cannot differ.
-#[allow(clippy::too_many_arguments)]
+/// Or the board says `size = "fit"`: the ext4 is the smallest that holds
+/// the tree, plus the board's `margin`, and the run's `@data-size@` is the
+/// board's `max`, the most the partition may be. `stage` is the data stage
+/// and whether its runs name `@data-size@`.
 fn data_size(
     g: &mut Graph<'_>,
     at: &ImageIn<'_>,
     recipe: &gaia_recipe::Recipe,
     group: &daedalus::layers::graph::GroupDoc,
     stages: &BTreeMap<String, u32>,
-    stage: &str,
+    (stage, names_size): (&str, bool),
     generator_file: &Path,
 ) -> Result<(), Error> {
     let fed = |from_stage: &str, from_port: &str, to_id: &str, to_ports: &[&str]| {
@@ -3184,7 +4030,64 @@ fn data_size(
             ),
         ));
     };
-    let Some(size) = need.size.as_ref().map(|s| s.0.0) else {
+    let ext4_node = stages[&ext4];
+    if need.size == Some(gaia_describe::PartitionSize::Fit) {
+        if let Some(Lit::Int(given)) = g.nodes[ext4_node as usize].consts.get("size")
+            && *given != 0
+        {
+            return Err(Error::at(
+                &recipe.file,
+                format!("stages.{ext4}"),
+                format!(
+                    "the data filesystem is given size {given}, and its partition '{name}' is sized from its contents in the board's layout (`size = \"fit\"`)"
+                ),
+            ));
+        }
+        if let Some(Lit::Int(given)) = g.nodes[ext4_node as usize].consts.get("margin")
+            && *given != 0
+        {
+            return Err(Error::at(
+                &recipe.file,
+                format!("stages.{ext4}"),
+                format!(
+                    "the data filesystem is given margin {given}, and its partition '{name}' is sized from its contents in the board's layout: the board's `margin` is the one used"
+                ),
+            ));
+        }
+        let to_int = |size: Option<gaia_describe::SizeText>, field: &str| {
+            i64::try_from(size.map_or(0, |s| s.0.0)).map_err(|_| {
+                Error::at(
+                    &board.file,
+                    "partitions",
+                    format!("partition '{name}': {field} is too large"),
+                )
+            })
+        };
+        let margin = to_int(need.margin, "margin")?;
+        let max = to_int(need.max, "max")?;
+        if names_size && max == 0 {
+            return Err(Error::at(
+                &board.file,
+                "partitions",
+                format!(
+                    "partition '{name}' is sized from its contents, and {} names @data-size@ in its [generate.data]: give the partition a `max`, the most it may be, which is what @data-size@ is then",
+                    generator_file.display()
+                ),
+            ));
+        }
+        g.set(ext4_node, "fit", Lit::Bool(true));
+        g.set(ext4_node, "margin", Lit::Int(margin));
+        if max != 0 {
+            g.set(ext4_node, "max", Lit::Int(max));
+            g.set(stages[stage], "data_size", Lit::Int(max));
+        }
+        return Ok(());
+    }
+    let Some(size) = need
+        .size
+        .and_then(gaia_describe::PartitionSize::bytes)
+        .map(|s| s.0)
+    else {
         return Err(Error::at(
             &board.file,
             "partitions",
@@ -3201,7 +4104,6 @@ fn data_size(
             format!("partition '{name}': size {size} is too large"),
         )
     })?;
-    let ext4_node = stages[&ext4];
     if let Some(Lit::Int(given)) = g.nodes[ext4_node as usize].consts.get("size")
         && *given != 0
         && *given != size
@@ -3225,7 +4127,7 @@ fn runs_json(runs: &gaia_describe::GenerateImage) -> String {
         "fit": runs.fit,
         "args": runs.args,
         "verify": runs.verify,
-        "key_args": runs.key_args,
+        "signature": runs.signature,
         "verify_key_args": runs.verify_key_args,
         "tools": runs
             .tools
@@ -3609,6 +4511,40 @@ fn os_input_node(
                 }
             }
         }
+        InputFrom::Overlaid {
+            base,
+            overlay,
+            path,
+            keep,
+            note,
+        } => {
+            let once = format!("overlaid:{name}");
+            match os_inputs.get(&once) {
+                Some(&node) => (once, node),
+                None => {
+                    let (base_name, base_from) = &**base;
+                    let base_node =
+                        os_input_node(g, at, file, key, base_name, base_from, os_inputs)?;
+                    let (overlay_name, overlay_from) = &**overlay;
+                    let overlay_node =
+                        os_input_node(g, at, file, key, overlay_name, overlay_from, os_inputs)?;
+                    let node = g.add(
+                        "gaia.source.overlay",
+                        format!("{}.os.{name}", at.image.name),
+                        file,
+                        key,
+                    )?;
+                    let out = g.first_output(base_node).unwrap_or("tree");
+                    g.edge((base_node, out), (node, "source"));
+                    let out = g.first_output(overlay_node).unwrap_or("tree");
+                    g.edge((overlay_node, out), (node, "overlay"));
+                    g.set(node, "path", Lit::Str(path.clone()));
+                    g.set(node, "keep", Lit::Str(keep.clone()));
+                    g.notes.push(note.clone());
+                    (once, node)
+                }
+            }
+        }
         InputFrom::Source {
             file: described,
             name: source_name,
@@ -3679,6 +4615,26 @@ fn os_input_node(
                                 .into_owned(),
                         ),
                     );
+                    (once, node)
+                }
+            }
+        }
+        InputFrom::Text {
+            name: file_name,
+            text,
+        } => {
+            let once = format!("text:{file_name}");
+            match os_inputs.get(&once) {
+                Some(&node) => (once, node),
+                None => {
+                    let node = g.add(
+                        "gaia.source.text",
+                        format!("{}.os.{name}", at.image.name),
+                        file,
+                        key,
+                    )?;
+                    g.set(node, "text", Lit::Str((*text).to_string()));
+                    g.set(node, "name", Lit::Str((*file_name).to_string()));
                     (once, node)
                 }
             }

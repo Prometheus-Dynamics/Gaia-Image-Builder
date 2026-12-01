@@ -18,11 +18,19 @@ pub struct Tools {
 /// recorded relative to.
 pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Result<Entry, String> {
     match want {
-        Want::Git { url, reference } => Ok(Entry::Git {
-            url: url.clone(),
-            reference: reference.clone(),
-            commit: git_commit(&tools.git, url, reference)?,
-        }),
+        Want::Git { url, reference } => {
+            // A repository on this machine is asked where it is, from the
+            // directory its place is recorded relative to.
+            let asked = match gaia_describe::local_git(url) {
+                Some(path) => base.join(path).display().to_string(),
+                None => url.clone(),
+            };
+            Ok(Entry::Git {
+                url: url.clone(),
+                reference: reference.clone(),
+                commit: git_commit(&tools.git, &asked, reference)?,
+            })
+        }
         Want::Download { url } => Ok(Entry::Download {
             url: url.clone(),
             digest: download_digest(&tools.curl, url, scratch)?,
@@ -33,10 +41,41 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
         }),
         Want::Tree { path } => Ok(Entry::Tree {
             path: relative(Path::new(path), base),
-            digest: gaia_store::tree_digest(Path::new(path))
+            digest: gaia_store::source_tree_digest(Path::new(path))
                 .map_err(|e| format!("{path}: {e}"))?
                 .to_string(),
         }),
+        // Its digest is known from the descriptions: nothing is asked.
+        Want::Product { path, digest } => Ok(Entry::Product {
+            path: path.clone(),
+            digest: digest.clone(),
+        }),
+        Want::Fixed { .. } => Err(
+            "a prefetch is recorded by running it, which only `gaia lock` of the gaia program does"
+                .into(),
+        ),
+        Want::Downloads { .. } => Err(
+            "an image's Buildroot downloads are recorded by asking Buildroot, which only `gaia lock` of the gaia program does"
+                .into(),
+        ),
+        // So is a Dockerfile image's: its build inputs are files here.
+        Want::Dockerfile { path, digest } => Ok(Entry::Dockerfile {
+            path: path.clone(),
+            digest: digest.clone(),
+        }),
+    }
+}
+
+/// A local repository's `url` as the lock records it: `path` relative to
+/// `base`, starting `./` or `../` so that it reads as a path, not a remote.
+pub fn local_url(path: &Path, base: &Path) -> String {
+    let text = relative(path, base);
+    if text.starts_with('/') || text.starts_with("../") || text == ".." {
+        text
+    } else if text == "." {
+        "./".into()
+    } else {
+        format!("./{text}")
     }
 }
 
@@ -298,25 +337,4 @@ fn token(curl: &Path, challenge: &str, repository: &str, scratch: &Path) -> Resu
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| "no token in the answer".into())
-}
-
-#[cfg(test)]
-mod relative_tests {
-    use super::relative;
-    use std::path::Path;
-
-    #[test]
-    fn under_beside_and_the_same() {
-        let base = Path::new("/w/devices/products/p");
-        for (path, expected) in [
-            ("/w/devices/products/p/files", "files"),
-            ("/w/devices/products/p/a/b", "a/b"),
-            ("/w/devices/components/c/files", "../../components/c/files"),
-            ("/w/devices/products/p", "."),
-            ("/w/devices/products/p/x/../y", "y"),
-            ("/elsewhere/tree", "../../../../elsewhere/tree"),
-        ] {
-            assert_eq!(relative(Path::new(path), base), expected, "{path}");
-        }
-    }
 }

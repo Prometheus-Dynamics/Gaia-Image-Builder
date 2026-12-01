@@ -67,7 +67,9 @@
 //!   is lost if the mirror lacks a file. Each download is checked against the
 //!   hash Buildroot has for it, when there is one; a package with no hash
 //!   file is not checked, so a mirror of such a package is trusted as much as
-//!   the site it copies. Default: none.
+//!   the site it copies. Default: none. Not used by a step given its
+//!   `downloads` from the lock: that step's files are all in place, and
+//!   Buildroot fetches nothing (see `docs/buildroot-downloads.md`).
 //! - The compiler cache: `buildroot-ccache` beside the store's objects
 //!   (`BR2_CCACHE_DIR`), shared by every build of the store, bounded to
 //!   `CCACHE_MAX_SIZE`. Off by default (a build from nothing only pays for
@@ -84,6 +86,7 @@ mod dev;
 mod dlpool;
 mod dtnames;
 mod host;
+pub mod interrupted;
 mod jobs;
 mod kbuild;
 mod out;
@@ -93,6 +96,10 @@ mod place;
 mod pool;
 mod ppd;
 mod progress;
+pub mod rebuild;
+pub mod records;
+mod resume;
+mod sources;
 mod times;
 mod tools;
 pub mod ubootnames;
@@ -101,7 +108,7 @@ use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, Digest, ErrorKind, KeyBuilder, Step, StepError, Store, Stream, Tool, Work};
 use gaia_types::{Artifact, ArtifactKind, Tree};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -148,6 +155,7 @@ const OUTPUTS: [(&str, &str); 10] = [
 
 pub use gaia_types::{BuildrootHost, ConfigFragment, OsConfig};
 pub use host::{build_host, build_plan, host_goals, os_buildroot_host, os_buildroot_host_plan};
+pub use sources::{Listed, downloads, os_buildroot_sources};
 
 /// The node's outputs, in port order.
 pub type Outputs = (
@@ -166,10 +174,10 @@ pub type Outputs = (
 /// and gives its root filesystem and the artifacts described in the module
 /// docs, in that order.
 // The nine outputs are one tuple: the node macro reads it as the output ports.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 #[node(
     id = "gaia.os.buildroot",
-    inputs(store, source, os, inputs, seed, host),
+    inputs(store, source, os, inputs, seed, host, downloads),
     outputs(
         rootfs,
         kernel,
@@ -189,6 +197,7 @@ pub fn os_buildroot(
     inputs: FanIn<'_, Tree>,
     seed: Tree,
     host: &BuildrootHost,
+    downloads: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<
     (
@@ -205,7 +214,17 @@ pub fn os_buildroot(
     StepError,
 > {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    build_os(store, source, os, &inputs, &seed, host, cx)
+    let host = locked(host, downloads);
+    build_os(store, source, os, &inputs, &seed, &host, cx)
+}
+
+/// `host` for a step whose downloads the lock put in place (`downloads`
+/// given): Buildroot fetches nothing.
+pub(crate) fn locked(host: &BuildrootHost, downloads: Option<&Artifact>) -> BuildrootHost {
+    BuildrootHost {
+        locked: host.locked || downloads.is_some(),
+        ..host.clone()
+    }
 }
 
 /// What a Buildroot run is given, worked out from the config and the input
@@ -542,7 +561,7 @@ pub fn build_os(
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |why: String| StepError::body(NAME, why);
     let mut prepared = prepare(&store, &source, config, inputs, host).map_err(fail)?;
-    let mode = patches::mode_from_env().map_err(fail)?;
+    let mode = patches::mode_of(host).map_err(fail)?;
     patches::apply_to(&store, cx, &mut prepared, mode)?;
     let (seed_dir, seed_digest) = in_store(&store, seed, "the host tools").map_err(fail)?;
     let key = step_key(&prepared, config, host, seed_digest);
@@ -559,6 +578,18 @@ pub fn build_os(
         Some((PathBuf::from(&host.dev_reuse), identity))
     };
     let key = key.finish();
+    let current = built(&prepared, config, host, seed_digest, &key);
+    let record = rebuild::record_path(store.root(), NAME, &config.output, &current);
+    let why = Why {
+        output: &config.output,
+        lines: rebuild::explain(rebuild::read(&record).as_ref(), &current),
+        // A dev build keeps its own directory (see `dev`).
+        kept: warm
+            .is_none()
+            .then(|| resume::Kept::new(store.root(), &record, &key)),
+        ram_root: gaia_store::ram_root(store.root(), Path::new(gaia_store::SHM)),
+        used: std::cell::RefCell::new(None),
+    };
     if warm.is_some() {
         take_clean(
             &store,
@@ -578,16 +609,23 @@ pub fn build_os(
             .ram_work(WORK_BYTES)
             .ram_floor(plant)
             .look_up_or_make(&outputs, |work| {
-                build(work, &prepared, &seed_dir, host, None)
+                build(work, &prepared, &seed_dir, host, None, &why)
             })?,
         // On the store's own disk: the warm directory is there, and the
         // outputs are copied out of it.
         Some((root, identity)) => step.look_up_or_make(&outputs, |work| {
             let warm = dev::Warm::open(root, identity)
                 .map_err(|e| StepError::body(NAME, format!("the dev build's directory: {e}")))?;
-            build(work, &prepared, &seed_dir, host, Some(&warm))
+            build(work, &prepared, &seed_dir, host, Some(&warm), &why)
         })?,
     };
+    // This build is now the one a later build of the output is compared with.
+    if let Err(error) = rebuild::write(&record, &current) {
+        eprintln!(
+            "{NAME}: note: the record of this build ({}): {error}",
+            record.display()
+        );
+    }
     // Read back on a hit too: the entries are part of what the step made.
     let listed = fs::read(store.path(&made.outputs["rootfs-entries"]))
         .map_err(|e| StepError::body(NAME, format!("the root filesystem's entries: {e}")))?;
@@ -615,6 +653,78 @@ pub fn build_os(
         tree("kernel-build"),
         tree("toolchain"),
     ))
+}
+
+/// What an OS build is made from, for the record of its output's last
+/// build (see `rebuild`): the parts of its key a person changes, by kind.
+fn built(
+    prepared: &Prepared,
+    config: &OsConfig,
+    host: &BuildrootHost,
+    seed: Digest,
+    key: &gaia_step::StepKey,
+) -> rebuild::Built {
+    let mut toolchain = BTreeMap::from([
+        ("host tools".to_string(), seed.hex()),
+        ("make".to_string(), host.make.clone()),
+    ]);
+    for fragment in &prepared.defaults {
+        toolchain.insert(format!("defaults.{}", fragment.name), fragment.text.clone());
+    }
+    let mut sources = BTreeMap::from([
+        ("Buildroot source".to_string(), prepared.src_digest.hex()),
+        (
+            "Gaia's Buildroot patches".to_string(),
+            prepared.patch_key.clone().unwrap_or_else(|| "on".into()),
+        ),
+    ]);
+    for (name, _, digest) in &prepared.dirs {
+        sources.insert(format!("input.{name}"), digest.hex());
+    }
+    for o in &config.overrides {
+        sources.insert(format!("override.{}", o.package), o.input.clone());
+    }
+    if !config.externals.is_empty() {
+        sources.insert("externals".into(), config.externals.join(" "));
+    }
+    let mut kept = BTreeMap::from([(
+        "build".to_string(),
+        if host.dev_reuse.is_empty() {
+            "clean"
+        } else {
+            "dev-reuse"
+        }
+        .to_string(),
+    )]);
+    if !config.removed_accounts.is_empty() {
+        kept.insert("removed-accounts".into(), config.removed_accounts.join(" "));
+    }
+    for contract in &config.kernel_contracts {
+        kept.insert(
+            format!("kernel-contract.{}", contract.input),
+            format!("{} {}", contract.path, contract.kind),
+        );
+    }
+    rebuild::Built {
+        key: key.0.hex(),
+        fragments: config.fragments.clone(),
+        config: kept,
+        toolchain,
+        sources,
+    }
+}
+
+/// Why a build that misses starts from nothing, said when it does, and
+/// where its make may be kept to resume (see `resume`).
+pub(crate) struct Why<'a> {
+    pub output: &'a str,
+    pub lines: Vec<String>,
+    /// The kept make directory of this key; `None` for a dev build.
+    pub kept: Option<resume::Kept>,
+    /// The store's RAM work directories: a make there is not kept.
+    pub ram_root: PathBuf,
+    /// The make directory the build used, once it has chosen one.
+    pub used: std::cell::RefCell<Option<PathBuf>>,
 }
 
 /// A dev build of inputs a clean build has made takes the clean build's
@@ -826,8 +936,11 @@ fn build(
     seed: &Path,
     host: &BuildrootHost,
     warm: Option<&dev::Warm>,
+    why: &Why<'_>,
 ) -> Result<(), StepError> {
-    let out = match warm {
+    // The make's directory: the dev build's, else the one `build_steps`
+    // chooses (kept on disk, or the work directory's in RAM).
+    let mut out = match warm {
         Some(warm) => warm.out(),
         None => work.dir().join("out"),
     };
@@ -835,12 +948,25 @@ fn build(
     let sampler = crate::jobs::sample(&host.make, usize::try_from(host.jobs).unwrap_or(usize::MAX));
     let label = part_label(prepared);
     let result = in_slot(NAME, work, host, label, |work, slot| {
-        build_steps(work, prepared, seed, host, warm, slot)
+        build_steps(work, prepared, seed, host, warm, slot, why)
     });
     if let Some(sampler) = sampler {
         work.detail(crate::jobs::SAMPLE_DETAIL, sampler.finish());
     }
+    if let Some(used) = why.used.take() {
+        out = used;
+    }
     times::record(work, &out, host.jobs);
+    if result.is_ok()
+        && let Some(kept) = &why.kept
+    {
+        kept.done().map_err(|e| {
+            StepError::body(
+                NAME,
+                format!("the kept make directory, removed after the build: {e}"),
+            )
+        })?;
+    }
     result
 }
 
@@ -851,6 +977,7 @@ fn build_steps(
     host: &BuildrootHost,
     warm: Option<&dev::Warm>,
     slot: &jobs::Slot<'_>,
+    why: &Why<'_>,
 ) -> Result<(), StepError> {
     let fail = |why: String| StepError::body(NAME, why);
     let io_fail = |what: &'static str| {
@@ -860,12 +987,28 @@ fn build_steps(
     let dir = work.dir().to_path_buf();
     let (out, resolved, manifest) = match warm {
         None => {
-            let out = dir.join("out");
-            let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
+            let kept_fail = io_fail("the kept make directory");
+            let (out, start) = match &why.kept {
+                Some(kept) => {
+                    kept.begin().map_err(kept_fail)?;
+                    kept.start(&dir, &why.ram_root).map_err(kept_fail)?
+                }
+                None => (dir.join("out"), resume::Start::Fresh { lost_in_ram: false }),
+            };
+            why.used.replace(Some(out.clone()));
+            rebuild::announce(work, NAME, why.output, &resume::lines(&start, &why.lines));
+            let resolved = match start {
+                resume::Start::Resumed { resolved, .. } => resolved,
+                resume::Start::Fresh { .. } => {
+                    let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
+                    resume::configured(&out, &resolved).map_err(kept_fail)?;
+                    resolved
+                }
+            };
             (out, resolved, None)
         }
         Some(warm) => {
-            let (resolved, manifest) = warm_out(work, prepared, seed, host, slot, warm)?;
+            let (resolved, manifest) = warm_out(work, prepared, seed, host, slot, warm, why)?;
             (warm.out(), resolved, Some(manifest))
         }
     };
@@ -989,7 +1132,15 @@ fn build_steps(
             set.insert(name.to_string());
         }
     });
+    // A make killed here leaves its marker: the next build of these inputs
+    // redoes the packages it was in (see `resume`). One that exits on its
+    // own takes it away.
+    interrupted::start(&out).map_err(io_fail("the make's marker"))?;
     let made = work.run(&build);
+    interrupted::finish(&out).map_err(io_fail("the make's marker"))?;
+    if made.is_ok() {
+        resume::unmark(&out).map_err(io_fail("the make's marker"))?;
+    }
     pool::record(work, &jobs);
     let made = dlpool::after(NAME, work, src, host, &mismatches, made);
     // The planted host tools are links every seeded package shares: one
@@ -1201,6 +1352,7 @@ fn warm_out(
     host: &BuildrootHost,
     slot: &jobs::Slot<'_>,
     warm: &dev::Warm,
+    clean_why: &Why<'_>,
 ) -> Result<(String, dev::Manifest), StepError> {
     let fail = |why: String| StepError::body(NAME, why);
     let io_fail = |what: &'static str| {
@@ -1272,6 +1424,12 @@ fn warm_out(
     let dev::Reuse::Clean(why) = reuse else {
         unreachable!("a kept directory returned above")
     };
+    rebuild::announce(
+        work,
+        NAME,
+        clean_why.output,
+        &rebuild::forced(&why, &clean_why.lines),
+    );
     warm.clear().map_err(io_fail("the dev build's directory"))?;
     let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
     let info = host::captured(work, make_tool(host, src, &out, vars, &["show-info"], slot))?;
@@ -1394,7 +1552,16 @@ fn arguments(
     if !host.ccache_dir.is_empty() {
         args.push(format!("BR2_CCACHE_DIR={}", host.ccache_dir));
     }
-    if !host.mirror.is_empty() {
+    if host.locked {
+        // Every file is in the download directory, from the lock: a site
+        // that has nothing, and only it, so a file the lock lacks fails
+        // the make here instead of being fetched from anywhere.
+        args.push(format!(
+            "BR2_PRIMARY_SITE=file://{}/.gaia-locked-only",
+            host.download_dir
+        ));
+        args.push("BR2_PRIMARY_SITE_ONLY=y".into());
+    } else if !host.mirror.is_empty() {
         args.push(format!("BR2_PRIMARY_SITE={}", host.mirror));
     }
     args.extend(vars.iter().cloned());
@@ -1470,10 +1637,11 @@ const JOBSERVER_WHY: &str =
     "make could not use the build's job pool and would run one job at a time";
 
 /// The node, for a registry.
-pub const NODES: [&NodeRecord; 3] = [
+pub const NODES: [&NodeRecord; 4] = [
     &OS_BUILDROOT_NODE,
     &host::OS_BUILDROOT_HOST_PLAN_NODE,
     &host::OS_BUILDROOT_HOST_NODE,
+    &sources::OS_BUILDROOT_SOURCES_NODE,
 ];
 
 /// A `Prepared` for the key and merge tests: the source and no input trees,
@@ -1580,6 +1748,7 @@ mod toolchain_tests {
         };
         let identity = |fragments: Vec<ConfigFragment>| {
             let config = OsConfig {
+                output: String::new(),
                 fragments,
                 ..OsConfig::default()
             };
@@ -1628,6 +1797,8 @@ mod toolchain_tests {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: String::new(),
+            locked: false,
+            patches: String::new(),
             ccache_dir: String::new(),
             mirror: String::new(),
         }
@@ -1726,6 +1897,8 @@ mod bound_tests {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: String::new(),
+            locked: false,
+            patches: String::new(),
         }
     }
 
@@ -1746,6 +1919,28 @@ mod bound_tests {
         // it off is never given.
         assert!(set.iter().all(|arg| !arg.contains("PRIMARY_SITE_ONLY")));
         assert_eq!(set.last().map(String::as_str), Some("all"));
+    }
+
+    /// A step whose downloads the lock put in place is given one site with
+    /// nothing in it, and only it: the mirror is not used, and a file the
+    /// lock lacks fails the make instead of being fetched.
+    #[test]
+    fn a_locked_step_gives_buildroot_no_site_to_fetch_from() {
+        let mut host = host(4, "");
+        host.mirror = "https://mirror.example/br".into();
+        let downloads = Artifact {
+            kind: gaia_types::ArtifactKind::parse("buildroot-downloads"),
+            object: gaia_types::StoreRef {
+                kind: gaia_types::ObjectKind::Tree,
+                digest: format!("sha256:{}", "0".repeat(64)),
+            },
+        };
+        let given = locked(&host, Some(&downloads));
+        let args = make_arguments(&given, Path::new("/out"), &[], &["all"]);
+        assert!(args.contains(&"BR2_PRIMARY_SITE=file:///dl/.gaia-locked-only".to_string()));
+        assert!(args.contains(&"BR2_PRIMARY_SITE_ONLY=y".to_string()));
+        assert!(args.iter().all(|arg| !arg.contains("mirror.example")));
+        assert!(!locked(&host, None).locked, "no downloads input: as before");
     }
 
     /// The key of a build holds the compiler cache as on or off, and neither
@@ -1770,6 +1965,7 @@ mod bound_tests {
             patch_key: None,
         };
         let on = OsConfig {
+            output: String::new(),
             fragments: vec![fragment("BR2_CCACHE=y\n")],
             ..OsConfig::default()
         };
@@ -1781,6 +1977,7 @@ mod bound_tests {
         let key = |host: &BuildrootHost| prepared.key("test", 1, &on, host).finish();
         assert!(key(&first) == key(&second));
         let off = OsConfig {
+            output: String::new(),
             fragments: vec![fragment("# BR2_CCACHE is not set\n")],
             ..OsConfig::default()
         };

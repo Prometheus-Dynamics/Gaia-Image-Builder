@@ -9,10 +9,10 @@ use gaia_recipe::{ParamType, Recipes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const URL: &str = "https://github.com/vasilakisfil/hello.service";
-const COMMIT: &str = "3b9ee52ca0dbddcb64eb835e847f2059a8008ac5";
-const IMAGE: &str = "docker.io/library/debian:trixie-slim";
-const IMAGE_DIGEST: &str =
+pub(crate) const URL: &str = "https://github.com/vasilakisfil/hello.service";
+pub(crate) const COMMIT: &str = "3b9ee52ca0dbddcb64eb835e847f2059a8008ac5";
+pub(crate) const IMAGE: &str = "docker.io/library/debian:trixie-slim";
+pub(crate) const IMAGE_DIGEST: &str =
     "sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2";
 
 /// The lock entries of test-tree's toolchain (Rust 1.99.0, for its
@@ -34,7 +34,7 @@ fn toolchain_lock() -> String {
 
 /// The tools the recipes' stages name, pinned to paths that need not exist:
 /// planning never runs them.
-const TOOLS: &[(&str, &str)] = &[
+pub(crate) const TOOLS: &[(&str, &str)] = &[
     ("mkfs_erofs", "/opt/tools/mkfs.erofs"),
     ("mke2fs", "/opt/tools/mke2fs"),
     ("debugfs", "/opt/tools/debugfs"),
@@ -44,7 +44,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("espflash", "/opt/tools/espflash"),
 ];
 
-fn repo() -> PathBuf {
+pub(crate) fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .canonicalize()

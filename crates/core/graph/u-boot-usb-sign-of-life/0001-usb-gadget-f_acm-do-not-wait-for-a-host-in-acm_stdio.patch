@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gaia <gaia@invalid>
+Date: Mon, 30 Nov 2026 14:57:22 -0700
+Subject: [PATCH 1/3] usb: gadget: f_acm: do not wait for a host in
+ acm_stdio_start
+
+acm_stdio_start() (drivers/usb/gadget/f_acm.c:654) loops until a host
+configures the data interface, and only a Ctrl-C on another console
+ends the loop. Put usbacm in stdout or stdin with no host attached, for
+example from a preboot command, and the boot never goes on.
+
+Return once the gadget is registered. Output goes into tx_buf, which is
+already done before the connection (acm_stdio_putc() and
+acm_stdio_puts() return early while !connected), and the oldest output
+is overwritten once the buffer is full (lib/circbuf.c buf_push()). So
+that a host can still enumerate the gadget later, putc and puts poll
+the controller while not connected, as tstc already does. With
+nothing attached, a console write costs one interrupt poll.
+
+acm_connected() was used only by that loop, so it is removed.
+---
+ drivers/usb/gadget/f_acm.c | 32 +++++++++++++-------------------
+ 1 file changed, 13 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/usb/gadget/f_acm.c b/drivers/usb/gadget/f_acm.c
+index b6c11d97..99661fff 100644
+--- a/drivers/usb/gadget/f_acm.c
++++ b/drivers/usb/gadget/f_acm.c
+@@ -517,16 +517,6 @@ static void __acm_tx(struct f_acm *f_acm)
+ 	} while (1);
+ }
+ 
+-static bool acm_connected(struct stdio_dev *dev)
+-{
+-	struct f_acm *f_acm = stdio_to_acm(dev);
+-
+-	/* give a chance to process udc irq */
+-	dm_usb_gadget_handle_interrupts(f_acm->udc);
+-
+-	return f_acm->connected;
+-}
+-
+ static int acm_add(struct usb_configuration *c)
+ {
+ 	struct f_acm *f_acm;
+@@ -602,8 +592,11 @@ static void acm_stdio_putc(struct stdio_dev *dev, const char c)
+ 
+ 	buf_push(&f_acm->tx_buf, &c, 1);
+ 
+-	if (!f_acm->connected)
++	if (!f_acm->connected) {
++		/* Let a host that has just come enumerate the gadget. */
++		dm_usb_gadget_handle_interrupts(f_acm->udc);
+ 		return;
++	}
+ 
+ 	__acm_tx(f_acm);
+ }
+@@ -619,8 +612,11 @@ static void acm_stdio_puts(struct stdio_dev *dev, const char *str)
+ 		buf_push(&f_acm->tx_buf, str++, 1);
+ 	}
+ 
+-	if (!f_acm->connected)
++	if (!f_acm->connected) {
++		/* Let a host that has just come enumerate the gadget. */
++		dm_usb_gadget_handle_interrupts(f_acm->udc);
+ 		return;
++	}
+ 
+ 	__acm_tx(f_acm);
+ }
+@@ -651,13 +647,11 @@ static int acm_stdio_start(struct stdio_dev *dev)
+ 	else
+ 		return -ENODEV;
+ 
+-	while (!acm_connected(dev)) {
+-		if (ctrlc())
+-			return -ECANCELED;
+-
+-		schedule();
+-	}
+-
++	/*
++	 * Do not wait for a host: with none attached, the console would
++	 * never come back. Output is kept in tx_buf until one connects, and
++	 * every console call polls the controller so it can enumerate.
++	 */
+ 	return 0;
+ }
+ 

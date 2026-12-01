@@ -139,6 +139,8 @@ impl Fixture {
             config_only: false,
             dev_reuse: String::new(),
             bwrap: self.bwrap.clone(),
+            locked: false,
+            patches: "off".into(),
         }
     }
 
@@ -203,6 +205,7 @@ impl Fixture {
 
 fn config(lines: &str) -> OsConfig {
     OsConfig {
+        output: String::new(),
         fragments: vec![ConfigFragment {
             name: "test".into(),
             text: lines.into(),
@@ -429,6 +432,7 @@ fn host_trees(config: &OsConfig, inputs: &[Tree]) -> Vec<Tree> {
 /// A config with one fragment, and the names of its input trees.
 fn config_with(lines: &str, inputs: &[&str]) -> OsConfig {
     OsConfig {
+        output: String::new(),
         inputs: inputs.iter().map(|name| (*name).to_string()).collect(),
         ..config(lines)
     }
@@ -477,6 +481,7 @@ fn a_tree_the_plan_needs_is_in_its_key() {
     let f = Fixture::new();
     let patched = |f: &Fixture, tree: Tree| {
         let config = OsConfig {
+            output: String::new(),
             fragments: vec![ConfigFragment {
                 name: "f".into(),
                 text: "BR2_GLOBAL_PATCH_DIR=\"@patches@\"\n".into(),

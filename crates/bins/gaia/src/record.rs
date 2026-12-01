@@ -41,6 +41,11 @@ pub struct Run {
     /// (`dev::DEV_COMPRESSION`), by label: images for the bench only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dev_erofs: Vec<String>,
+    /// Where the build came from: gaia, the command line, the product's
+    /// repository, the lock and inputs by digest (`crate::provenance`).
+    /// Absent in records written before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<crate::provenance::Provenance>,
 }
 
 /// One step on the critical path.
@@ -150,6 +155,7 @@ impl Run {
             critical_path: Vec::new(),
             build: None,
             dev_erofs: Vec::new(),
+            provenance: None,
         }
     }
 
@@ -259,6 +265,7 @@ mod tests {
             critical_path,
             build: None,
             dev_erofs: Vec::new(),
+            provenance: None,
         }
     }
 

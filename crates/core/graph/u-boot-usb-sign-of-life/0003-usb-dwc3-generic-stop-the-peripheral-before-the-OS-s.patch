@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gaia <gaia@invalid>
+Date: Mon, 30 Nov 2026 14:58:19 -0700
+Subject: [PATCH 3/3] usb: dwc3: generic: stop the peripheral before the OS
+ starts
+
+Nothing stops a gadget that U-Boot left running when it boots an OS.
+bootm_final() (boot/bootm.c:1245) calls board_quiesce_devices(), which
+is empty unless a board overrides it, and then dm_remove_devices_active()
+(drivers/core/root.c:150). That removes only drivers flagged
+DM_FLAG_ACTIVE_DMA or DM_FLAG_OS_PREPARE, and dwc3-generic-peripheral
+(drivers/usb/dwc3/dwc3-generic.c:243) has neither. A console on usbacm
+leaves the controller enumerated and its pull-up on when the kernel
+starts. The OS's own dwc3 driver resets the core when it probes, but
+until then the host still sees U-Boot's gadget. The EFI path
+(efi_exit_boot_services(), lib/efi_loader/efi_boottime.c:2248) is the
+same.
+
+Flag the peripheral DM_FLAG_OS_PREPARE. Its remove runs dwc3_remove(),
+which unregisters the gadget (dwc3_gadget_exit() ->
+usb_del_gadget_udc()), stops the core and shuts its PHYs down, so the
+host sees a disconnect before the OS runs. A peripheral that was never
+probed is not touched.
+
+Unregistering the gadget unbinds f_acm, which frees its struct, while
+the console may still name usbacm. Clear the stdio device's pointer in
+acm_unbind(), and have tstc, putc and puts do nothing without one.
+---
+ drivers/usb/dwc3/dwc3-generic.c |  2 ++
+ drivers/usb/gadget/f_acm.c      | 14 ++++++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/drivers/usb/dwc3/dwc3-generic.c b/drivers/usb/dwc3/dwc3-generic.c
+index 3f6e3d40..e7de4069 100644
+--- a/drivers/usb/dwc3/dwc3-generic.c
++++ b/drivers/usb/dwc3/dwc3-generic.c
+@@ -249,6 +249,8 @@ U_BOOT_DRIVER(dwc3_generic_peripheral) = {
+ 	.remove = dwc3_generic_peripheral_remove,
+ 	.priv_auto	= sizeof(struct dwc3_generic_priv),
+ 	.plat_auto	= sizeof(struct dwc3_generic_plat),
++	/* Stopped before the OS starts: see dm_remove_devices_active(). */
++	.flags	= DM_FLAG_OS_PREPARE,
+ };
+ #endif
+ 
+diff --git a/drivers/usb/gadget/f_acm.c b/drivers/usb/gadget/f_acm.c
+index 147b7569..43f34d18 100644
+--- a/drivers/usb/gadget/f_acm.c
++++ b/drivers/usb/gadget/f_acm.c
+@@ -277,10 +277,15 @@ static int acm_bind(struct usb_configuration *c, struct usb_function *f)
+ static void acm_unbind(struct usb_configuration *c, struct usb_function *f)
+ {
+ 	struct f_acm *f_acm = func_to_acm(f);
++	struct stdio_dev *sdev = stdio_get_by_name("usbacm");
+ 
+ 	if (default_acm_function == f_acm)
+ 		default_acm_function = NULL;
+ 
++	/* The console may still name usbacm: do not leave it this pointer. */
++	if (sdev && sdev->priv == f_acm)
++		sdev->priv = NULL;
++
+ 	buf_free(&f_acm->rx_buf);
+ 	buf_free(&f_acm->tx_buf);
+ 
+@@ -589,6 +594,9 @@ static int acm_stdio_tstc(struct stdio_dev *dev)
+ {
+ 	struct f_acm *f_acm = stdio_to_acm(dev);
+ 
++	if (!f_acm)
++		return 0;
++
+ 	dm_usb_gadget_handle_interrupts(f_acm->udc);
+ 
+ 	return (f_acm->rx_buf.size > 0);
+@@ -612,6 +620,9 @@ static void acm_stdio_putc(struct stdio_dev *dev, const char c)
+ {
+ 	struct f_acm *f_acm = stdio_to_acm(dev);
+ 
++	if (!f_acm)
++		return;
++
+ 	if (c == '\n')
+ 		buf_push(&f_acm->tx_buf, "\r", 1);
+ 
+@@ -630,6 +641,9 @@ static void acm_stdio_puts(struct stdio_dev *dev, const char *str)
+ {
+ 	struct f_acm *f_acm = stdio_to_acm(dev);
+ 
++	if (!f_acm)
++		return;
++
+ 	while (*str) {
+ 		if (*str == '\n')
+ 			buf_push(&f_acm->tx_buf, "\r", 1);
