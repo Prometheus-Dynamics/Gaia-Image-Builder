@@ -42,6 +42,7 @@ mod mcu_clock_sync_gate;
 mod mcu_compute_efficiency_gate;
 mod mcu_core_balance_gate;
 mod mcu_display_health_gate;
+mod mcu_display_subsystem_gate;
 mod mcu_dma_contention_gate;
 mod mcu_exposure_gate;
 mod mcu_fleet_beacons_gate;
@@ -244,6 +245,15 @@ pub use mcu_display_health_gate::{
     evaluate_mcu_display_health_payload, reject_display_health_forbidden_min_keys,
     render_mcu_display_health_markdown, report_mcu_display_health_gate,
     verify_mcu_display_health_gate_report,
+};
+pub use mcu_display_subsystem_gate::{
+    MCU_DISPLAY_SUBSYSTEM_GATE_FORMAT, MCU_DISPLAY_SUBSYSTEM_GATE_VERIFY_FORMAT,
+    MCU_DISPLAY_SUBSYSTEM_GATE_VERSION, McuDisplaySubsystemGateReport,
+    McuDisplaySubsystemGateVerifyReceipt, McuDisplaySubsystemPolicy,
+    McuDisplaySubsystemTargetSummary, check_mcu_display_subsystem_gate,
+    evaluate_mcu_display_subsystem_payload, reject_display_subsystem_forbidden_min_keys,
+    render_mcu_display_subsystem_markdown, report_mcu_display_subsystem_gate,
+    verify_mcu_display_subsystem_gate_report,
 };
 pub use mcu_dma_contention_gate::{
     DmaBusHealthState, DmaChannelRow, DmaDistRow, MCU_DMA_CONTENTION_GATE_FORMAT,
@@ -641,7 +651,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 118] = [
+pub const NODES: [&NodeRecord; 120] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -687,6 +697,8 @@ pub const NODES: [&NodeRecord; 118] = [
     &mcu_core_balance_gate::CHECK_MCU_CORE_BALANCE_GATE_NODE,
     &mcu_display_health_gate::REPORT_MCU_DISPLAY_HEALTH_GATE_NODE,
     &mcu_display_health_gate::CHECK_MCU_DISPLAY_HEALTH_GATE_NODE,
+    &mcu_display_subsystem_gate::REPORT_MCU_DISPLAY_SUBSYSTEM_GATE_NODE,
+    &mcu_display_subsystem_gate::CHECK_MCU_DISPLAY_SUBSYSTEM_GATE_NODE,
     &mcu_dma_contention_gate::REPORT_MCU_DMA_CONTENTION_GATE_NODE,
     &mcu_dma_contention_gate::CHECK_MCU_DMA_CONTENTION_GATE_NODE,
     &mcu_exposure_gate::REPORT_MCU_EXPOSURE_GATE_NODE,

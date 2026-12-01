@@ -76,6 +76,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.mcu-core-balance-gate-verify",
     "gaia.mcu-display-health-gate",
     "gaia.mcu-display-health-gate-verify",
+    "gaia.mcu-display-subsystem-gate",
+    "gaia.mcu-display-subsystem-gate-verify",
     "gaia.mcu-dma-contention-gate",
     "gaia.mcu-dma-contention-gate-verify",
     "gaia.mcu-exposure-gate",
@@ -5262,6 +5264,133 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 "verified {overall}, score {}.{}%, {bus}@{mhz}MHz, stall {stall} us, {bn}",
                                 score / 10,
                                 score % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-display-subsystem-gate" => {
+            if let Err(err) =
+                crate::mcu_display_subsystem_gate::reject_display_subsystem_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underruns")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let tear = val
+                            .get("total_tear_events")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_commit_or_wait_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spi = val
+                            .get("floor_spi_overlap_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {active}/3, {ur} ur, {tear} tear, p99 {p99} us, spi {}.{}%",
+                                score / 10,
+                                score % 10,
+                                spi / 10,
+                                spi % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "passed=false".into());
+                        (PolicyGateStatus::Fail, detail)
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-display-subsystem-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_display_subsystem_gate::reject_display_subsystem_forbidden_min_keys(
+                    &val, "",
+                )
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let ur = val
+                            .get("total_underruns")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let tear = val
+                            .get("total_tear_events")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let p99 = val
+                            .get("worst_commit_or_wait_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spi = val
+                            .get("floor_spi_overlap_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {active}/3, {ur} ur, {tear} tear, p99 {p99} us, spi {}.{}%",
+                                score / 10,
+                                score % 10,
+                                spi / 10,
+                                spi % 10,
                             ),
                         )
                     }

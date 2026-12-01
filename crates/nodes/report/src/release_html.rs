@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 57;
+const RECIPE_VERSION: u32 = 58;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -252,6 +252,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_full_fleet_health_gate: Option<&'a Value>,
     pub mcu_vision_pacing_gate: Option<&'a Value>,
     pub mcu_compute_efficiency_gate: Option<&'a Value>,
+    pub mcu_display_subsystem_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -2186,6 +2187,48 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             imb / 10,
             imb % 10,
             escape_html(bn),
+        );
+    }
+    if let Some(ds) = inputs.mcu_display_subsystem_gate {
+        let ok = ds.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = ds
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ds
+            .get("floor_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = ds
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = ds
+            .get("total_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tear = ds
+            .get("total_tear_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = ds
+            .get("worst_commit_or_wait_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spi = ds
+            .get("floor_spi_overlap_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">DISP-SUB: {txt} ({}, score {}.{}%, {active}/3, {ur} ur, {tear} tear, p99 {p99} us, spi {}.{}%)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            spi / 10,
+            spi % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -9674,6 +9717,116 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bh) MCU 3-Monitor Display Subsystem Health Gate (/v1/display/health-receipt)
+    if let Some(ds) = inputs.mcu_display_subsystem_gate {
+        let ok = ds.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = ds
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = ds
+            .get("floor_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = ds
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let ur = ds
+            .get("total_underruns")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let tear = ds
+            .get("total_tear_events")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let p99 = ds
+            .get("worst_commit_or_wait_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spi = ds
+            .get("floor_spi_overlap_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let wmon = ds
+            .get("worst_monitor_tag")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str(
+            "<section class=\"card\">\n<h2>MCU 3-Monitor Display Subsystem Health Gate</h2>\n",
+        );
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Verdict: <code>{}</code> &middot; Score floor: <strong>{}.{}%</strong> &middot; Active monitors: <strong>{active}/3</strong> &middot; Underruns: <strong>{ur}</strong> &middot; Tear events: <strong>{tear}</strong> &middot; Worst commit/wait P99: <strong>{p99} us</strong> &middot; SPI overlap floor: <strong>{}.{}%</strong> &middot; Worst monitor: <code>{}</code></p>",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            spi / 10,
+            spi % 10,
+            escape_html(wmon),
+        );
+        if let Some(targets) = ds.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Mask</th><th>C/D/F</th><th>Score</th><th>Worst Monitor</th><th>Underruns</th><th>Tears</th><th>Commit/Wait P99 (us)</th><th>SPI Overlap</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tmask = t
+                    .get("active_monitor_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t
+                    .get("active_monitors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tc = t.get("clean_count").and_then(Value::as_u64).unwrap_or(0);
+                let td = t.get("degraded_count").and_then(Value::as_u64).unwrap_or(0);
+                let tf = t.get("faulted_count").and_then(Value::as_u64).unwrap_or(0);
+                let tsc = t
+                    .get("display_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let twm = t
+                    .get("worst_monitor_tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let tur = t
+                    .get("total_underruns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let ttr = t
+                    .get("total_tear_events")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tp99 = t
+                    .get("worst_commit_or_wait_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tspi = t
+                    .get("spi_overlap_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>0x{tmask:02x}</code> ({tact}/3)</td><td>{tc}/{td}/{tf}</td><td>{}.{}%</td><td><code>{}</code></td><td>{tur}</td><td>{ttr}</td><td>{tp99}</td><td>{}.{}%</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twm),
+                    tspi / 10,
+                    tspi % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -9768,7 +9921,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_full_node_health_gate,
         mcu_full_fleet_health_gate,
         mcu_vision_pacing_gate,
-        mcu_compute_efficiency_gate
+        mcu_compute_efficiency_gate,
+        mcu_display_subsystem_gate
     ),
     outputs(html)
 )]
@@ -9841,6 +9995,7 @@ pub fn report_release_html(
     mcu_full_fleet_health_gate: Option<&Artifact>,
     mcu_vision_pacing_gate: Option<&Artifact>,
     mcu_compute_efficiency_gate: Option<&Artifact>,
+    mcu_display_subsystem_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -9923,6 +10078,7 @@ pub fn report_release_html(
     let full_fleet_obj = opt_obj("mcu_full_fleet_health_gate", mcu_full_fleet_health_gate)?;
     let vision_pacing_obj = opt_obj("mcu_vision_pacing_gate", mcu_vision_pacing_gate)?;
     let compute_eff_obj = opt_obj("mcu_compute_efficiency_gate", mcu_compute_efficiency_gate)?;
+    let display_sub_obj = opt_obj("mcu_display_subsystem_gate", mcu_display_subsystem_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -10119,6 +10275,9 @@ pub fn report_release_html(
     }
     if let Some(o) = compute_eff_obj {
         key = key.input("mcu_compute_efficiency_gate", o.digest);
+    }
+    if let Some(o) = display_sub_obj {
+        key = key.input("mcu_display_subsystem_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -10981,6 +11140,17 @@ pub fn report_release_html(
                 )
                 .map_err(fail)?;
             }
+            let display_sub_val = load_checked_json(
+                "mcu_display_subsystem_gate",
+                display_sub_obj,
+                "gaia.mcu-display-subsystem-gate",
+            )?;
+            if let Some(ref ds) = display_sub_val {
+                crate::mcu_display_subsystem_gate::reject_display_subsystem_forbidden_min_keys(
+                    ds, "",
+                )
+                .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -11059,6 +11229,7 @@ pub fn report_release_html(
                 mcu_full_fleet_health_gate: full_fleet_val.as_ref(),
                 mcu_vision_pacing_gate: vision_pacing_val.as_ref(),
                 mcu_compute_efficiency_gate: compute_eff_val.as_ref(),
+                mcu_display_subsystem_gate: display_sub_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -13079,6 +13250,40 @@ mod tests {
                 )
                 .expect("compute efficiency json"),
             ),
+            mcu_display_subsystem_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-display-subsystem-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "clean",
+                        "floor_active_monitors": 3,
+                        "floor_score_permille": 1000,
+                        "floor_spi_overlap_permille": 920,
+                        "total_underruns": 0,
+                        "total_tear_events": 0,
+                        "worst_commit_or_wait_p99_us": 2400,
+                        "worst_monitor_tag": "none",
+                        "targets": [{
+                            "target": "disp0",
+                            "overall": "clean",
+                            "active_monitor_mask": 7,
+                            "active_monitors": 3,
+                            "clean_count": 3,
+                            "degraded_count": 0,
+                            "faulted_count": 0,
+                            "display_score_permille": 1000,
+                            "worst_monitor_tag": "none",
+                            "total_underruns": 0,
+                            "total_tear_events": 0,
+                            "worst_commit_or_wait_p99_us": 2400,
+                            "spi_overlap_permille": 920,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("display subsystem json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -13187,6 +13392,10 @@ mod tests {
         assert!(html.contains(
             "COMPUTE-EFF: PASS (optimal, score 100.0%, quad@80MHz, stall 240 us, core 54.0%, imb 8.5%, bar 220 us, none)"
         ));
+        assert!(html.contains(
+            "DISP-SUB: PASS (clean, score 100.0%, 3/3, 0 ur, 0 tear, p99 2400 us, spi 92.0%)"
+        ));
+        assert!(html.contains("MCU 3-Monitor Display Subsystem Health Gate"));
         assert!(html.contains("MCU Compute Efficiency Receipt Gate"));
         assert!(html.contains("MCU Vision Pacing Receipt Gate"));
         assert!(html.contains("MCU 7-Domain Full-Fleet Health Gate"));
@@ -13379,6 +13588,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

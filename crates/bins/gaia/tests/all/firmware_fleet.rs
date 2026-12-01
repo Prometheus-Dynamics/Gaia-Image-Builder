@@ -5529,6 +5529,7 @@ fn section_map_release_diff_and_dark_mode_release_html_reproduce_across_stores()
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .expect("release html");
@@ -6412,6 +6413,7 @@ fn release_with_clip_repro_dark_html_and_cross_target_fleet_matrix_reproduce_acr
             None, // auto-loaded from release/bloat-diff.json
             None, // auto-loaded from release/bloat-diff.svg
             None, // auto-loaded from release/symbol-audit.json
+            None,
             None,
             None,
             None,
@@ -7430,6 +7432,7 @@ trusted = "{pub_line}"
         Some(&cmp_svg_a),
         Some(&hw_ver),
         Some(&soak_rep),
+        None,
         None,
         None,
         None,
@@ -9145,6 +9148,7 @@ fn stack_budget_and_ota_verify_chain_end_to_end_reproduce_and_fail_closed() {
             &sp,
             rel,
             Some(&pol),
+            None,
             None,
             None,
             None,
@@ -13142,6 +13146,25 @@ fn recipe_firmware_mcu_factory_ota_reproduces_and_renders_dark_html_under_empty_
 "#,
     )
     .expect("w compute efficiency");
+    std::fs::write(
+        files_dir.join("display-subsystem.json"),
+        r#"{
+  "endpoint": "/v1/display/health-receipt",
+  "overall": "clean",
+  "active_monitor_mask": 7,
+  "clean_count": 3,
+  "degraded_count": 0,
+  "faulted_count": 0,
+  "display_score_permille": 1000,
+  "worst_monitor_tag": "none",
+  "total_underruns": 0,
+  "total_tear_events": 0,
+  "worst_commit_or_wait_p99_us": 2400,
+  "spi_overlap_permille": 920
+}
+"#,
+    )
+    .expect("w display subsystem");
     std::fs::write(web_dir.join("index.html"), "<!doctype html><html></html>").expect("w html");
     std::fs::write(web_dir.join("index.html.gz"), gz(b"index-gz")).expect("w html.gz");
     std::fs::write(web_dir.join("index.html.br"), b"skip-br").expect("w html.br");
@@ -13397,12 +13420,15 @@ partition_spec = '''{part_spec}'''
         "mcu.compute_efficiency_report",
         "mcu.compute_efficiency_summary",
         "mcu.compute_efficiency_verify",
+        "mcu.display_subsystem_report",
+        "mcu.display_subsystem_summary",
+        "mcu.display_subsystem_verify",
         "mcu.release_verify",
         "mcu.policy_report",
         "mcu.policy_summary",
         "mcu.release_html",
     ];
-    assert_eq!(repro_keys.len(), 163);
+    assert_eq!(repro_keys.len(), 166);
     for key in repro_keys {
         let a = std::fs::read(&out_a[key]).unwrap_or_else(|e| panic!("read a {key}: {e}"));
         let b = std::fs::read(&out_b[key]).unwrap_or_else(|e| panic!("read b {key}: {e}"));
@@ -13414,8 +13440,8 @@ partition_spec = '''{part_spec}'''
     )
     .expect("parse policy_report");
     assert!(pol.passed);
-    assert_eq!(pol.passed_gates, 53);
-    assert_eq!(pol.total_gates, 53);
+    assert_eq!(pol.passed_gates, 54);
+    assert_eq!(pol.total_gates, 54);
 
     let seal_bytes =
         std::fs::read(&out_a["mcu.release_merkle_seal"]).expect("read release_merkle_seal");
@@ -13512,7 +13538,7 @@ partition_spec = '''{part_spec}'''
 
     let html = std::fs::read_to_string(&out_a["mcu.release_html"]).expect("read release_html");
     assert!(html.contains("<!DOCTYPE html>"));
-    assert!(html.contains("POLICY PASS (53/53)"), "{html}");
+    assert!(html.contains("POLICY PASS (54/54)"), "{html}");
     assert!(html.contains("MCU-DIFF: PASS (flash +2048 B, SRAM +512 B, +0 bad sym)"));
     assert!(html.contains("LATENCY: PASS (MAX 24800 us, FLOOR 40.3 FPS)"));
     assert!(html.contains("OTA-APPLY: PASS (BYTE-EXACT, 12C/2E/2W)"));
@@ -13652,6 +13678,16 @@ partition_spec = '''{part_spec}'''
         html.contains(
             "COMPUTE-EFF: PASS (optimal, score 100.0%, quad@80MHz, stall 240 us, core 54.0%, imb 8.5%, bar 220 us, none)"
         ),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "DISP-SUB: PASS (clean, score 100.0%, 3/3, 0 ur, 0 tear, p99 2400 us, spi 92.0%)"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("MCU 3-Monitor Display Subsystem Health Gate"),
         "{html}"
     );
     assert!(
@@ -27539,6 +27575,412 @@ recipe = "compute-efficiency-proof"
     for (tag, payload, needle) in invariant_cases {
         std::fs::write(
             files_dir.join("compute-efficiency.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-inv-{tag}")));
+        assert!(!res.status.success(), "{tag} invariant must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn mcu_display_subsystem_gate_reproduces_and_fails_closed_under_empty_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let files_dir = root.join("components/device/files");
+    std::fs::create_dir_all(&files_dir).expect("mkdir files");
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir board");
+    std::fs::create_dir_all(root.join("recipes")).expect("mkdir recipes");
+
+    let good_ds = serde_json::json!({
+        "endpoint": "/v1/display/health-receipt",
+        "overall": "clean",
+        "active_monitor_mask": 7,
+        "clean_count": 3,
+        "degraded_count": 0,
+        "faulted_count": 0,
+        "display_score_permille": 1000,
+        "worst_monitor_tag": "none",
+        "total_underruns": 0,
+        "total_tear_events": 0,
+        "worst_commit_or_wait_p99_us": 2400,
+        "spi_overlap_permille": 920
+    });
+    std::fs::write(
+        files_dir.join("display-subsystem.json"),
+        serde_json::to_vec_pretty(&good_ds).expect("ser"),
+    )
+    .expect("w display subsystem");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"riscv32imac-unknown-none-elf\"\n",
+    )
+    .expect("w board");
+    std::fs::write(
+        root.join("components/device/component.toml"),
+        "version = 1\nname = \"device\"\n[sources.files]\npath = \"files\"\n",
+    )
+    .expect("w comp");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("w lock");
+    std::fs::write(
+        root.join("recipes/display-subsystem-proof.toml"),
+        r#"version = 1
+name = "display-subsystem-proof"
+description = "Standalone MCU /v1/display/health-receipt gate proof."
+
+[stages]
+pick = "gaia.tree.pick"
+art = "gaia.tree.artifact"
+gate = "gaia.report.mcu-display-subsystem-gate"
+verify = "gaia.check.mcu-display-subsystem-gate"
+policy = "gaia.check.fleet-policy"
+
+[consts]
+"pick.path" = "display-subsystem.json"
+"art.kind" = "report"
+"gate.product" = "mcu-display-sub-demo"
+"gate.require_clean" = true
+"gate.required_active_monitors" = 3
+"gate.required_score_permille" = 850
+"gate.max_total_underruns" = 0
+"gate.max_total_tear_events" = 0
+"gate.max_commit_or_wait_p99_us" = 8000
+"gate.required_spi_overlap_permille" = 800
+"gate.fail_on_violation" = true
+"verify.require_clean" = true
+"verify.required_active_monitors" = 3
+"verify.required_score_permille" = 850
+"verify.max_total_underruns" = 0
+"verify.max_total_tear_events" = 0
+"verify.max_commit_or_wait_p99_us" = 8000
+"verify.required_spi_overlap_permille" = 800
+"policy.product" = "mcu-display-sub-demo"
+"policy.required_formats" = "gaia.mcu-display-subsystem-gate-verify"
+"policy.fail_on_policy_violation" = true
+
+[[connects]]
+from = "pick.tree"
+to = "art.tree"
+
+[[connects]]
+from = "art.artifact"
+to = "gate.display_subsystem"
+
+[[connects]]
+from = "gate.report"
+to = "verify.report"
+
+[[connects]]
+from = "verify.report"
+to = "policy.gates0"
+
+[inputs]
+source = ["pick.tree"]
+
+[outputs]
+display_subsystem_report = "gate.report"
+display_subsystem_summary = "gate.summary"
+display_subsystem_verify = "verify.report"
+display_subsystem_policy = "policy.report"
+"#,
+    )
+    .expect("w recipe");
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "mcu-display-sub-demo"
+
+[components]
+device = "components/device/component.toml"
+
+[[images]]
+name = "mcu"
+board = "boards/mcu/board.toml"
+components = ["device"]
+recipe = "display-subsystem-proof"
+"#,
+    )
+    .expect("w product");
+
+    let run = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .current_dir(root)
+            .env("PATH", "")
+            .env("GAIA_STORE", store)
+            .args(["build", "product.toml"])
+            .output()
+            .expect("run gaia")
+    };
+    let parse_out = |stdout: &[u8]| {
+        let mut map = BTreeMap::new();
+        for line in String::from_utf8_lossy(stdout).lines() {
+            let mut parts = line.split_whitespace();
+            if let (Some(port), Some(path)) = (parts.next(), parts.next())
+                && port.contains('.')
+            {
+                map.insert(port.to_string(), PathBuf::from(path));
+            }
+        }
+        map
+    };
+
+    // 1. Cross-store byte-for-byte reproducibility under PATH=""
+    let a = run(&root.join("store-a"));
+    assert!(
+        a.status.success(),
+        "run a failed: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
+    let b = run(&root.join("store-b"));
+    assert!(
+        b.status.success(),
+        "run b failed: {}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let out_a = parse_out(&a.stdout);
+    let out_b = parse_out(&b.stdout);
+    for key in [
+        "mcu.display_subsystem_report",
+        "mcu.display_subsystem_summary",
+        "mcu.display_subsystem_verify",
+        "mcu.display_subsystem_policy",
+    ] {
+        assert_eq!(
+            std::fs::read(&out_a[key]).expect("read a"),
+            std::fs::read(&out_b[key]).expect("read b"),
+            "{key} must be byte-identical across clean stores under PATH=\"\""
+        );
+    }
+    let report_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.display_subsystem_report"]).expect("r"))
+            .expect("parse report");
+    assert_eq!(report_json["format"], "gaia.mcu-display-subsystem-gate");
+    assert_eq!(report_json["passed"], true);
+    assert_eq!(report_json["worst_overall"], "clean");
+    assert_eq!(report_json["floor_active_monitors"], 3);
+    assert_eq!(report_json["floor_score_permille"], 1000);
+    assert_eq!(report_json["total_underruns"], 0);
+    assert_eq!(report_json["total_tear_events"], 0);
+    assert_eq!(report_json["worst_commit_or_wait_p99_us"], 2400);
+    assert_eq!(report_json["floor_spi_overlap_permille"], 920);
+    assert_eq!(report_json["worst_monitor_tag"], "none");
+
+    let verify_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.display_subsystem_verify"]).expect("v"))
+            .expect("parse verify");
+    assert_eq!(
+        verify_json["format"],
+        "gaia.mcu-display-subsystem-gate-verify"
+    );
+    assert_eq!(verify_json["verified"], true);
+
+    let policy_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_a["mcu.display_subsystem_policy"]).expect("p"))
+            .expect("parse policy");
+    assert_eq!(policy_json["format"], "gaia.fleet-policy");
+    assert_eq!(policy_json["passed"], true);
+    assert_eq!(policy_json["total_gates"], 1);
+
+    // 2. Fail-closed on all policy thresholds
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "degraded",
+            {
+                let mut p = good_ds.clone();
+                p["overall"] = serde_json::json!("degraded");
+                p["clean_count"] = serde_json::json!(2);
+                p["degraded_count"] = serde_json::json!(1);
+                p["worst_monitor_tag"] = serde_json::json!("dsi_phy");
+                p
+            },
+            "require_clean",
+        ),
+        (
+            "faulted",
+            {
+                let mut p = good_ds.clone();
+                p["overall"] = serde_json::json!("faulted");
+                p["clean_count"] = serde_json::json!(2);
+                p["faulted_count"] = serde_json::json!(1);
+                p["worst_monitor_tag"] = serde_json::json!("pipeline");
+                p
+            },
+            "overall verdict is `faulted`",
+        ),
+        (
+            "active-monitors",
+            {
+                let mut p = good_ds.clone();
+                p["active_monitor_mask"] = serde_json::json!(5);
+                p["clean_count"] = serde_json::json!(2);
+                p
+            },
+            "required_active_monitors",
+        ),
+        (
+            "low-score",
+            {
+                let mut p = good_ds.clone();
+                p["display_score_permille"] = serde_json::json!(750);
+                p
+            },
+            "required_score_permille",
+        ),
+        (
+            "underruns",
+            {
+                let mut p = good_ds.clone();
+                p["total_underruns"] = serde_json::json!(2);
+                p
+            },
+            "max_total_underruns",
+        ),
+        (
+            "tear-events",
+            {
+                let mut p = good_ds.clone();
+                p["total_tear_events"] = serde_json::json!(1);
+                p
+            },
+            "max_total_tear_events",
+        ),
+        (
+            "commit-wait-p99",
+            {
+                let mut p = good_ds.clone();
+                p["worst_commit_or_wait_p99_us"] = serde_json::json!(12000);
+                p
+            },
+            "max_commit_or_wait_p99_us",
+        ),
+        (
+            "spi-overlap",
+            {
+                let mut p = good_ds.clone();
+                p["spi_overlap_permille"] = serde_json::json!(600);
+                p
+            },
+            "required_spi_overlap_permille",
+        ),
+    ];
+
+    for (tag, payload, needle) in cases {
+        std::fs::write(
+            files_dir.join("display-subsystem.json"),
+            serde_json::to_vec_pretty(&payload).expect("s"),
+        )
+        .expect("w");
+        let res = run(&root.join(format!("store-{tag}")));
+        assert!(!res.status.success(), "{tag} violation must fail");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}`, got:\n{stderr}"
+        );
+    }
+
+    // 3. Fail-closed on structural invariants and forbidden `min` keys
+    let invariant_cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        (
+            "bad-mask",
+            {
+                let mut p = good_ds.clone();
+                p["active_monitor_mask"] = serde_json::json!(8);
+                p
+            },
+            "exceeds 3-monitor range 0x07",
+        ),
+        (
+            "count-sum-mismatch",
+            {
+                let mut p = good_ds.clone();
+                p["clean_count"] = serde_json::json!(2);
+                p
+            },
+            "does not equal popcount",
+        ),
+        (
+            "verdict-count-mismatch",
+            {
+                let mut p = good_ds.clone();
+                p["overall"] = serde_json::json!("clean");
+                p["clean_count"] = serde_json::json!(2);
+                p["degraded_count"] = serde_json::json!(1);
+                p
+            },
+            "disagrees with monitor counts",
+        ),
+        (
+            "clean-with-tag",
+            {
+                let mut p = good_ds.clone();
+                p["worst_monitor_tag"] = serde_json::json!("spi_dma");
+                p
+            },
+            "must be `none`",
+        ),
+        (
+            "nonclean-with-none",
+            {
+                let mut p = good_ds.clone();
+                p["overall"] = serde_json::json!("degraded");
+                p["clean_count"] = serde_json::json!(2);
+                p["degraded_count"] = serde_json::json!(1);
+                p["worst_monitor_tag"] = serde_json::json!("none");
+                p
+            },
+            "must name an active offending monitor",
+        ),
+        (
+            "tag-bit-unset",
+            {
+                let mut p = good_ds.clone();
+                p["overall"] = serde_json::json!("degraded");
+                p["active_monitor_mask"] = serde_json::json!(3);
+                p["clean_count"] = serde_json::json!(1);
+                p["degraded_count"] = serde_json::json!(1);
+                p["worst_monitor_tag"] = serde_json::json!("spi_dma");
+                p
+            },
+            "is not enabled in active_monitor_mask",
+        ),
+        (
+            "invalid-tag",
+            {
+                let mut p = good_ds.clone();
+                p["worst_monitor_tag"] = serde_json::json!("hdmi");
+                p
+            },
+            "invalid `worst_monitor_tag`",
+        ),
+        (
+            "score-over-1000",
+            {
+                let mut p = good_ds.clone();
+                p["display_score_permille"] = serde_json::json!(1001);
+                p
+            },
+            "exceeds 1000 permille",
+        ),
+        (
+            "forbidden-min",
+            {
+                let mut p = good_ds;
+                p["min_spi_overlap_permille"] = serde_json::json!(800);
+                p
+            },
+            "forbidden `min`",
+        ),
+    ];
+
+    for (tag, payload, needle) in invariant_cases {
+        std::fs::write(
+            files_dir.join("display-subsystem.json"),
             serde_json::to_vec_pretty(&payload).expect("s"),
         )
         .expect("w");
