@@ -106,6 +106,7 @@ chmod 755 "$root/init"
 repo_rustc() { (cd "$here/.." && rustc "$@"); }
 for helper in vhci-attach vsock-forward; do
 	repo_rustc --edition 2021 -O --target x86_64-unknown-linux-musl -C panic=abort -C strip=symbols \
+		--remap-path-prefix "$here/.."=/src \
 		-o "$root/bin/$helper" "$here/qemu-stock-host/$helper.rs"
 done
 {
@@ -128,7 +129,7 @@ for m in "${order[@]}"; do
 	echo "module $file sha256 $(sha256sum < "$file" | cut -d' ' -f1)" >> "$out/SOURCES"
 	echo "$m" >> "$root/lib/modules/order"
 done
-(cd "$root" && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0) | gzip -9n > "$out/initramfs.cpio.gz"
+(cd "$root" && find . -mindepth 1 | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0 --reproducible) | gzip -9n > "$out/initramfs.cpio.gz"
 cp "$kernel" "$out/kernel"
 echo "stock host in $out:"
 cat "$out/SOURCES"

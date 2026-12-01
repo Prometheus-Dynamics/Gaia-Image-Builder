@@ -82,3 +82,88 @@ fn the_cpu_has_the_vector_extension_unless_another_is_named() {
     assert_eq!(code, Some(2));
     assert!(err.contains("no kernel: /no/such/Image"), "{err}");
 }
+
+/// Packing a riscv64 `--root` tree produces byte-identical newc cpio archives
+/// and deterministic SHA-256 provenance across separate directories and runs,
+/// and refuses `--pack-initramfs` without `--root`.
+#[test]
+fn root_initramfs_packing_is_byte_reproducible_and_records_sha256_provenance() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let kernel = dir.path().join("Image");
+    let bios = dir.path().join("opensbi.bin");
+    std::fs::write(&kernel, b"riscv64-kernel-fixture").expect("write kernel");
+    std::fs::write(&bios, b"opensbi-firmware-fixture").expect("write bios");
+
+    let run_with_bios = |args: &[&str]| {
+        let out = Command::new(script())
+            .env("QEMU_RISCV64_BIOS", &bios)
+            .args(args)
+            .output()
+            .expect("runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // Fail-closed: --pack-initramfs without --root is exit 2.
+    let (code, _, err) = run_with_bios(&[
+        "--kernel",
+        kernel.to_str().expect("utf-8"),
+        "--pack-initramfs",
+        dir.path().join("nope.cpio").to_str().expect("utf-8"),
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("--pack-initramfs requires --root"), "{err}");
+
+    // Two separate root trees with identical content in different host dirs
+    // must pack into byte-identical initramfs.cpio and provenance records.
+    let make_root = |name: &str| {
+        let r = dir.path().join(name);
+        std::fs::create_dir_all(r.join("sbin")).expect("mkdir sbin");
+        std::fs::create_dir_all(r.join("etc")).expect("mkdir etc");
+        std::fs::write(r.join("sbin/init"), b"#!/bin/sh\necho ok\n").expect("write init");
+        std::fs::write(r.join("etc/release"), b"generic-riscv64\n").expect("write rel");
+        r
+    };
+    let root_a = make_root("tree-alpha");
+    let root_b = make_root("tree-beta");
+    let cpio_a = dir.path().join("a.cpio");
+    let cpio_b = dir.path().join("b.cpio");
+    let rec_a = dir.path().join("a.prov");
+    let rec_b = dir.path().join("b.prov");
+
+    for (root, cpio, rec) in [(&root_a, &cpio_a, &rec_a), (&root_b, &cpio_b, &rec_b)] {
+        let (code, _, err) = run_with_bios(&[
+            "--kernel",
+            kernel.to_str().expect("utf-8"),
+            "--root",
+            root.to_str().expect("utf-8"),
+            "--pack-initramfs",
+            cpio.to_str().expect("utf-8"),
+            "--record",
+            rec.to_str().expect("utf-8"),
+        ]);
+        assert_eq!(code, Some(0), "{err}");
+    }
+
+    let bytes_a = std::fs::read(&cpio_a).expect("read a");
+    let bytes_b = std::fs::read(&cpio_b).expect("read b");
+    assert!(!bytes_a.is_empty());
+    assert_eq!(
+        bytes_a, bytes_b,
+        "packed riscv64 initramfs must be byte-reproducible"
+    );
+
+    let prov_a = std::fs::read_to_string(&rec_a).expect("read rec a");
+    let prov_b = std::fs::read_to_string(&rec_b).expect("read rec b");
+    assert_eq!(prov_a, prov_b, "SHA-256 provenance must be byte-identical");
+    assert!(
+        prov_a.contains("machine virt cpu rv64,v=true,vlen=128 memory 256M smp 2"),
+        "{prov_a}"
+    );
+    assert!(prov_a.contains("kernel sha256 "), "{prov_a}");
+    assert!(prov_a.contains("bios sha256 "), "{prov_a}");
+    assert!(prov_a.contains("initramfs sha256 "), "{prov_a}");
+}

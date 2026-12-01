@@ -22,15 +22,21 @@
 # program dies of an illegal instruction.
 #
 # --print shows the QEMU command and boots nothing.
+# --pack-initramfs <file> packs --root into a byte-reproducible newc cpio
+#   (fixed mtime/uid/gid/ino via cpio --reproducible) and exits without booting.
+# --record <file> writes SHA-256 provenance for kernel, OpenSBI firmware, and
+#   initramfs (mirroring qemu-rpi-slots.sh's boot-N.replaced provenance).
 #
 # Exit codes: 0 marker seen; 1 marker missing or the guest died first; 2
 # usage or a missing tool. The qemu process is started by this script, and
 # only its own PID is stopped (on timeout, or when the marker is seen).
-set -u
+set -uo pipefail
 
 kernel=""
 initramfs=""
 root=""
+pack_initramfs=""
+record=""
 print=0
 timeout_s=120
 cpu="rv64,v=true,vlen=128"
@@ -38,7 +44,7 @@ marker="GAIA-QEMU-RISCV64-VIRT BOOT OK"
 bios="${QEMU_RISCV64_BIOS:-/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin}"
 
 usage() {
-	echo "usage: $0 --kernel <Image> [--initramfs <cpio> | --root <tree>] [--cpu <cpu>] [--timeout <s>] [--marker <text>] [--print]" >&2
+	echo "usage: $0 --kernel <Image> [--initramfs <cpio> | --root <tree>] [--cpu <cpu>] [--timeout <s>] [--marker <text>] [--pack-initramfs <cpio>] [--record <file>] [--print]" >&2
 	exit 2
 }
 
@@ -50,6 +56,8 @@ while [ $# -gt 0 ]; do
 	--cpu) cpu=${2:?}; shift 2 ;;
 	--timeout) timeout_s=${2:?}; shift 2 ;;
 	--marker) marker=${2:?}; shift 2 ;;
+	--pack-initramfs) pack_initramfs=${2:?}; shift 2 ;;
+	--record) record=${2:?}; shift 2 ;;
 	--print) print=1; shift ;;
 	*) usage ;;
 	esac
@@ -59,9 +67,17 @@ if [ -n "$root" ] && [ -n "$initramfs" ]; then
 	echo "--root and --initramfs: one of them (--root makes the initramfs from the tree)" >&2
 	exit 2
 fi
+if [ -n "$pack_initramfs" ] && [ -z "$root" ]; then
+	echo "--pack-initramfs requires --root <tree>" >&2
+	exit 2
+fi
 
-tools=(qemu-system-riscv64)
+tools=()
+if [ -z "$pack_initramfs" ]; then
+	tools+=(qemu-system-riscv64)
+fi
 [ -z "$root" ] || tools+=(cpio)
+[ -z "$record" ] || tools+=(sha256sum)
 for tool in "${tools[@]}"; do
 	command -v "$tool" >/dev/null 2>&1 || { echo "missing tool: $tool" >&2; exit 2; }
 done
@@ -73,13 +89,17 @@ if [ -n "$root" ]; then
 fi
 
 work=""
-cleanup() { [ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; }; }
+log=""
+cleanup() {
+	[ -z "$log" ] || rm -f "$log"
+	[ -z "$work" ] || { chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; }
+}
 trap cleanup EXIT
 
 args=(-M virt -cpu "$cpu" -m 256M -smp 2 -nographic -no-reboot
 	-bios "$bios" -kernel "$kernel"
 	-append "console=ttyS0 panic=-1")
-if [ -n "$root" ] && [ "$print" = 1 ]; then
+if [ -n "$root" ] && [ "$print" = 1 ] && [ -z "$pack_initramfs" ]; then
 	args+=(-initrd "<initramfs of $root>")
 elif [ -n "$root" ]; then
 	work=$(mktemp -d "${TMPDIR:-/tmp}/qemu-riscv64-root.XXXXXX")
@@ -88,13 +108,35 @@ elif [ -n "$root" ]; then
 	rm -f "$work/root/init"
 	printf '#!/bin/sh\n/bin/mount -t devtmpfs devtmpfs /dev\nexec /sbin/init\n' > "$work/root/init"
 	chmod 755 "$work/root/init"
-	(cd "$work/root" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > "$work/initramfs.cpio" ||
+	# Zero mtime on the injected /init and emit a reproducible newc cpio
+	# (zeroed mtime/dev/ino, sorted paths, root:root ownership).
+	TZ=UTC touch -h -d @0 "$work/root/init"
+	cpio_out="$work/initramfs.cpio"
+	[ -z "$pack_initramfs" ] || cpio_out="$pack_initramfs"
+	(cd "$work/root" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --reproducible --quiet) > "$cpio_out" ||
 		{ echo "packing $root failed" >&2; exit 2; }
-	initramfs="$work/initramfs.cpio"
+	initramfs="$cpio_out"
 	args+=(-initrd "$initramfs")
 elif [ -n "$initramfs" ]; then
 	[ -r "$initramfs" ] || { echo "no initramfs: $initramfs" >&2; exit 2; }
 	args+=(-initrd "$initramfs")
+fi
+
+if [ -n "$record" ]; then
+	{
+		echo "machine virt cpu $cpu memory 256M smp 2"
+		echo "kernel sha256 $(sha256sum < "$kernel" | cut -d' ' -f1)"
+		echo "bios sha256 $(sha256sum < "$bios" | cut -d' ' -f1)"
+		if [ -n "$initramfs" ] && [ -r "$initramfs" ]; then
+			echo "initramfs sha256 $(sha256sum < "$initramfs" | cut -d' ' -f1)"
+		else
+			echo "initramfs none"
+		fi
+	} > "$record"
+fi
+
+if [ -n "$pack_initramfs" ]; then
+	exit 0
 fi
 
 if [ "$print" = 1 ]; then
@@ -121,6 +163,7 @@ if kill -0 "$qpid" 2>/dev/null; then kill "$qpid" 2>/dev/null; wait "$qpid" 2>/d
 
 cat "$log"
 rm -f "$log"
+log=""
 if [ "$seen" = 1 ]; then
 	echo "RESULT: marker seen (not K230 hardware)"
 	exit 0
