@@ -44,7 +44,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const NAME: &str = "gaia.report.release-html";
-const RECIPE_VERSION: u32 = 58;
+const RECIPE_VERSION: u32 = 59;
 const HTML_FILE: &str = "release-report.html";
 const SECTION_MAP_FILE: &str = "section-map.json";
 
@@ -253,6 +253,7 @@ pub struct ReleaseHtmlInputs<'a> {
     pub mcu_vision_pacing_gate: Option<&'a Value>,
     pub mcu_compute_efficiency_gate: Option<&'a Value>,
     pub mcu_display_subsystem_gate: Option<&'a Value>,
+    pub mcu_arch_audit_gate: Option<&'a Value>,
 }
 
 /// Renders a zero-dependency, self-contained dark-mode HTML release report
@@ -2229,6 +2230,61 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
             score % 10,
             spi / 10,
             spi % 10,
+        );
+    }
+    if let Some(aa) = inputs.mcu_arch_audit_gate {
+        let ok = aa.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = aa
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = aa
+            .get("floor_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = aa
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bus = aa
+            .get("floor_bus_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let mhz = aa
+            .get("floor_flash_mhz")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let iram = aa
+            .get("floor_hot_iram_text_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spills = aa
+            .get("total_ext_spills")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let hd = aa
+            .get("worst_abs_heap_delta_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb = aa
+            .get("worst_imbalance_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let xip = aa
+            .get("worst_xip_stall_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        let _ = write!(
+            out,
+            "<span class=\"pill {cls}\">ARCH-AUDIT: {txt} ({}, score {}.{}%, {active}/3, {}@{mhz}MHz, iram {iram} B, {spills} sp, {hd} hd, imb {}.{}%, xip {xip} us)</span> ",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            escape_html(bus),
+            imb / 10,
+            imb % 10,
         );
     }
     out.push_str("</div></header>\n");
@@ -9827,6 +9883,143 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         out.push_str("</section>\n");
     }
 
+    // 6bi) MCU 3-Monitor Architectural Audit Gate (/v1/platform/arch-audit)
+    if let Some(aa) = inputs.mcu_arch_audit_gate {
+        let ok = aa.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let overall = aa
+            .get("worst_overall")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let score = aa
+            .get("floor_score_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let active = aa
+            .get("floor_active_monitors")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bus = aa
+            .get("floor_bus_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let mhz = aa
+            .get("floor_flash_mhz")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let iram = aa
+            .get("floor_hot_iram_text_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let spills = aa
+            .get("total_ext_spills")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let hd = aa
+            .get("worst_abs_heap_delta_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let imb = aa
+            .get("worst_imbalance_max_permille")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let xip = aa
+            .get("worst_xip_stall_p99_us")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let wmon = aa
+            .get("worst_monitor_tag")
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        let cls = if ok { "pass" } else { "fail" };
+        let txt = if ok { "PASS" } else { "FAIL" };
+        out.push_str("<section class=\"card\">\n<h2>MCU 3-Monitor Architectural Audit Gate</h2>\n");
+        let _ = writeln!(
+            out,
+            "<p><span class=\"pill {cls}\">{txt}</span> Verdict: <code>{}</code> &middot; Score floor: <strong>{}.{}%</strong> &middot; Active monitors: <strong>{active}/3</strong> &middot; Bus/Flash floor: <code>{}@{mhz} MHz</code> &middot; Hot IRAM floor: <strong>{iram} B</strong> &middot; Ext spills: <strong>{spills}</strong> &middot; Heap delta MAX: <strong>{hd} B</strong> &middot; Imbalance MAX: <strong>{}.{}%</strong> &middot; XIP P99: <strong>{xip} us</strong> &middot; Worst monitor: <code>{}</code></p>",
+            escape_html(overall),
+            score / 10,
+            score % 10,
+            escape_html(bus),
+            imb / 10,
+            imb % 10,
+            escape_html(wmon),
+        );
+        if let Some(targets) = aa.get("targets").and_then(Value::as_array) {
+            out.push_str("<table><thead><tr><th>Target</th><th>Overall</th><th>Mask</th><th>O/B/F</th><th>Score</th><th>Worst Monitor</th><th>Bus@MHz</th><th>Hot IRAM (B)</th><th>Spills</th><th>Heap Delta (B)</th><th>Imb (%)</th><th>XIP P99 (us)</th><th>Status</th></tr></thead><tbody>\n");
+            for t in targets {
+                let lbl = t.get("target").and_then(Value::as_str).unwrap_or("?");
+                let tov = t.get("overall").and_then(Value::as_str).unwrap_or("?");
+                let tmask = t
+                    .get("active_monitor_mask")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tact = t
+                    .get("active_monitors")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let to = t.get("optimal_count").and_then(Value::as_u64).unwrap_or(0);
+                let tb = t
+                    .get("bottlenecked_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tf = t.get("faulted_count").and_then(Value::as_u64).unwrap_or(0);
+                let tsc = t
+                    .get("arch_score_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let twm = t
+                    .get("worst_monitor_tag")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let tbus = t
+                    .get("actual_bus_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let tmhz = t
+                    .get("actual_flash_mhz")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tiram = t
+                    .get("hot_iram_text_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tsp = t
+                    .get("total_ext_spills")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let thd = t
+                    .get("max_abs_heap_delta_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let timb = t
+                    .get("imbalance_max_permille")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let txip = t
+                    .get("xip_stall_p99_us")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let tok = t.get("passed").and_then(Value::as_bool).unwrap_or(false);
+                let tcls = if tok { "pass" } else { "fail" };
+                let ttxt = if tok { "PASS" } else { "FAIL" };
+                let _ = writeln!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td><code>0x{tmask:02x}</code> ({tact}/3)</td><td>{to}/{tb}/{tf}</td><td>{}.{}%</td><td><code>{}</code></td><td><code>{}@{tmhz}</code></td><td>{tiram}</td><td>{tsp}</td><td>{thd}</td><td>{}.{}%</td><td>{txip}</td><td><span class=\"pill {tcls}\">{ttxt}</span></td></tr>",
+                    escape_html(lbl),
+                    escape_html(tov),
+                    tsc / 10,
+                    tsc % 10,
+                    escape_html(twm),
+                    escape_html(tbus),
+                    timb / 10,
+                    timb % 10,
+                );
+            }
+            out.push_str("</tbody></table>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
     // 7) Canonical Release SHA256SUMS
     out.push_str(
         "<section class=\"card\">\n<h2>Release Checksums (<code>SHA256SUMS</code>)</h2>\n",
@@ -9922,7 +10115,8 @@ pub fn render_release_html(inputs: &ReleaseHtmlInputs<'_>) -> String {
         mcu_full_fleet_health_gate,
         mcu_vision_pacing_gate,
         mcu_compute_efficiency_gate,
-        mcu_display_subsystem_gate
+        mcu_display_subsystem_gate,
+        mcu_arch_audit_gate
     ),
     outputs(html)
 )]
@@ -9996,6 +10190,7 @@ pub fn report_release_html(
     mcu_vision_pacing_gate: Option<&Artifact>,
     mcu_compute_efficiency_gate: Option<&Artifact>,
     mcu_display_subsystem_gate: Option<&Artifact>,
+    mcu_arch_audit_gate: Option<&Artifact>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
@@ -10079,6 +10274,7 @@ pub fn report_release_html(
     let vision_pacing_obj = opt_obj("mcu_vision_pacing_gate", mcu_vision_pacing_gate)?;
     let compute_eff_obj = opt_obj("mcu_compute_efficiency_gate", mcu_compute_efficiency_gate)?;
     let display_sub_obj = opt_obj("mcu_display_subsystem_gate", mcu_display_subsystem_gate)?;
+    let arch_audit_obj = opt_obj("mcu_arch_audit_gate", mcu_arch_audit_gate)?;
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION).input("release", rel_obj.digest);
     if let Some(o) = pol_obj {
@@ -10278,6 +10474,9 @@ pub fn report_release_html(
     }
     if let Some(o) = display_sub_obj {
         key = key.input("mcu_display_subsystem_gate", o.digest);
+    }
+    if let Some(o) = arch_audit_obj {
+        key = key.input("mcu_arch_audit_gate", o.digest);
     }
 
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
@@ -11151,6 +11350,15 @@ pub fn report_release_html(
                 )
                 .map_err(fail)?;
             }
+            let arch_audit_val = load_checked_json(
+                "mcu_arch_audit_gate",
+                arch_audit_obj,
+                "gaia.mcu-arch-audit-gate",
+            )?;
+            if let Some(ref aa) = arch_audit_val {
+                crate::mcu_arch_audit_gate::reject_arch_audit_forbidden_min_keys(aa, "")
+                    .map_err(fail)?;
+            }
 
             let html = render_release_html(&ReleaseHtmlInputs {
                 bundle: &bundle,
@@ -11230,6 +11438,7 @@ pub fn report_release_html(
                 mcu_vision_pacing_gate: vision_pacing_val.as_ref(),
                 mcu_compute_efficiency_gate: compute_eff_val.as_ref(),
                 mcu_display_subsystem_gate: display_sub_val.as_ref(),
+                mcu_arch_audit_gate: arch_audit_val.as_ref(),
             });
             std::fs::write(work.dir().join(HTML_FILE), html)
                 .map_err(|e| fail(format!("writing {HTML_FILE}: {e}")))
@@ -13284,6 +13493,46 @@ mod tests {
                 )
                 .expect("display subsystem json"),
             ),
+            mcu_arch_audit_gate: Some(
+                &serde_json::from_str::<Value>(
+                    r#"{
+                        "format": "gaia.mcu-arch-audit-gate",
+                        "version": 1,
+                        "passed": true,
+                        "worst_overall": "optimal",
+                        "floor_active_monitors": 3,
+                        "floor_score_permille": 1000,
+                        "floor_bus_mode": "quad",
+                        "floor_flash_mhz": 80,
+                        "floor_hot_iram_text_bytes": 16384,
+                        "total_ext_spills": 0,
+                        "worst_abs_heap_delta_bytes": 0,
+                        "worst_imbalance_max_permille": 85,
+                        "worst_xip_stall_p99_us": 180,
+                        "worst_monitor_tag": "none",
+                        "targets": [{
+                            "target": "arch0",
+                            "overall": "optimal",
+                            "active_monitor_mask": 7,
+                            "active_monitors": 3,
+                            "optimal_count": 3,
+                            "bottlenecked_count": 0,
+                            "faulted_count": 0,
+                            "arch_score_permille": 1000,
+                            "worst_monitor_tag": "none",
+                            "actual_bus_mode": "quad",
+                            "actual_flash_mhz": 80,
+                            "hot_iram_text_bytes": 16384,
+                            "total_ext_spills": 0,
+                            "max_abs_heap_delta_bytes": 0,
+                            "imbalance_max_permille": 85,
+                            "xip_stall_p99_us": 180,
+                            "passed": true
+                        }]
+                    }"#,
+                )
+                .expect("arch audit json"),
+            ),
         });
 
         assert!(html.contains("<!DOCTYPE html>"));
@@ -13395,6 +13644,10 @@ mod tests {
         assert!(html.contains(
             "DISP-SUB: PASS (clean, score 100.0%, 3/3, 0 ur, 0 tear, p99 2400 us, spi 92.0%)"
         ));
+        assert!(html.contains(
+            "ARCH-AUDIT: PASS (optimal, score 100.0%, 3/3, quad@80MHz, iram 16384 B, 0 sp, 0 hd, imb 8.5%, xip 180 us)"
+        ));
+        assert!(html.contains("MCU 3-Monitor Architectural Audit Gate"));
         assert!(html.contains("MCU 3-Monitor Display Subsystem Health Gate"));
         assert!(html.contains("MCU Compute Efficiency Receipt Gate"));
         assert!(html.contains("MCU Vision Pacing Receipt Gate"));
@@ -13588,6 +13841,7 @@ mod tests {
             None,
             None,
             Some(&bad_lat),
+            None,
             None,
             None,
             None,

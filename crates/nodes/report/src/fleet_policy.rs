@@ -61,6 +61,8 @@ pub const SUPPORTED_GATE_FORMATS: &[&str] = &[
     "gaia.image-inspect",
     "gaia.mcu-alert-gate",
     "gaia.mcu-alert-gate-verify",
+    "gaia.mcu-arch-audit-gate",
+    "gaia.mcu-arch-audit-gate-verify",
     "gaia.mcu-budget-diff-verify",
     "gaia.mcu-calib-gate",
     "gaia.mcu-calib-gate-verify",
@@ -5391,6 +5393,153 @@ fn evaluate_one_gate(bytes: &[u8], sha256: String) -> PolicyGateResult {
                                 score % 10,
                                 spi / 10,
                                 spi % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => (PolicyGateStatus::Fail, "verified=false".into()),
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `verified` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-arch-audit-gate" => {
+            if let Err(err) =
+                crate::mcu_arch_audit_gate::reject_arch_audit_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("passed").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let bus = val
+                            .get("floor_bus_mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let mhz = val
+                            .get("floor_flash_mhz")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let iram = val
+                            .get("floor_hot_iram_text_bytes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spills = val
+                            .get("total_ext_spills")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let hd = val
+                            .get("worst_abs_heap_delta_bytes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let imb = val
+                            .get("worst_imbalance_max_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let xip = val
+                            .get("worst_xip_stall_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "{overall}, score {}.{}%, {active}/3, {bus}@{mhz}MHz, iram {iram} B, {spills} sp, {hd} hd, imb {}.{}%, xip {xip} us",
+                                score / 10,
+                                score % 10,
+                                imb / 10,
+                                imb % 10,
+                            ),
+                        )
+                    }
+                    Some(false) => {
+                        let detail = val
+                            .get("violations")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "passed=false".into());
+                        (PolicyGateStatus::Fail, detail)
+                    }
+                    None => (
+                        PolicyGateStatus::Fail,
+                        "missing boolean `passed` field".into(),
+                    ),
+                }
+            }
+        }
+        "gaia.mcu-arch-audit-gate-verify" => {
+            if let Err(err) =
+                crate::mcu_arch_audit_gate::reject_arch_audit_forbidden_min_keys(&val, "")
+            {
+                (PolicyGateStatus::Fail, err)
+            } else {
+                match val.get("verified").and_then(Value::as_bool) {
+                    Some(true) => {
+                        let overall = val
+                            .get("worst_overall")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let score = val
+                            .get("floor_score_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let active = val
+                            .get("floor_active_monitors")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let bus = val
+                            .get("floor_bus_mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("?");
+                        let mhz = val
+                            .get("floor_flash_mhz")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let iram = val
+                            .get("floor_hot_iram_text_bytes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let spills = val
+                            .get("total_ext_spills")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let hd = val
+                            .get("worst_abs_heap_delta_bytes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let imb = val
+                            .get("worst_imbalance_max_permille")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let xip = val
+                            .get("worst_xip_stall_p99_us")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        (
+                            PolicyGateStatus::Pass,
+                            format!(
+                                "verified {overall}, score {}.{}%, {active}/3, {bus}@{mhz}MHz, iram {iram} B, {spills} sp, {hd} hd, imb {}.{}%, xip {xip} us",
+                                score / 10,
+                                score % 10,
+                                imb / 10,
+                                imb % 10,
                             ),
                         )
                     }
