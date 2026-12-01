@@ -158,7 +158,10 @@ pub(crate) fn copy_note(dl: &Path, pool: &Path) -> io::Result<Option<String>> {
 
 /// Links `from` at `to`, or copies it there (through a temporary name, so
 /// `to` is whole or absent) when they are on different file systems. False
-/// when `to` was there already.
+/// when `to` was there already. The temporary name is this call's own (the
+/// process and a count): two steps of one build put the same file at once,
+/// and a name of the process alone had one remove the other's copy before
+/// it was linked (`No such file or directory`).
 fn put(from: &Path, to: &Path) -> io::Result<bool> {
     match fs::hard_link(from, to) {
         Ok(()) => return Ok(true),
@@ -170,7 +173,9 @@ fn put(from: &Path, to: &Path) -> io::Result<bool> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temp: PathBuf = to.with_file_name(format!(".{name}.{}", std::process::id()));
+    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp: PathBuf = to.with_file_name(format!(".{name}.{}.{copy}", std::process::id()));
     gaia_store::copy_file(from, &temp)?;
     match fs::hard_link(&temp, to) {
         Ok(()) => {
@@ -474,6 +479,73 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["zlib-1.3.tar.xz"], "no temporary copy is left");
+    }
+
+    /// Two steps of one build put the same download into a pool on another
+    /// file system at once (the host plan's and the sources' pool passes run
+    /// side by side): each copies through a temporary name of its own, so
+    /// neither removes the other's copy before it is linked.
+    #[test]
+    fn steps_putting_one_download_into_the_pool_at_once_all_succeed() {
+        let Ok(shm) = tempfile::Builder::new().tempdir_in("/dev/shm") else {
+            return;
+        };
+        let disk = tempfile::tempdir().expect("tempdir");
+        let (dl, pool) = (disk.path().join("dl"), shm.path().join("pool"));
+        fs::create_dir_all(&pool).expect("pool");
+        let body = vec![7u8; 1 << 20];
+        fs::create_dir_all(dl.join("zlib")).expect("dl");
+        fs::write(dl.join("zlib/zlib-1.3.tar.xz"), &body).expect("download");
+        let dev = |p: &Path| std::os::unix::fs::MetadataExt::dev(&fs::metadata(p).expect("meta"));
+        if dev(&dl) == dev(&pool) {
+            return;
+        }
+        let hex = gaia_store::file_digest(&dl.join("zlib/zlib-1.3.tar.xz"))
+            .expect("digest")
+            .hex();
+        let src = disk.path().join("buildroot");
+        tree(
+            &src,
+            &[(
+                "package/zlib/zlib.hash",
+                &format!("sha256  {hex}  zlib-1.3.tar.xz\n"),
+            )],
+        );
+        let wanted = wanted(&src).expect("reads");
+        for round in 0..50 {
+            let _ = fs::remove_file(pool.join(&hex));
+            let start = std::sync::Barrier::new(8);
+            let results: Vec<io::Result<Moved>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            harvest(&wanted, &dl, &pool)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("thread"))
+                    .collect()
+            });
+            for result in &results {
+                assert!(result.is_ok(), "round {round}: {result:?}");
+            }
+            let moved: u32 = results
+                .iter()
+                .map(|r| r.as_ref().map_or(0, |m| m.files))
+                .sum();
+            assert_eq!(moved, 1, "round {round}: one pass puts it");
+            assert_eq!(fs::read(pool.join(&hex)).expect("in the pool"), body);
+        }
+        let left: Vec<String> = fs::read_dir(&pool)
+            .expect("pool")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != &hex)
+            .collect();
+        assert!(left.is_empty(), "temporary copies left: {left:?}");
     }
 
     /// A pool under a link whose target was removed is named with the link
