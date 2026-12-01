@@ -8,14 +8,12 @@ resolver = "3"
 edition = "2024"
 version = "2.0.6-dev"
 license = "MIT OR Apache-2.0"
-rust-version = "1.99"
+rust-version = "1.100.1"
 repository = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder"
-homepage = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder"
 
 [workspace.dependencies]
 # Daedalus `next`, locked by commit. Moving the lock is its own PR.
 daedalus = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9", features = ["std", "threads"] }
-daedalus-backend-process = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
