@@ -300,15 +300,26 @@ pub fn forced(why: &str, lines: &[String]) -> Vec<String> {
 
 /// Says why the step builds from nothing: one line in its log (and so on
 /// the console), and the `clean-build` detail the run's summary reads.
+///
+/// A build that continues a kept make directory (its first line is
+/// `resumed: ...`, see `crate::resume`) says that instead, and its detail
+/// has `"resumed": true`.
 pub fn announce(work: &mut Work<'_>, step: &str, output: &str, lines: &[String]) {
     let what = if output.is_empty() { step } else { output };
-    eprintln!(
-        "{step}: {what}: building from nothing: {}",
-        lines.join("; ")
-    );
+    let resumed = lines
+        .first()
+        .is_some_and(|line| line.starts_with("resumed: "));
+    if resumed {
+        eprintln!("{step}: {what}: {}", lines.join("; "));
+    } else {
+        eprintln!(
+            "{step}: {what}: building from nothing: {}",
+            lines.join("; ")
+        );
+    }
     work.detail(
         DETAIL,
-        serde_json::json!({ "output": what, "reasons": lines }),
+        serde_json::json!({ "output": what, "reasons": lines, "resumed": resumed }),
     );
 }
 

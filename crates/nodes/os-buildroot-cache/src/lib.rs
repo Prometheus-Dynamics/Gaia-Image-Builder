@@ -28,10 +28,10 @@
 //! policy; the store is the only state a node keeps.
 
 mod downloads;
-pub mod interrupted;
 mod locked;
 
 pub use downloads::{Filled, LockedFile, fill, locked_file, os_buildroot_downloads};
+pub use gaia_os_buildroot::interrupted;
 pub use gaia_os_buildroot::rebuild::{reasons, settings};
 pub use locked::{check, os_buildroot_locked_downloads, parse};
 

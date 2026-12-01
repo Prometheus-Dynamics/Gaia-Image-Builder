@@ -86,6 +86,7 @@ mod dev;
 mod dlpool;
 mod dtnames;
 mod host;
+pub mod interrupted;
 mod jobs;
 mod kbuild;
 mod out;
@@ -96,6 +97,7 @@ mod pool;
 mod ppd;
 mod progress;
 pub mod rebuild;
+mod resume;
 mod sources;
 mod times;
 mod tools;
@@ -580,6 +582,12 @@ pub fn build_os(
     let why = Why {
         output: &config.output,
         lines: rebuild::explain(rebuild::read(&record).as_ref(), &current),
+        // A dev build keeps its own directory (see `dev`).
+        kept: warm
+            .is_none()
+            .then(|| resume::Kept::new(store.root(), &record, &key)),
+        ram_root: gaia_store::ram_root(store.root(), Path::new(gaia_store::SHM)),
+        used: std::cell::RefCell::new(None),
     };
     if warm.is_some() {
         take_clean(
@@ -705,10 +713,17 @@ fn built(
     }
 }
 
-/// Why a build that misses starts from nothing, said when it does.
+/// Why a build that misses starts from nothing, said when it does, and
+/// where its make may be kept to resume (see `resume`).
 pub(crate) struct Why<'a> {
     pub output: &'a str,
     pub lines: Vec<String>,
+    /// The kept make directory of this key; `None` for a dev build.
+    pub kept: Option<resume::Kept>,
+    /// The store's RAM work directories: a make there is not kept.
+    pub ram_root: PathBuf,
+    /// The make directory the build used, once it has chosen one.
+    pub used: std::cell::RefCell<Option<PathBuf>>,
 }
 
 /// A dev build of inputs a clean build has made takes the clean build's
@@ -922,7 +937,9 @@ fn build(
     warm: Option<&dev::Warm>,
     why: &Why<'_>,
 ) -> Result<(), StepError> {
-    let out = match warm {
+    // The make's directory: the dev build's, else the one `build_steps`
+    // chooses (kept on disk, or the work directory's in RAM).
+    let mut out = match warm {
         Some(warm) => warm.out(),
         None => work.dir().join("out"),
     };
@@ -935,7 +952,20 @@ fn build(
     if let Some(sampler) = sampler {
         work.detail(crate::jobs::SAMPLE_DETAIL, sampler.finish());
     }
+    if let Some(used) = why.used.take() {
+        out = used;
+    }
     times::record(work, &out, host.jobs);
+    if result.is_ok()
+        && let Some(kept) = &why.kept
+    {
+        kept.done().map_err(|e| {
+            StepError::body(
+                NAME,
+                format!("the kept make directory, removed after the build: {e}"),
+            )
+        })?;
+    }
     result
 }
 
@@ -956,9 +986,24 @@ fn build_steps(
     let dir = work.dir().to_path_buf();
     let (out, resolved, manifest) = match warm {
         None => {
-            rebuild::announce(work, NAME, why.output, &why.lines);
-            let out = dir.join("out");
-            let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
+            let kept_fail = io_fail("the kept make directory");
+            let (out, start) = match &why.kept {
+                Some(kept) => {
+                    kept.begin().map_err(kept_fail)?;
+                    kept.start(&dir, &why.ram_root).map_err(kept_fail)?
+                }
+                None => (dir.join("out"), resume::Start::Fresh { lost_in_ram: false }),
+            };
+            why.used.replace(Some(out.clone()));
+            rebuild::announce(work, NAME, why.output, &resume::lines(&start, &why.lines));
+            let resolved = match start {
+                resume::Start::Resumed { resolved, .. } => resolved,
+                resume::Start::Fresh { .. } => {
+                    let resolved = fresh_out(work, prepared, seed, host, slot, &out)?;
+                    resume::configured(&out, &resolved).map_err(kept_fail)?;
+                    resolved
+                }
+            };
             (out, resolved, None)
         }
         Some(warm) => {
@@ -1086,7 +1131,15 @@ fn build_steps(
             set.insert(name.to_string());
         }
     });
+    // A make killed here leaves its marker: the next build of these inputs
+    // redoes the packages it was in (see `resume`). One that exits on its
+    // own takes it away.
+    interrupted::start(&out).map_err(io_fail("the make's marker"))?;
     let made = work.run(&build);
+    interrupted::finish(&out).map_err(io_fail("the make's marker"))?;
+    if made.is_ok() {
+        resume::unmark(&out).map_err(io_fail("the make's marker"))?;
+    }
     pool::record(work, &jobs);
     let made = dlpool::after(NAME, work, src, host, &mismatches, made);
     // The planted host tools are links every seeded package shares: one

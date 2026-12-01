@@ -17,8 +17,9 @@ const JOB_POOL: &str = "job-pool";
 
 /// The lines for the build's Buildroot steps that built from nothing, one
 /// each, with why (`gaia_os_buildroot::rebuild`): `clean build: <output>:
-/// <reason>; <reason>`. Empty when every one was looked up or kept its
-/// directory.
+/// <reason>; <reason>`, or `resumed build: ...` for one that continued its
+/// kept make directory. Empty when every one was looked up or a dev build
+/// kept its directory.
 pub fn clean_build_summary(steps: &[Step]) -> Vec<String> {
     steps
         .iter()
@@ -31,7 +32,12 @@ pub fn clean_build_summary(steps: &[Step]) -> Vec<String> {
                 .filter_map(|reason| reason.as_str())
                 .collect();
             format!(
-                "clean build: {}: {}",
+                "{} build: {}: {}",
+                if detail["resumed"].as_bool() == Some(true) {
+                    "resumed"
+                } else {
+                    "clean"
+                },
                 detail["output"].as_str().unwrap_or("?"),
                 reasons.join("; ")
             )
