@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- `gaia validate` reads recipes. A file with `stages` is a recipe (`--kind recipe` says so), read as planning reads it: its keys, and that every port it names is a stage's. Until now a recipe was taken for a component and refused with a component's keys (`connects: unknown key; the keys here are version, name, description, sources, build, …`). A recipe's unknown key is now said as a description's is: ``recipe firmware: connect: unknown key; did you mean `connects`?``.
+
 - CI builds each example product to its bootloader (`.github/workflows/examples-build.yml`): on a push to `next` that touches the examples, the recipes, the Buildroot node or the planner, every Monday, and on demand. One job per example; only Buildroot's download directory is cached, keyed on the product's `gaia.lock`. `luckfox-aura-bench` passes only when it stops with its documented bootloader message, and a product with a `gaia.lock` that the workflow does not build fails it.
 
 - A path source is the same under any umask. `gaia.source.path` stores a directory with the modes git keeps (directories 0755, files 0755 when any execute bit is set, else 0644), and `gaia lock` records that tree's digest, so a checkout made under umask 002 locks and builds as one made under 022. An `[[install]]` with no `mode` from such a source gets 0644 or 0755, as from git.

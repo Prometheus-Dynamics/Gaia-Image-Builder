@@ -11,6 +11,8 @@ pub enum Kind {
     Board,
     Family,
     Component,
+    /// A recipe: read by `gaia_recipe`, whose format it is.
+    Recipe,
 }
 
 impl Kind {
@@ -20,14 +22,21 @@ impl Kind {
             Self::Board => "board",
             Self::Family => "family",
             Self::Component => "component",
+            Self::Recipe => "recipe",
         }
     }
 
     /// The kind named `text`, as `--kind` takes it.
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Product, Self::Board, Self::Family, Self::Component]
-            .into_iter()
-            .find(|kind| kind.as_str() == text)
+        [
+            Self::Product,
+            Self::Board,
+            Self::Family,
+            Self::Component,
+            Self::Recipe,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == text)
     }
 }
 
@@ -46,6 +55,7 @@ const BOARD_KEYS: [&str; 8] = [
 /// The kind of the file at `path`, from its top-level keys:
 ///
 /// - `images`, or `extends` naming a product: a product.
+/// - `stages`: a recipe.
 /// - a key only boards have (`target`, `kernel`, `partitions`, ...): a
 ///   board, or a family when it has no `name` and no `extends`.
 /// - anything else: a component.
@@ -70,6 +80,8 @@ fn kind_at(path: &Path, depth: usize) -> Result<Kind, Error> {
     };
     Ok(if table.contains_key("images") || extends_a_product() {
         Kind::Product
+    } else if table.contains_key("stages") {
+        Kind::Recipe
     } else if BOARD_KEYS.iter().any(|key| table.contains_key(*key)) {
         if table.contains_key("name") || table.contains_key("extends") {
             Kind::Board
@@ -87,6 +99,9 @@ fn kind_at(path: &Path, depth: usize) -> Result<Kind, Error> {
 ///   component file it names.
 /// - A board is read with the family it extends.
 /// - A family is checked alone: its keys, and the sources it names itself.
+/// - A recipe is read as `gaia_recipe` reads it: its keys, and that every
+///   port it names is a stage's. Which nodes its stages are is not checked
+///   here: that needs the nodes, and planning has them.
 ///
 /// The first error is returned: the file, the key, and the line when known.
 pub fn validate(path: &Path, kind: Option<Kind>) -> Result<Kind, Error> {
@@ -99,6 +114,9 @@ pub fn validate(path: &Path, kind: Option<Kind>) -> Result<Kind, Error> {
         Kind::Board => Board::read(path).map(|_| ())?,
         Kind::Family => board::check_family(path)?,
         Kind::Component => Component::read(path).map(|_| ())?,
+        Kind::Recipe => gaia_recipe::Recipe::read(path)
+            .map(|_| ())
+            .map_err(Error::from_recipe)?,
     }
     Ok(kind)
 }

@@ -224,7 +224,7 @@ fn a_bad_recipe_file_names_the_file_and_key() {
         ),
         (
             RECIPE.replace("[outputs]", "[outptus]"),
-            "unknown field `outptus`",
+            "outptus: unknown key; did you mean `outputs`?",
         ),
         (
             RECIPE.replace("version = 1", "version = 2"),

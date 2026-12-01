@@ -9,7 +9,7 @@ pub const HELP: &str = "\
 gaia: build images from product descriptions
 
 usage:
-  gaia validate <file.toml>... [--kind product|board|family|component] [--recipes DIR]
+  gaia validate <file.toml>... [--kind product|board|family|component|recipe] [--recipes DIR]
   gaia plan  <product.toml> [project flags] [--json] [--dev-reuse]
   gaia build <product.toml> [project flags] [--jobs N] [--config-only | --until STEP]
              [--dev-reuse [--verify]]
@@ -328,7 +328,7 @@ pub fn parse(words: &[String]) -> Result<Command, Stop> {
                         validate.kind =
                             Some(gaia_describe::Kind::parse(text).ok_or_else(|| {
                                 Stop::usage(format!(
-                                    "--kind takes product, board, family or component, not `{text}`"
+                                    "--kind takes product, board, family, component or recipe, not `{text}`"
                                 ))
                             })?);
                     }

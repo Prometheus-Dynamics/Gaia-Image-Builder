@@ -114,7 +114,8 @@ impl Recipe {
             let key = e.path().to_string();
             let key = if key == "." { String::new() } else { key };
             let line = e.inner().span().map(|s| line_of(s.start));
-            let error = Error::new(path, key, e.inner().message().to_string()).at_line(line);
+            let (key, message) = unknown_key(key, e.inner().message());
+            let error = Error::new(path, key, message).at_line(line);
             match &name {
                 Some(name) => error.recipe(name),
                 None => error,
@@ -322,6 +323,37 @@ fn literal(value: &toml::Value) -> Result<daedalus::layers::graph::Lit, String> 
 }
 
 /// The known name nearest `name`, when one is close.
+/// A key a recipe does not have, said as the descriptions say it: `unknown
+/// key`, with the key meant when one is close, else the keys there are.
+/// Any other message is kept.
+fn unknown_key(key: String, message: &str) -> (String, String) {
+    let Some((field, rest)) = message
+        .strip_prefix("unknown field `")
+        .and_then(|rest| rest.split_once('`'))
+    else {
+        return (key, message.to_string());
+    };
+    let expected: Vec<&str> = rest.split('`').skip(1).step_by(2).collect();
+    let key = if key.is_empty() {
+        field.to_string()
+    } else if key.ends_with(field) {
+        key
+    } else {
+        format!("{key}.{field}")
+    };
+    let mut said = "unknown key".to_string();
+    if let Some(near) = closest(field, &expected) {
+        let full = match key.rsplit_once('.') {
+            Some((parent, _)) => format!("{parent}.{near}"),
+            None => near.to_string(),
+        };
+        said.push_str(&format!("; did you mean `{full}`?"));
+    } else if !expected.is_empty() {
+        said.push_str(&format!("; the keys here are {}", expected.join(", ")));
+    }
+    (key, said)
+}
+
 fn closest<'a>(name: &str, known: &[&'a str]) -> Option<&'a str> {
     known
         .iter()

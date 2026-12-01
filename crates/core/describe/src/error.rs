@@ -26,6 +26,22 @@ impl Error {
         }
     }
 
+    /// A recipe's error, in the same words: the recipe, once its name is
+    /// known, before the key.
+    pub(crate) fn from_recipe(error: gaia_recipe::Error) -> Self {
+        let key = match (error.recipe, error.key.is_empty()) {
+            (Some(recipe), true) => format!("recipe {recipe}"),
+            (Some(recipe), false) => format!("recipe {recipe}: {}", error.key),
+            (None, _) => error.key,
+        };
+        Self {
+            file: error.file,
+            line: error.line,
+            key,
+            message: error.message,
+        }
+    }
+
     pub(crate) fn at_line(mut self, line: Option<usize>) -> Self {
         self.line = line;
         self

@@ -127,11 +127,39 @@ files.archive  /…/store/objects/file/…
 …
 ```
 
-A recipe is read and checked when a product that names it is planned:
-`gaia validate` reads products, boards, families and components, not
-recipes.
+`gaia validate` reads a recipe on its own (a file with `stages` is one;
+`--kind recipe` says so), checking its keys and that every port it names
+is a stage's:
+
+```console
+$ gaia validate recipes/gzipped.toml
+ok  recipe  recipes/gzipped.toml
+```
+
+Which node each stage is, and whether it has the ports named, is checked
+when a product that uses the recipe is planned, as below.
 
 ## Mistakes it refuses
+
+A key a recipe does not have, with the one meant (written outside
+`recipes/`: planning reads every recipe there, so one that does not read
+stops every plan):
+
+```toml file=typo/recipe.toml
+version = 1
+name = "typo"
+
+[stages]
+tar = "gaia.compress.tar"
+
+[input]
+build = ["tar.tree"]
+```
+
+```console fails
+$ gaia validate typo/recipe.toml
+gaia: typo/recipe.toml:7: recipe typo: input: unknown key; did you mean `inputs`?
+```
 
 A setting the recipe has no parameter for, or one of the wrong type:
 

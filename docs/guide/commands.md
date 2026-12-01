@@ -11,7 +11,7 @@ does and what it prints.
 
 | Command | Does |
 |---|---|
-| `gaia validate` | reads description files and checks them, planning nothing |
+| `gaia validate` | reads description and recipe files and checks them, planning nothing |
 | `gaia lock` | pins every source a product names in `gaia.lock` ([lock.md](lock.md)) |
 | `gaia plan` | shows what a build would do, running nothing |
 | `gaia build` | runs the plan, keeping each step's result in the store |

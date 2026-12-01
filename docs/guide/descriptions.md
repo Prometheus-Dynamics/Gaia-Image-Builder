@@ -16,9 +16,9 @@ there are (or the one meant, when one is close), so a typo never goes
 unread.
 
 `gaia validate` tells a file's kind from its keys: `images` makes a
-product; a board's keys (`target`, `kernel`, `disk`, ...) make a board,
-or a family when it has no `name`; anything else is a component.
-`--kind` names it instead.
+product; `stages` a recipe ([recipes.md](recipes.md)); a board's keys
+(`target`, `kernel`, `disk`, ...) make a board, or a family when it has
+no `name`; anything else is a component. `--kind` names it instead.
 
 This page writes each kind, beside the files of
 [A first image](first-image.md).
