@@ -196,6 +196,24 @@ pub fn substitute(text: &str, inputs: &[(String, std::path::PathBuf)]) -> Result
 /// dependencies are not met, and says nothing. Without this, a misspelled
 /// option, or a CPU Buildroot has no option for, builds something else.
 /// A later fragment's line for the same symbol is the one that counts.
+/// The fragment and line that last set symbol `name` (not to `n`, and not
+/// `# ... is not set`), when one does.
+pub(crate) fn setting(fragments: &[ConfigFragment], name: &str) -> Option<(String, String)> {
+    let mut found = None;
+    for fragment in fragments {
+        for line in fragment.text.lines() {
+            if let Ok(Some(symbol)) = symbol(line)
+                && symbol == name
+            {
+                let line = line.trim();
+                let unset = line.starts_with('#') || line.ends_with("=n");
+                found = (!unset).then(|| (fragment.name.clone(), line.to_string()));
+            }
+        }
+    }
+    found
+}
+
 pub fn not_taken(resolved: &str, fragments: &[ConfigFragment]) -> Vec<String> {
     use std::collections::BTreeMap;
     let mut wanted: BTreeMap<String, (String, String)> = BTreeMap::new();
