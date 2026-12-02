@@ -18,13 +18,19 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Bumped when the tree listing's encoding changes, which changes every tree
 /// digest.
 const TREE_ENCODING: &[u8] = b"gaia-tree\0v1\0";
 
 const READ_BUFFER: usize = 64 * 1024;
+/// Trees with at least this many regular files and bytes hash files across
+/// worker threads; smaller trees hash inline to avoid thread-spawn overhead.
+const PARALLEL_MIN_FILES: usize = 16;
+const PARALLEL_MIN_BYTES: u64 = 256 * 1024;
+const PARALLEL_MAX_THREADS: usize = 8;
 
 /// A SHA-256 digest. Written as `sha256:<64 hex digits>`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -92,13 +98,15 @@ impl fmt::Debug for Digest {
 
 /// The digest of a regular file's bytes, read in place.
 pub fn file_digest(path: &Path) -> Result<Digest> {
+    let mut buffer = [0_u8; READ_BUFFER];
+    file_digest_with(path, &mut buffer)
+}
+
+fn file_digest_with(path: &Path, buffer: &mut [u8]) -> Result<Digest> {
     let mut file = File::open(path).map_err(|e| Error::io("read", path, e))?;
     let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; READ_BUFFER];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|e| Error::io("read", path, e))?;
+        let read = file.read(buffer).map_err(|e| Error::io("read", path, e))?;
         if read == 0 {
             break;
         }
@@ -110,8 +118,7 @@ pub fn file_digest(path: &Path) -> Result<Digest> {
 /// The digest of the directory tree at `root` (see the module docs). A
 /// device, socket or pipe in the tree is an error: it cannot be stored.
 pub fn tree_digest(root: &Path) -> Result<Digest> {
-    let mut entries = Vec::new();
-    walk(root, &mut Vec::new(), &mut entries)?;
+    let entries = collect_entries(root, true)?;
     Ok(listing_digest(entries))
 }
 
@@ -122,8 +129,7 @@ pub fn tree_digest(root: &Path) -> Result<Digest> {
 /// does. A path source is stored with those modes, so its stored tree's
 /// [`tree_digest`] is this.
 pub fn source_tree_digest(root: &Path) -> Result<Digest> {
-    let mut entries = Vec::new();
-    walk(root, &mut Vec::new(), &mut entries)?;
+    let mut entries = collect_entries(root, true)?;
     for listed in &mut entries {
         match &mut listed.kind {
             Entry::Dir { mode } => *mode = 0o755,
@@ -177,7 +183,109 @@ enum Entry {
     Link { target: Vec<u8> },
 }
 
-fn walk(dir: &Path, prefix: &mut Vec<u8>, out: &mut Vec<Listed>) -> Result<()> {
+struct PendingFile {
+    path: Vec<u8>,
+    fs_path: PathBuf,
+    mode: u32,
+}
+
+fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
+    let mut entries = Vec::new();
+    let mut files = Vec::new();
+    let mut total_bytes = 0_u64;
+    walk(
+        root,
+        &mut Vec::new(),
+        &mut entries,
+        &mut files,
+        &mut total_bytes,
+    )?;
+    entries.reserve(files.len());
+
+    let workers =
+        if allow_parallel && files.len() >= PARALLEL_MIN_FILES && total_bytes >= PARALLEL_MIN_BYTES
+        {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(PARALLEL_MAX_THREADS)
+                .min(files.len())
+        } else {
+            1
+        };
+
+    if workers <= 1 {
+        let mut buffer = [0_u8; READ_BUFFER];
+        for file in files {
+            let digest = file_digest_with(&file.fs_path, &mut buffer)?;
+            entries.push(Listed {
+                path: file.path,
+                kind: Entry::File {
+                    mode: file.mode,
+                    digest,
+                },
+            });
+        }
+        return Ok(entries);
+    }
+
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let parts: Vec<Result<Vec<(usize, Digest)>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let files = &files;
+                let next = &next;
+                let failed = &failed;
+                scope.spawn(move || {
+                    let mut buffer = [0_u8; READ_BUFFER];
+                    let mut local = Vec::new();
+                    loop {
+                        if failed.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(file) = files.get(index) else {
+                            break;
+                        };
+                        match file_digest_with(&file.fs_path, &mut buffer) {
+                            Ok(digest) => local.push((index, digest)),
+                            Err(error) => {
+                                failed.store(true, Ordering::Relaxed);
+                                return Err(error);
+                            }
+                        }
+                    }
+                    Ok(local)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("digest worker panicked"))
+            .collect()
+    });
+
+    for part in parts {
+        for (index, digest) in part? {
+            entries.push(Listed {
+                path: std::mem::take(&mut files[index].path),
+                kind: Entry::File {
+                    mode: files[index].mode,
+                    digest,
+                },
+            });
+        }
+    }
+    Ok(entries)
+}
+
+fn walk(
+    dir: &Path,
+    prefix: &mut Vec<u8>,
+    out: &mut Vec<Listed>,
+    files: &mut Vec<PendingFile>,
+    total_bytes: &mut u64,
+) -> Result<()> {
     let entries = fs::read_dir(dir).map_err(|e| Error::io("list", dir, e))?;
     for entry in entries {
         let entry = entry.map_err(|e| Error::io("list", dir, e))?;
@@ -195,14 +303,13 @@ fn walk(dir: &Path, prefix: &mut Vec<u8>, out: &mut Vec<Listed>) -> Result<()> {
                 path: prefix.clone(),
                 kind: Entry::Dir { mode },
             });
-            walk(&path, prefix, out)?;
+            walk(&path, prefix, out, files, total_bytes)?;
         } else if file_type.is_file() {
-            out.push(Listed {
+            *total_bytes = total_bytes.saturating_add(metadata.len());
+            files.push(PendingFile {
                 path: prefix.clone(),
-                kind: Entry::File {
-                    mode,
-                    digest: file_digest(&path)?,
-                },
+                fs_path: path,
+                mode,
             });
         } else if file_type.is_symlink() {
             let target = fs::read_link(&path).map_err(|e| Error::io("read link", &path, e))?;
@@ -218,4 +325,34 @@ fn walk(dir: &Path, prefix: &mut Vec<u8>, out: &mut Vec<Listed>) -> Result<()> {
         prefix.truncate(start);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn parallel_tree_digest_matches_serial_digest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        fs::create_dir_all(root.join("bin")).expect("mkdir");
+        fs::create_dir_all(root.join("lib")).expect("mkdir");
+        // Exceed PARALLEL_MIN_FILES (16) and PARALLEL_MIN_BYTES (256 KiB).
+        for i in 0..32_u32 {
+            let mut body = vec![(i as u8).wrapping_mul(31); 16 * 1024];
+            body[0] = i as u8;
+            let file = root.join(format!("lib/part-{i:02}.bin"));
+            fs::write(&file, &body).expect("write");
+            if i % 3 == 0 {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
+            }
+        }
+        symlink("../lib/part-00.bin", root.join("bin/main")).expect("symlink");
+
+        let parallel = listing_digest(collect_entries(root, true).expect("parallel"));
+        let serial = listing_digest(collect_entries(root, false).expect("serial"));
+        assert_eq!(parallel, serial);
+        assert_eq!(tree_digest(root).expect("tree_digest"), serial);
+    }
 }
