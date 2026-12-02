@@ -1,6 +1,7 @@
 //! Walking and copying a stored tree: its paths, sorted, and a copy of it
 //! that a pass may change. Modes are kept; symlinks stay links.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -54,9 +55,18 @@ fn walk_into(dir: &Path, prefix: &str, out: &mut Vec<(String, Kind)>) -> Result<
 /// Copies the tree at `from` to `to`, which must not exist yet. Directory
 /// modes are set after their contents are copied.
 pub fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    copy_excluding(from, to, &BTreeSet::new())
+}
+
+/// Copies the tree at `from` to `to`, skipping any relative file or symlink
+/// path listed in `excluded`.
+pub fn copy_excluding(from: &Path, to: &Path, excluded: &BTreeSet<String>) -> Result<(), String> {
     fs::create_dir(to).map_err(|e| format!("{}: {e}", to.display()))?;
     let mut dirs = Vec::new();
     for (relative, kind) in walk(from)? {
+        if kind != Kind::Dir && excluded.contains(&relative) {
+            continue;
+        }
         let src = from.join(&relative);
         let dst = to.join(&relative);
         let fail = |e: std::io::Error| format!("{relative}: {e}");

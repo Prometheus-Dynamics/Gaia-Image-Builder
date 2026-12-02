@@ -164,10 +164,7 @@ pub fn runtime_libs(
         |work| {
             let plan = plan(&root, &extra, &keep).map_err(body)?;
             let out = work.dir().join("tree");
-            tree::copy(&root, &out).map_err(body)?;
-            for path in &plan.removed {
-                std::fs::remove_file(out.join(path)).map_err(|e| body(format!("{path}: {e}")))?;
-            }
+            tree::copy_excluding(&root, &out, &plan.removed).map_err(body)?;
             std::fs::write(work.dir().join("report.txt"), &plan.report)
                 .map_err(|e| body(e.to_string()))
         },
@@ -232,33 +229,27 @@ fn plan(root: &Path, extra: &[Named], keep: &[Named]) -> Result<Plan, String> {
     // Each ELF file's needed names, and each library's files by its name.
     let mut elfs: BTreeMap<String, Elf> = BTreeMap::new();
     let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut jars: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut jars: Vec<String> = Vec::new();
     for (relative, kind) in &entries {
         if *kind != Kind::File {
             continue;
         }
         let path = root.join(relative);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{relative}: {e}"))?;
-        sizes.insert(relative.clone(), bytes.len() as u64);
-        if let Some(elf) = elf::parse(&bytes).map_err(|e| format!("{relative}: {e}"))? {
+        let (len, elf) = elf::inspect_file(&path).map_err(|e| format!("{relative}: {e}"))?;
+        sizes.insert(relative.clone(), len);
+        if let Some(elf) = elf {
             elfs.insert(relative.clone(), elf);
         } else if relative.ends_with(".jar") {
-            jars.push((relative.clone(), bytes));
+            jars.push(relative.clone());
         }
     }
     // A jar's natives for the root's architectures need as a file does:
     // `<jar>!<member>`. A jar that cannot be read keeps every listed library.
     let machines: BTreeSet<u16> = elfs.values().map(|elf| elf.machine).collect();
     let mut unread: Option<String> = None;
-    for (relative, bytes) in jars {
-        let members = match jar::libraries(&bytes) {
-            Ok(members) => members,
-            Err(e) => {
-                unread.get_or_insert(format!("{relative} (a jar that could not be read: {e})"));
-                continue;
-            }
-        };
-        for (member, contents) in members {
+    for relative in jars {
+        let jar_path = root.join(&relative);
+        let read_jar = jar::visit_libraries_in_file(&jar_path, |member, contents| {
             let path = format!("{relative}!{member}");
             match elf::parse(&contents) {
                 Ok(Some(elf)) if machines.contains(&elf.machine) => {
@@ -269,6 +260,9 @@ fn plan(root: &Path, extra: &[Named], keep: &[Named]) -> Result<Plan, String> {
                     unread.get_or_insert(format!("{path} (could not be read: {e})"));
                 }
             }
+        });
+        if let Err(e) = read_jar {
+            unread.get_or_insert(format!("{relative} (a jar that could not be read: {e})"));
         }
     }
     // The listed libraries, in name order, with why each is listed.

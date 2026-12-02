@@ -30,6 +30,27 @@ pub struct Elf {
     pub soname: Option<String>,
 }
 
+/// Reads `path`'s byte length and parses it as ELF only when it begins with the
+/// 4-byte ELF magic. Most files in a root filesystem are not ELF, so checking
+/// the header first avoids reading non-ELF assets and archives into memory.
+pub fn inspect_file(path: &std::path::Path) -> Result<(u64, Option<Elf>), String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    if len < 4 {
+        return Ok((len, None));
+    }
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).map_err(|e| e.to_string())?;
+    if &magic != b"\x7fELF" {
+        return Ok((len, None));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    bytes.extend_from_slice(&magic);
+    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok((len, parse(&bytes)?))
+}
+
 /// The ELF file's contents, or `Ok(None)` when the bytes are not ELF.
 pub fn parse(bytes: &[u8]) -> Result<Option<Elf>, String> {
     if !bytes.starts_with(b"\x7fELF") {

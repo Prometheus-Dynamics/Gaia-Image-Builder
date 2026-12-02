@@ -76,13 +76,9 @@ pub fn prune_libs(store: &str, tree: Tree, cx: &Ctx) -> Result<Tree, StepError> 
     let made = Step::new(&store, cx, PRUNE, key).look_up_or_make(
         &[("tree", Path::new("tree"))],
         |work| {
-            let out = work.dir().join("tree");
-            tree::copy(&root, &out).map_err(|e| body(PRUNE, e))?;
             let links = analyse(&root).map_err(|e| body(PRUNE, e))?;
-            for path in removals(&links) {
-                std::fs::remove_file(out.join(&path))
-                    .map_err(|e| body(PRUNE, format!("{path}: {e}")))?;
-            }
+            let out = work.dir().join("tree");
+            tree::copy_excluding(&root, &out, &removals(&links)).map_err(|e| body(PRUNE, e))?;
             Ok(())
         },
     )?;
@@ -189,8 +185,7 @@ fn analyse(root: &Path) -> Result<Links, String> {
             continue;
         }
         let path = root.join(relative);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{relative}: {e}"))?;
-        if let Some(elf) = elf::parse(&bytes).map_err(|e| format!("{relative}: {e}"))? {
+        if let (_, Some(elf)) = elf::inspect_file(&path).map_err(|e| format!("{relative}: {e}"))? {
             elfs.insert(relative.clone(), elf);
         }
     }
