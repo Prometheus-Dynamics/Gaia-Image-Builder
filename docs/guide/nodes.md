@@ -660,7 +660,10 @@ table line for `device`.
 
 Writes one disk image from a partition table (GPT or MBR), its
 partitions, and its raw blobs at fixed offsets. The layout is checked
-before anything is written, and the disk is written sparse.
+before anything is written, and the disk is written sparse. MBR (`dos`)
+images end at the last placed partition or raw blob (sector-aligned) with
+no trailing zero padding, while still validating against the declared
+medium size; GPT images keep the full declared size for the backup table.
 
 - takes: `store`, `id`, `layout`, `blobs`, `bootloader`, `partitions0…`
 - gives: `image`

@@ -297,6 +297,83 @@ fn an_mbr_disk_matches_its_declared_layout_in_sfdisk() {
     );
 }
 
+#[test]
+fn an_mbr_disk_with_a_larger_medium_size_omits_trailing_zero_padding() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(root.path().join("store")).expect("store");
+    let src = root.path().join("src");
+    std::fs::create_dir_all(&src).expect("src");
+
+    let boot_bytes = pattern(64 * 1024, 11);
+    let slot_bytes = pattern(2 * MIB as usize, 17);
+    let mut boot = partition(
+        "boot",
+        "boot",
+        "0x0c",
+        Some(MIB),
+        Some(put(&store, &src, "boot", &boot_bytes)),
+    );
+    boot.bootable = true;
+    let slot = partition(
+        "slot-a",
+        "rootfs",
+        "0x83",
+        Some(2 * MIB),
+        Some(put(&store, &src, "slot", &slot_bytes)),
+    );
+    let parts = vec![boot, slot];
+
+    // Medium capacity is 64 MiB, but placed partitions end at 1 + 1 + 2 = 4 MiB.
+    let image = disk_image(
+        &store.root().display().to_string(),
+        "compact-mbr",
+        &table(TableScheme::Mbr, Some(64 * MIB)),
+        &parts,
+        &[],
+        &Ctx::new(),
+    )
+    .expect("compact MBR disk");
+
+    assert_eq!(image.size, Size(4 * MIB));
+    let disk_path = store_path(&store, &image);
+    let file_len = std::fs::metadata(&disk_path).expect("metadata").len();
+    assert_eq!(file_len, 4 * MIB);
+
+    let made = bytes_of(&store, &image);
+    assert_eq!(
+        &made[MIB as usize..MIB as usize + boot_bytes.len()],
+        &boot_bytes[..]
+    );
+    assert_eq!(
+        &made[2 * MIB as usize..2 * MIB as usize + slot_bytes.len()],
+        &slot_bytes[..]
+    );
+
+    // Medium capacity is still enforced: a smaller capacity that cannot fit the
+    // partitions is refused.
+    let err = disk_image(
+        &store.root().display().to_string(),
+        "compact-mbr",
+        &table(TableScheme::Mbr, Some(3 * MIB)),
+        &parts,
+        &[],
+        &Ctx::new(),
+    )
+    .expect_err("over medium capacity")
+    .to_string();
+    assert!(err.contains("need"), "{err}");
+
+    if let Some(sfdisk) = sfdisk() {
+        let (out, err) = dump(&sfdisk, &disk_path);
+        assert!(err.trim().is_empty(), "sfdisk stderr: {err}");
+        assert!(out.contains("label: dos"), "{out}");
+        let rows: Vec<&str> = out.lines().filter(|l| l.contains("start=")).collect();
+        assert_eq!(rows.len(), 2, "{out}");
+        assert_eq!(fields(rows[0]), (2048, 2048, "c".to_string()));
+        assert_eq!(fields(rows[1]), (4096, 4096, "83".to_string()));
+    }
+}
+
 /// The store path of an image, for tools that read a file.
 fn store_path(store: &Store, image: &gaia_types::Image) -> PathBuf {
     store.path(&image.object.object_ref().expect("object"))

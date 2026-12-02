@@ -11,6 +11,11 @@
 //!
 //! The disk is written sparse: the zero runs are holes, so an empty
 //! partition costs no space and the file is the same bytes on every host.
+//! For MBR (`dos`) disks, all partitions and raw blobs are still validated
+//! against the board's declared medium capacity (`table.size`), while the
+//! written file ends at the end of the last placed partition or raw blob
+//! (sector-aligned) with no trailing zero padding. GPT disks keep the full
+//! declared size for their end-of-disk backup partition table.
 //! The GUIDs and the MBR disk signature are derived from the disk's `id` and
 //! the partition names, so a `root=PARTUUID=` on a kernel command line stays
 //! valid across rebuilds; a partition's GUID is not the table's, so no
@@ -422,6 +427,7 @@ pub fn disk_image_checked(
         }
     }
     let writes = table_writes(id, table.scheme, &planned, partitions).map_err(fail)?;
+    let image_size = planned.image_size();
 
     let mut key = KeyBuilder::new(NAME, 1)
         .config("id", id)
@@ -434,7 +440,7 @@ pub fn disk_image_checked(
         )
         .config("first", planned.first.to_string())
         .config("alignment", planned.alignment.to_string())
-        .config("size", planned.size.to_string());
+        .config("size", image_size.to_string());
     for (index, (partition, placed)) in partitions.iter().zip(&planned.partitions).enumerate() {
         key = key.config(
             &format!("partition {index}"),
@@ -469,8 +475,7 @@ pub fn disk_image_checked(
         |work| {
             let image = work.dir().join("image.disk");
             let mut file = File::create(&image).map_err(|e| fail(e.to_string()))?;
-            file.set_len(planned.size)
-                .map_err(|e| fail(e.to_string()))?;
+            file.set_len(image_size).map_err(|e| fail(e.to_string()))?;
             for (content, placed) in part_contents.iter().zip(&planned.partitions) {
                 if let Some(content) = content {
                     copy_at(&mut file, &content.path, placed.start).map_err(fail)?;
@@ -505,7 +510,7 @@ pub fn disk_image_checked(
     Ok(Image {
         kind: ImageKind::Disk,
         object: object.into(),
-        size: Size(planned.size),
+        size: Size(image_size),
         partitions: out,
     })
 }

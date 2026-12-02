@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- `gaia.disk` no longer pads MBR (`dos`) disk images with trailing zeros out to the declared medium capacity (`[disk] size`). Every partition and raw blob is still validated to fit within the declared medium size, while the written `image.disk` (and its `Image.size`) now ends cleanly at the end of the last placed partition or raw blob (512-byte sector aligned, minimum 1 sector). GPT disks keep the full declared size for their end-of-disk backup partition table. For MBR boards with a large declared eMMC capacity, this eliminates gigabytes of trailing zero-padding writes and read-back verification during flashing.
+
 - Build and verification hot-path speedups (all bit-for-bit identical outputs and unchanged step keys):
   - `gaia-store`: `tree_digest` and `source_tree_digest` now hash regular files in parallel across up to 8 cores (for trees with >= 16 files and >= 256 KiB) with reused stack buffers instead of per-file heap buffers (**6.32×** faster on a 128 MiB / 512-file tree: 82.5 ms -> 13.1 ms).
   - `gaia-strip`: `gaia.strip.runtime-libs` and `gaia.strip.unused-libs` / `prune-libs` now check the 4-byte ELF magic before reading files (skipping full reads of non-ELF rootfs assets), stream `.jar` central directories and `*.so*` members directly via `File` + `Seek` without buffering whole JARs in RAM, and exclude removed files during tree copy.

@@ -50,7 +50,8 @@ pub struct Placed {
     pub size: u64,
 }
 
-/// The whole layout: the disk's size and where each partition and blob is.
+/// The whole layout: the disk's declared medium capacity (`size`) and where
+/// each partition and blob is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub scheme: TableScheme,
@@ -59,6 +60,39 @@ pub struct Layout {
     pub alignment: u64,
     pub partitions: Vec<Placed>,
     pub blobs: Vec<Placed>,
+}
+
+impl Layout {
+    /// The byte length of the disk image file to write.
+    ///
+    /// A GPT disk writes its backup partition table at the last 33 sectors of
+    /// the declared medium (`self.size`), so the image must be `self.size`
+    /// bytes. An MBR (`dos`) disk has no end-of-disk header, so once every
+    /// partition and raw blob has been validated against `self.size`, the
+    /// image ends cleanly at the end of the last placed partition or raw blob
+    /// (rounded up to a 512-byte sector, minimum 1 sector for the MBR) with no
+    /// trailing zero padding.
+    pub fn image_size(&self) -> u64 {
+        match self.scheme {
+            TableScheme::Gpt => self.size,
+            TableScheme::Mbr => {
+                let last_part = self
+                    .partitions
+                    .iter()
+                    .map(|p| p.start + p.size)
+                    .max()
+                    .unwrap_or(0);
+                let last_blob = self
+                    .blobs
+                    .iter()
+                    .map(|b| b.start + b.size)
+                    .max()
+                    .unwrap_or(0);
+                let end = last_part.max(last_blob).max(SECTOR);
+                align_up(end, SECTOR).min(self.size)
+            }
+        }
+    }
 }
 
 /// Where a GPT disk's backup entries and header start, in bytes from the
@@ -267,6 +301,46 @@ mod tests {
         let parts = [part("a", Some(MIB), None)];
         let made = layout(TableScheme::Gpt, None, None, None, &parts, &[]).expect("layout");
         assert_eq!(made.size, 2 * MIB + MIB);
+        assert_eq!(made.image_size(), 2 * MIB + MIB);
+
+        let sized =
+            layout(TableScheme::Gpt, None, None, Some(16 * MIB), &parts, &[]).expect("layout");
+        assert_eq!(sized.size, 16 * MIB);
+        assert_eq!(sized.image_size(), 16 * MIB);
+    }
+
+    #[test]
+    fn an_mbr_disk_trims_trailing_zero_padding_while_validating_medium_size() {
+        let parts = [
+            part("boot", Some(MIB), None),
+            part("slot-a", Some(2 * MIB), None),
+        ];
+        // Declared medium capacity is 64 MiB, but the last placed partition ends at 4 MiB.
+        let made =
+            layout(TableScheme::Mbr, None, None, Some(64 * MIB), &parts, &[]).expect("layout");
+        assert_eq!(made.size, 64 * MIB);
+        assert_eq!(made.image_size(), 4 * MIB);
+
+        // A raw blob placed after the last partition extends image_size (sector-aligned).
+        let blobs = [BlobInput {
+            name: "tail-blob".into(),
+            offset: 5 * MIB,
+            len: 1000,
+        }];
+        let with_blob =
+            layout(TableScheme::Mbr, None, None, Some(64 * MIB), &parts, &blobs).expect("layout");
+        assert_eq!(with_blob.size, 64 * MIB);
+        assert_eq!(with_blob.image_size(), 5 * MIB + 1024);
+
+        // Empty MBR keeps 1 sector for the boot sector / partition table.
+        let empty = layout(TableScheme::Mbr, None, None, Some(64 * MIB), &[], &[]).expect("layout");
+        assert_eq!(empty.size, 64 * MIB);
+        assert_eq!(empty.image_size(), SECTOR);
+
+        // Partitions exceeding the declared medium capacity are still refused.
+        let err =
+            layout(TableScheme::Mbr, None, None, Some(3 * MIB), &parts, &[]).expect_err("over");
+        assert!(err.contains("need"), "{err}");
     }
 
     #[test]
