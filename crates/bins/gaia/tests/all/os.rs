@@ -3710,3 +3710,48 @@ fn an_overlay_without_its_keep_list_or_with_an_empty_one_fails_by_key() {
     assert!(!out.status.success());
     assert!(err.contains("bootloader.overlay.keep"), "{err}");
 }
+
+/// Structured `[images.budget]` wires `total`, `partitions` and `components`
+/// (mapping component keys to their owner names in `owners.json`, plus `os`)
+/// straight into `gaia.size.budget`.
+#[test]
+fn an_images_budget_wires_partition_and_component_caps_into_size_budget() {
+    let dir = project();
+    let product = dir
+        .path()
+        .join("examples/products/zero-3e-demo/product.toml");
+    let text = std::fs::read_to_string(&product).expect("read");
+    std::fs::write(
+        &product,
+        text.replace(
+            "budget = \"1G\"\n",
+            "budget = { total = \"1G\", partitions = { boot = \"64M\", root = \"256M\" }, components = { os = \"128M\", usb-gadget-network = \"1M\" } }\n",
+        ),
+    )
+    .expect("write");
+    let json = plan(dir.path(), &["--json"]);
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let budget = both["graph"]["graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo.budget")
+        .expect("the budget step");
+    assert_eq!(budget["id"], "gaia.size.budget");
+    let parsed: serde_json::Value = serde_json::from_str(
+        budget["consts"]["budget"]["value"]
+            .as_str()
+            .expect("budget json str"),
+    )
+    .expect("parse budget const");
+    assert_eq!(parsed["total"], 1073741824);
+    assert_eq!(parsed["partitions"]["boot"], 67108864);
+    assert_eq!(parsed["partitions"]["root"], 268435456);
+    assert_eq!(parsed["components"]["os"], 134217728);
+    assert_eq!(parsed["components"]["usb-gadget-network"], 1048576);
+}

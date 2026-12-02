@@ -11,10 +11,12 @@
 //! - an `[[images]]` entry named like one of the base's images adds to it:
 //!   its lists (`components`, `data`, `initramfs`, `keep_setid`,
 //!   `removed_accounts`, `keep_runtime_libs`, `prune_libs`, `assembled`)
-//!   follow the base's, its `os.fragments` are applied after the base's, a
-//!   `budget` replaces the base's, and `[images.settings]` keys replace the
-//!   base's one by one. Its `board`, `recipe` and `os` provider and source
-//!   are the base's and are not written again;
+//!   follow the base's, its `os.fragments` are applied after the base's, its
+//!   `budget` merges with the base's (`total` replaces when given;
+//!   `partitions` and `components` keys merge and override one by one), and
+//!   `[images.settings]` keys replace the base's one by one. Its `board`,
+//!   `recipe` and `os` provider and source are the base's and are not written
+//!   again;
 //! - an entry with any other name is a new image, written whole.
 //!
 //! The merged product is then checked as one. Its lock records each base as
@@ -22,12 +24,14 @@
 //! files ([`Base`]), so a change to a base is a change to the lock.
 
 use crate::common::{
-    RelPath, SizeText, Source, check_rust_sources, check_source, relative, resolve_sources,
+    RelPath, SizeText, Source, check_rust_sources, check_source, parse_size, relative,
+    resolve_sources,
 };
 use crate::dockerfile::hex;
 use crate::{Board, Component, Error, read};
 use gaia_lock::Want;
-use serde::{Deserialize, Serialize};
+use gaia_types::Size;
+use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -105,12 +109,14 @@ pub struct ImageSpec {
     pub os: Option<OsSpec>,
     /// The recipe that lays out the image.
     pub recipe: String,
-    /// The most the image may be: the recipe's image output (its one
-    /// `gaia:image` output; of several, the one no stage takes) is checked
-    /// by `gaia.size.budget`, and a build over it fails, naming the size,
-    /// the budget and the largest contributors. Only for an image with an
-    /// `os`.
-    pub budget: Option<SizeText>,
+    /// Size budgets for the image: total image size, per-partition caps, and
+    /// per-component caps in the merged root (`budget = "64M"` or
+    /// `[images.budget]` with `total`, `partitions`, `components`). The
+    /// recipe's image output (its one `gaia:image` output; of several, the
+    /// one no stage takes) is checked by `gaia.size.budget`, and a build over
+    /// any cap fails, naming every item over budget and the largest
+    /// contributors. Only for an image with an `os`.
+    pub budget: Option<BudgetSpec>,
     /// Absolute paths in the image's EROFS root that keep their setuid and
     /// setgid bits. Every other such bit is cleared when the root is made,
     /// and each one cleared is reported; a listed path the root does not
@@ -151,6 +157,100 @@ pub struct ImageSpec {
     /// types; planning checks them whole, with any `--setting` added.
     #[serde(default)]
     pub settings: toml::Table,
+}
+
+/// Size budgets for an image: total image size, per-partition caps, and
+/// per-component caps in the merged root filesystem.
+///
+/// Written either as a single size (`budget = "64M"`, meaning `total` alone)
+/// or as a table (`[images.budget]` with `total`, `partitions`, and/or
+/// `components`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BudgetSpec {
+    /// The image's total size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<SizeText>,
+    /// Each partition's maximum size, keyed by partition name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub partitions: BTreeMap<String, SizeText>,
+    /// Each component's maximum size in the merged root (`os` or a component
+    /// listed in `components`), keyed by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub components: BTreeMap<String, SizeText>,
+}
+
+impl BudgetSpec {
+    /// True when none of `total`, `partitions` or `components` is set.
+    pub fn is_empty(&self) -> bool {
+        self.total.is_none() && self.partitions.is_empty() && self.components.is_empty()
+    }
+
+    /// Applies an extending product's budget onto this base budget: `total`
+    /// replaces when set, and `partitions` and `components` merge key by key.
+    pub fn merge(&mut self, addition: BudgetSpec) {
+        if addition.total.is_some() {
+            self.total = addition.total;
+        }
+        for (name, limit) in addition.partitions {
+            self.partitions.insert(name, limit);
+        }
+        for (name, limit) in addition.components {
+            self.components.insert(name, limit);
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BudgetSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(deny_unknown_fields, default)]
+        struct Table {
+            total: Option<SizeText>,
+            partitions: BTreeMap<String, SizeText>,
+            components: BTreeMap<String, SizeText>,
+        }
+        struct Visit;
+        impl<'de> de::Visitor<'de> for Visit {
+            type Value = BudgetSpec;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(
+                    "a size such as \"64M\", or a table `{ total, partitions, components }`",
+                )
+            }
+            fn visit_u64<E: de::Error>(self, bytes: u64) -> Result<BudgetSpec, E> {
+                Ok(BudgetSpec {
+                    total: Some(SizeText(Size(bytes))),
+                    ..BudgetSpec::default()
+                })
+            }
+            fn visit_i64<E: de::Error>(self, bytes: i64) -> Result<BudgetSpec, E> {
+                let bytes = u64::try_from(bytes)
+                    .map_err(|_| E::custom(format!("`{bytes}` is not a size: must be >= 0")))?;
+                self.visit_u64(bytes)
+            }
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<BudgetSpec, E> {
+                parse_size(text)
+                    .map(|size| BudgetSpec {
+                        total: Some(SizeText(Size(size))),
+                        ..BudgetSpec::default()
+                    })
+                    .ok_or_else(|| {
+                        E::custom(format!(
+                            "`{text}` is not a size; write bytes, or a number with K, M, G or T"
+                        ))
+                    })
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<BudgetSpec, A::Error> {
+                let table = Table::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(BudgetSpec {
+                    total: table.total,
+                    partitions: table.partitions,
+                    components: table.components,
+                })
+            }
+        }
+        deserializer.deserialize_any(Visit)
+    }
 }
 
 /// A user or group named in `[[images.removed_accounts]]`, and why.
@@ -449,6 +549,54 @@ impl Product {
                     ));
                 }
             }
+            if let Some(budget) = &image.budget {
+                let key = format!("images[{index}].budget");
+                if budget.is_empty() {
+                    return Err(Error::new(
+                        path,
+                        key,
+                        "budget sets nothing: give `total`, `partitions` or `components`",
+                    ));
+                }
+                for name in budget.partitions.keys() {
+                    if name.trim().is_empty() {
+                        return Err(Error::new(
+                            path,
+                            format!("{key}.partitions"),
+                            "partition budget name must not be empty",
+                        ));
+                    }
+                }
+                for name in budget.components.keys() {
+                    let fault = if name.trim().is_empty() {
+                        Some("component budget name must not be empty".to_string())
+                    } else if name == "os" {
+                        image
+                            .os
+                            .is_none()
+                            .then(|| "`os` is the OS's files, and the image has no OS".to_string())
+                    } else if image.initramfs.contains(name) || image.data.contains(name) {
+                        Some(format!(
+                            "`{name}` is not in the root filesystem; a component budget counts files owned in the root"
+                        ))
+                    } else if !image.components.contains(name) {
+                        let mut valid: Vec<String> = image.components.clone();
+                        if image.os.is_some() {
+                            valid.push("os".into());
+                        }
+                        let mut message = format!("`{name}` is not one of the image's components");
+                        if let Some(near) = read::closest(name, &valid) {
+                            message.push_str(&format!("; did you mean `{near}`?"));
+                        }
+                        Some(message)
+                    } else {
+                        None
+                    };
+                    if let Some(fault) = fault {
+                        return Err(Error::new(path, format!("{key}.components.{name}"), fault));
+                    }
+                }
+            }
         }
         if self.images.is_empty() {
             return Err(Error::new(
@@ -535,7 +683,7 @@ struct ImageAddition {
     initramfs: Vec<String>,
     os: Option<OsAddition>,
     recipe: Option<String>,
-    budget: Option<SizeText>,
+    budget: Option<BudgetSpec>,
     #[serde(default)]
     keep_setid: Vec<String>,
     #[serde(default)]
@@ -744,8 +892,11 @@ fn add_to_image(
             None => {}
         }
     }
-    if addition.budget.is_some() {
-        image.budget = addition.budget;
+    if let Some(budget) = addition.budget {
+        match &mut image.budget {
+            Some(base) => base.merge(budget),
+            None => image.budget = Some(budget),
+        }
     }
     image.components.extend(addition.components);
     image.data.extend(addition.data);

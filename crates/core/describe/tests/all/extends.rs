@@ -387,3 +387,109 @@ fn the_merged_product_is_checked_whole() {
     assert_eq!(error.key, "componets");
     assert!(error.message.contains("components"), "{error}");
 }
+
+#[test]
+fn structured_partition_and_component_budgets_merge_across_extends_and_validate() {
+    let dir = fixture();
+    let app = dir.path().join("app/product.toml");
+
+    // Base sets total + boot partition + c component cap; app merges data partition + d component cap + overrides total.
+    write(
+        dir.path(),
+        "base/product.toml",
+        &BASE.replacen(
+            "recipe = \"r\"\n",
+            "recipe = \"r\"\nbudget = { total = \"256M\", partitions = { boot = \"64M\", root = \"128M\" }, components = { os = \"96M\", c = \"8M\" } }\n",
+            1,
+        ),
+    );
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace(
+            "budget = \"1G\"",
+            "budget = { total = \"512M\", partitions = { root = \"192M\", data = \"128M\" }, components = { d = \"32M\" } }",
+        ),
+    );
+    let product = Product::read(&app).expect("reads merged structured budget");
+    let budget = product.images[0].budget.as_ref().expect("merged budget");
+    assert_eq!(budget.total.map(|s| s.0.0), Some(512 * 1024 * 1024));
+    assert_eq!(budget.partitions["boot"].0.0, 64 * 1024 * 1024);
+    assert_eq!(budget.partitions["root"].0.0, 192 * 1024 * 1024);
+    assert_eq!(budget.partitions["data"].0.0, 128 * 1024 * 1024);
+    assert_eq!(budget.components["os"].0.0, 96 * 1024 * 1024);
+    assert_eq!(budget.components["c"].0.0, 8 * 1024 * 1024);
+    assert_eq!(budget.components["d"].0.0, 32 * 1024 * 1024);
+
+    // Scalar base budget merges cleanly with table child adding only component caps.
+    write(
+        dir.path(),
+        "base/product.toml",
+        &BASE.replacen("recipe = \"r\"\n", "recipe = \"r\"\nbudget = \"256M\"\n", 1),
+    );
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace(
+            "budget = \"1G\"",
+            "budget = { components = { d = \"32M\" } }",
+        ),
+    );
+    let product = Product::read(&app).expect("scalar base + table child");
+    let budget = product.images[0].budget.as_ref().expect("merged budget");
+    assert_eq!(budget.total.map(|s| s.0.0), Some(256 * 1024 * 1024));
+    assert_eq!(budget.components["d"].0.0, 32 * 1024 * 1024);
+
+    // Fail-closed: empty budget table refused.
+    write(dir.path(), "base/product.toml", BASE);
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace("budget = \"1G\"", "budget = {}"),
+    );
+    let err = read_error(&app);
+    assert_eq!(err.key, "images[0].budget");
+    assert!(err.message.contains("sets nothing"), "{err}");
+
+    // Fail-closed: unknown key inside budget table reports exact path and suggestion.
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace(
+            "budget = \"1G\"",
+            "budget = { partitons = { boot = \"64M\" } }",
+        ),
+    );
+    let err = read_error(&app);
+    assert!(err.key.contains("budget"), "{err}");
+    assert!(err.message.contains("partitions"), "{err}");
+
+    // Fail-closed: component not on the image is refused with closest match.
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace(
+            "budget = \"1G\"",
+            "budget = { components = { dx = \"4M\" } }",
+        ),
+    );
+    let err = read_error(&app);
+    assert_eq!(err.key, "images[0].budget.components.dx");
+    assert!(
+        err.message.contains("not one of the image's components"),
+        "{err}"
+    );
+
+    // Fail-closed: `os` component budget on an image with no OS is refused.
+    write(
+        dir.path(),
+        "base/product.toml",
+        &BASE.replace(
+            "name = \"plain\"\nboard = \"board.toml\"\nrecipe = \"r\"",
+            "name = \"plain\"\nboard = \"board.toml\"\nrecipe = \"r\"\nbudget = { components = { os = \"32M\" } }",
+        ),
+    );
+    let err = read_error(&dir.path().join("base/product.toml"));
+    assert_eq!(err.key, "images[1].budget.components.os");
+    assert!(err.message.contains("has no OS"), "{err}");
+}

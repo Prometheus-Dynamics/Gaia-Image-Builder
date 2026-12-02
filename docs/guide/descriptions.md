@@ -64,7 +64,7 @@ Each `[[images]]` table:
 | `os` | the OS it is built on: `provider`, `source` and `fragments` ([../os-config.md](../os-config.md)) |
 | `recipe` | the recipe that lays it out ([recipes.md](recipes.md)) |
 | `settings` | values for the recipe's parameters |
-| `budget` | the most the image may be, such as `"64M"`; a build over it fails |
+| `budget` | size caps (`"64M"` for total alone, or `{ total, partitions, components }`); a build over any cap fails |
 | `keep_setid` | paths in the root that keep their setuid and setgid bits |
 | `removed_accounts` | the OS's users and groups the image takes out, each with the reason |
 | `keep_runtime_libs`, `prune_libs` | libraries kept although nothing links them, or removed when nothing does |

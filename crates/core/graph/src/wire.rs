@@ -439,6 +439,7 @@ pub(crate) fn wire(
             builds: &builds,
             data: &data,
             members: &members,
+            loaded,
             lock,
             board,
             product_file: &product_file,
@@ -1648,6 +1649,7 @@ struct ImageIn<'a> {
     data: &'a [(String, u32)],
     /// Every component it names.
     members: &'a [&'a Component],
+    loaded: &'a Loaded,
     lock: &'a Lock,
     board: &'a gaia_describe::Board,
     product_file: &'a Path,
@@ -2340,10 +2342,36 @@ fn image_budget(
     )?;
     g.edge((os.owned, "tree"), (node, "tree"));
     g.edge((os.owned, "owners"), (node, "owners"));
+    let mut payload = serde_json::Map::new();
+    if let Some(total) = &budget.total {
+        payload.insert("total".into(), serde_json::json!(total.0.0));
+    }
+    if !budget.partitions.is_empty() {
+        let parts: serde_json::Map<String, serde_json::Value> = budget
+            .partitions
+            .iter()
+            .map(|(name, limit)| (name.clone(), serde_json::json!(limit.0.0)))
+            .collect();
+        payload.insert("partitions".into(), serde_json::Value::Object(parts));
+    }
+    if !budget.components.is_empty() {
+        let comps: serde_json::Map<String, serde_json::Value> = budget
+            .components
+            .iter()
+            .map(|(name, limit)| {
+                let owner = match at.loaded.components.get(name) {
+                    Some(component) if name != "os" => component.name.clone(),
+                    _ => name.clone(),
+                };
+                (owner, serde_json::json!(limit.0.0))
+            })
+            .collect();
+        payload.insert("components".into(), serde_json::Value::Object(comps));
+    }
     g.set(
         node,
         "budget",
-        Lit::Str(serde_json::json!({ "total": budget.0.0 }).to_string()),
+        Lit::Str(serde_json::Value::Object(payload).to_string()),
     );
     Ok(Some(((*output).clone(), node)))
 }

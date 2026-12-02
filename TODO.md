@@ -29,16 +29,16 @@ Open, in working order:
 8. [ ] Row 2 (B2 env check real-build run): kept open. It closes with a
    test pinning the old-refused/new-passes case, written in F9's PR. Row 5:
    Z2 done (Atlas 1ab54a74); C1 blocked on Atlas's pr/C1.
-9. [ ] F9: `gaia lock` records every Buildroot download. Next after the
-   pause.
+9. [x] F9: `gaia lock` records every Buildroot download (done; see F9 below).
 10. [x] F15 rest: `gaia plan` no-way-in notice (done 92a17bb1), bootloader
     USB sign of life (`[bootloader] usb_sign_of_life`, docs/usb-sign-of-life.md;
     its board check is owed, below). `trial_attempts`: closed on Gaia's side
     2026-11-30, it belongs to Lemnos's slot-record generator; Gaia has no part.
 11. [x] H2 docs/guide: the harness, a first image, the lock, the command, descriptions, recipes and nodes; every page run by `guide::every_guide_page_runs`, the nodes page checked against the registry by `the_nodes_page_is_the_registry`.
-12. [ ] Size budgets per partition and per component: `gaia.size.budget`
-    already checks both (`partitions`, `components`); the product gives only
-    `images[n].budget`, the total. Needs a description key. Not started.
+12. [x] Size budgets per partition and per component: `images[n].budget` now
+    accepts either a scalar size (`"64M"`) or a table `{ total, partitions, components }`
+    (merging across `extends`, validating component/OS ownership, and wiring
+    all caps into `gaia.size.budget`).
 13. [x] LOCK-CHECK-PATHS (coordinator, 2026-11-30), done 6875e1ad: `gaia lock --check` reads no source, so an edited path
     source still "matches" while CI takes --check to mean the lock is
     current. Recommendation: --check hashes each path source, as `gaia lock`
