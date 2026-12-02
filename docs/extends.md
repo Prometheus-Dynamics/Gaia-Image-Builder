@@ -59,7 +59,8 @@ the board product's own file. The base may extend a product in turn.
   - `components`, `data`, `initramfs` and the other lists are appended
     after the base's lists;
   - `os.fragments` are applied after the base's fragments;
-  - `budget` replaces the base's budget;
+  - `budget` merges with the base's: `total` replaces when given, and
+    `partitions` and `components` keys merge and override one by one;
   - each `[images.settings]` key replaces the base's key, and the other
     keys stay.
   - `board`, `recipe`, `os.provider` and `os.source` belong to the base.
@@ -91,7 +92,9 @@ relative to the base's product file. The digest therefore changes when
 the submodule moves to a commit that changes any of them, and
 `gaia lock --check` fails until the app runs `gaia lock` again. The diff
 of `gaia.lock` shows the change. A component's own sources (git, download,
-image) keep their own lock entries, as before.
+image) keep their own lock entries, as before. Each `gaia build` also records
+every extended base's description digest and git `HEAD` (and dirty flag) in
+the run provenance shown by `gaia show`.
 
 ## Errors
 

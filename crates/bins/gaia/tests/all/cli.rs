@@ -326,6 +326,119 @@ fn a_build_records_where_it_came_from() {
     );
 }
 
+/// An extending product's run record and `gaia show` also capture each extended
+/// base product's description digest and git repo HEAD / dirty state.
+#[test]
+fn an_extending_build_records_base_product_provenance() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().join("base");
+    let app = dir.path().join("app");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/packages");
+    copy_dir(&examples, &base);
+    let _ = std::fs::remove_file(base.join("gaia.lock"));
+    let git = |cwd: &Path, args: &[&str]| {
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=gaia",
+                "-c",
+                "user.email=gaia@example.invalid",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let Some(_) = git(&base, &["init", "-q"]) else {
+        println!("git is not available; provenance not compared");
+        return;
+    };
+    git(&base, &["add", "-A"]).expect("add base");
+    git(&base, &["commit", "-q", "-m", "base"]).expect("commit base");
+    let base_head = git(&base, &["rev-parse", "HEAD"]).expect("base head");
+
+    write(
+        &app.join("product.toml"),
+        "version = 1\nextends = \"../base/product.toml\"\nname = \"app-status\"\n",
+    );
+    assert!(
+        gaia(&app, &["lock", "product.toml"]).status.success(),
+        "lock"
+    );
+    let out = gaia(
+        &app,
+        &[
+            "build",
+            "product.toml",
+            "--recipes",
+            "../base/recipes",
+            "--jobs",
+            "2",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let latest = |dir: &Path| -> serde_json::Value {
+        let mut names: Vec<_> = std::fs::read_dir(dir.join("runs"))
+            .expect("runs")
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        serde_json::from_slice(&std::fs::read(names.last().expect("a record")).expect("read"))
+            .expect("json")
+    };
+    let run = latest(&app);
+    let ext = &run["provenance"]["extends"][0];
+    assert_eq!(ext["name"], "robot-status", "{ext}");
+    assert!(
+        ext["digest"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("sha256:")),
+        "{ext}"
+    );
+    assert_eq!(ext["repo"]["head"], base_head.as_str(), "{ext}");
+    assert_eq!(ext["repo"]["dirty"], false, "{ext}");
+
+    let shown = gaia(&app, &["show", "robot-status.ipk"]);
+    assert!(shown.status.success());
+    let text = String::from_utf8(shown.stdout).expect("utf-8");
+    assert!(
+        text.contains("extends robot-status ") && text.contains(&format!("at {base_head})")),
+        "missing base provenance in:\n{text}"
+    );
+
+    // Dirty a tracked file in the extended base repo and rebuild.
+    let base_product = base.join("product.toml");
+    let original = std::fs::read_to_string(&base_product).expect("read");
+    std::fs::write(&base_product, format!("{original}\n# local tweak\n")).expect("dirty");
+    assert!(gaia(&app, &["lock", "product.toml"]).status.success());
+    assert!(
+        gaia(
+            &app,
+            &["build", "product.toml", "--recipes", "../base/recipes"]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        latest(&app)["provenance"]["extends"][0]["repo"]["dirty"],
+        true
+    );
+    let shown_dirty =
+        String::from_utf8(gaia(&app, &["show", "robot-status.ipk"]).stdout).expect("utf-8");
+    assert!(
+        shown_dirty.contains("(dirty: tracked files changed)"),
+        "missing dirty marker in:\n{shown_dirty}"
+    );
+}
+
 /// The commit part of a `gaia <version> (<commit>)` line, or `None` when the
 /// line is not that shape: a 40-hex commit with an optional `-dirty`,
 /// `unknown`, or `gate` (what the gate builds with).

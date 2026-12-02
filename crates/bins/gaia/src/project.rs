@@ -26,6 +26,8 @@ const PATH_TOOLS: &[(&str, &str)] = &[
 
 pub struct Project {
     pub product: PathBuf,
+    /// Extended base products (`extends`), nearest first, for run provenance.
+    pub bases: Vec<gaia_describe::Base>,
     pub setup: Setup,
     pub registry: Registry,
     pub built: Built,
@@ -117,6 +119,7 @@ impl Project {
         }
         Ok(Self {
             product: product.clone(),
+            bases: loaded.product.bases,
             setup,
             registry,
             built,

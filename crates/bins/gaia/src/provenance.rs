@@ -28,6 +28,10 @@ pub struct Provenance {
     /// none (or git is not there to say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_repo: Option<Repo>,
+    /// Extended base products (`extends`), nearest first, each with its
+    /// description digest and git checkout HEAD/dirty state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extends: Vec<ExtendedBase>,
     /// The lock the build read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<File>,
@@ -63,6 +67,17 @@ pub struct Repo {
     pub dirty: bool,
 }
 
+/// One extended base product (`extends`) recorded in run provenance: its
+/// name, absolute path, description digest, and git checkout state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtendedBase {
+    pub name: String,
+    pub path: PathBuf,
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<Repo>,
+}
+
 /// A file the build read, by path and digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
@@ -82,8 +97,9 @@ impl File {
     }
 }
 
-/// The provenance of a build of `options`, whose graph is `doc`.
-pub fn of(options: &args::Project, doc: &GraphDoc) -> Provenance {
+/// The provenance of a build of `options`, whose graph is `doc` and whose
+/// extended base products (nearest first) are `bases`.
+pub fn of(options: &args::Project, doc: &GraphDoc, bases: &[gaia_describe::Base]) -> Provenance {
     let product = std::path::absolute(&options.product).unwrap_or(options.product.clone());
     let dir = product.parent().unwrap_or(Path::new("."));
     let lock = options
@@ -91,6 +107,19 @@ pub fn of(options: &args::Project, doc: &GraphDoc) -> Provenance {
         .clone()
         .unwrap_or_else(|| dir.join("gaia.lock"));
     let names = env_names(doc);
+    let extends = bases
+        .iter()
+        .map(|base| {
+            let path = std::path::absolute(&base.file).unwrap_or_else(|_| base.file.clone());
+            let base_repo = repo(path.parent().unwrap_or(Path::new(".")));
+            ExtendedBase {
+                name: base.name.clone(),
+                path,
+                digest: base.digest.clone(),
+                repo: base_repo,
+            }
+        })
+        .collect();
     Provenance {
         gaia: format!(
             "gaia {} ({})",
@@ -100,6 +129,7 @@ pub fn of(options: &args::Project, doc: &GraphDoc) -> Provenance {
         command: std::env::args().collect(),
         cwd: std::env::current_dir().unwrap_or_default(),
         product_repo: repo(dir),
+        extends,
         lock: Some(File::of(&lock)),
         inputs: options
             .inputs
@@ -183,6 +213,29 @@ pub fn lines(p: &Provenance) -> Vec<String> {
         )),
         None => lines.push("product repo none (not in a git checkout)".into()),
     }
+    for base in &p.extends {
+        match &base.repo {
+            Some(repo) => lines.push(format!(
+                "extends {} {} {} (repo {} at {}{})",
+                base.name,
+                base.path.display(),
+                base.digest,
+                repo.top.display(),
+                repo.head,
+                if repo.dirty {
+                    " (dirty: tracked files changed)"
+                } else {
+                    ""
+                }
+            )),
+            None => lines.push(format!(
+                "extends {} {} {}",
+                base.name,
+                base.path.display(),
+                base.digest
+            )),
+        }
+    }
     let file = |f: &File| {
         format!(
             "{} {}",
@@ -258,6 +311,7 @@ mod tests {
             &doc(
                 serde_json::json!({"key_env": {"type": "str", "value": name}, "pubkey_env": {"type": "str", "value": ""}}),
             ),
+            &[],
         );
         assert_eq!(p.env, BTreeMap::from([(name.to_string(), false)]));
         assert_eq!(p.settings, ["img.version=1.0"]);
@@ -280,5 +334,79 @@ mod tests {
         ] {
             assert!(shown.contains(want), "no `{want}` in:\n{shown}");
         }
+    }
+
+    #[test]
+    fn extended_base_products_record_digest_and_git_repo_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app_dir = dir.path().join("app");
+        let base_dir = dir.path().join("base");
+        std::fs::create_dir_all(&app_dir).expect("mkdir app");
+        std::fs::create_dir_all(&base_dir).expect("mkdir base");
+        std::fs::write(app_dir.join("product.toml"), "version = 1\n").expect("app");
+        std::fs::write(app_dir.join("gaia.lock"), "version = 1\n").expect("lock");
+        let base_file = base_dir.join("product.toml");
+        std::fs::write(&base_file, "version = 1\n").expect("base");
+
+        // Initialize a real git repo in base_dir so provenance captures HEAD + dirty state.
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(&base_dir)
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.org"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["add", "product.toml"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let head = String::from_utf8(
+            Command::new("git")
+                .arg("-C")
+                .arg(&base_dir)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .expect("rev-parse")
+                .stdout,
+        )
+        .expect("utf8")
+        .trim()
+        .to_string();
+
+        let options = args::Project {
+            product: app_dir.join("product.toml"),
+            ..Default::default()
+        };
+        let bases = vec![gaia_describe::Base {
+            name: "board-base".into(),
+            file: base_file.clone(),
+            digest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .into(),
+        }];
+        let clean = of(&options, &doc(serde_json::json!({})), &bases);
+        assert_eq!(clean.extends.len(), 1);
+        assert_eq!(clean.extends[0].name, "board-base");
+        let clean_repo = clean.extends[0].repo.as_ref().expect("base repo");
+        assert_eq!(clean_repo.head, head);
+        assert!(!clean_repo.dirty);
+        let shown_clean = lines(&clean).join("\n");
+        assert!(
+            shown_clean.contains("extends board-base ")
+                && shown_clean.contains(&format!("at {head})")),
+            "{shown_clean}"
+        );
+
+        // Dirty a tracked file in base_dir and verify dirty flag flips true.
+        std::fs::write(&base_file, "version = 1\n# edited\n").expect("dirty");
+        let dirty = of(&options, &doc(serde_json::json!({})), &bases);
+        assert!(dirty.extends[0].repo.as_ref().expect("repo").dirty);
+        let shown_dirty = lines(&dirty).join("\n");
+        assert!(
+            shown_dirty.contains("(dirty: tracked files changed)"),
+            "{shown_dirty}"
+        );
     }
 }
