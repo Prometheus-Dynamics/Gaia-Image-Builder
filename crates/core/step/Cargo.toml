@@ -8,7 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
 gaia-store = { path = "../store" }
 rustix = { version = "1", features = ["process", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -16,11 +16,11 @@ serde_json = "1"
 sha2 = "0.11.0"
 
 [dev-dependencies]
-daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
 daedalus = { workspace = true }
-daedalus-cpu = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
-daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
-daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
+daedalus-cpu = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
 tempfile = "3"
 rustix = { version = "1", features = ["process", "time"] }
 

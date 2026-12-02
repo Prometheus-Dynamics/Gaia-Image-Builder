@@ -303,6 +303,7 @@ pub(crate) fn group(recipe: &Recipe, values: &toml::Table, from: &Path) -> Resul
         inputs,
         outputs,
         consts,
+        edge_policies: Default::default(),
         metadata: Default::default(),
     })
 }

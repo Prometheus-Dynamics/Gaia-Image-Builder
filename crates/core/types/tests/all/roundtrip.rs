@@ -67,7 +67,9 @@ fn load() -> LoadedHost {
     LoadedHost::load(planned, LoadOptions::default()).expect("loads")
 }
 
-fn through<T: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static>(
+fn through<
+    T: daedalus_types::Typed + Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static,
+>(
     loaded: &mut LoadedHost,
     index: usize,
     value: T,

@@ -12,9 +12,9 @@ publish = false
 base64 = "=0.22.1"
 blake2 = "=0.10.6"
 daedalus = { workspace = true }
-daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
-daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
-daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "b3916178f255ab9f55d230dff1395c08b3bca2c9" }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
 ed25519-dalek = "=2.2.0"
 gaia-step = { path = "../../core/step" }
 gaia-store = { path = "../../core/store" }
