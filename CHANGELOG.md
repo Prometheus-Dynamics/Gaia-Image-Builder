@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- `recipes/rpi-ramdisk-boot.toml` and `recipes/rpi-ramdisk-boot-generated.toml` now compress the initramfs with `gaia.compress.zstd` (`initramfs_level`, default `19`, 1..=22; `initramfs_threads`, default `1`, deterministic across any thread count; requires `CONFIG_RD_ZSTD=y` in the kernel). `initramfs_name` stays `"initramfs.cpio"` by default so existing `config.txt` lines keep working unchanged (Linux detects zstd by magic bytes regardless of suffix). `gaia sizes` also now reports `compressed <codec>` rows for `gaia.compress.{zstd,xz,gzip}`.
+
 - Run provenance (`provenance` in the run record, printed by `gaia show`) now also records every extended base product (`extends`): its name, absolute path, description digest, and the base git checkout's `HEAD` and dirty state. An app product built via `extends` (such as an app over a board-base submodule) therefore records both its own checkout and its base repository's exact commit automatically.
 
 - An image's `budget` now accepts per-partition and per-component caps in addition to the total size: write either a scalar size (`budget = "512M"`, meaning `total` alone, unchanged) or a table (`budget = { total = "512M", partitions = { boot = "64M", root = "256M" }, components = { os = "128M", app = "32M" } }`). Across `extends`, `total` replaces when given while `partitions` and `components` merge key by key. Component names are validated against the image's root components (and `os`), mapped to their `owners.json` names, and passed straight into `gaia.size.budget`.

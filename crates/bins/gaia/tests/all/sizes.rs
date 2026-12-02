@@ -40,6 +40,7 @@ fn the_sizes_of_a_run_are_read_from_its_record_and_the_store() {
     write(&root.join("erofs.img"), &[4u8; 4096]);
     write(&root.join("bundle.img"), &[5u8; 6000]);
     write(&root.join("first-flash.img.xz"), &[6u8; 700]);
+    write(&root.join("initramfs.cpio.zst"), &[8u8; 1234]);
     let tree = |name: &str| store.put_tree(&root.join(name)).expect("put").to_string();
     let file = |name: &str| store.put_file(&root.join(name)).expect("put").to_string();
     let record = serde_json::json!({
@@ -74,6 +75,9 @@ fn the_sizes_of_a_run_are_read_from_its_record_and_the_store() {
             }},
             {"step": "gaia.flash.image", "key": "sha256:06", "made": true, "ms": 1, "outputs": {
                 "file": file("first-flash.img.xz"),
+            }},
+            {"step": "gaia.compress.zstd", "key": "sha256:07", "made": true, "ms": 1, "outputs": {
+                "compressed": file("initramfs.cpio.zst"),
             }},
         ],
     });
@@ -111,6 +115,7 @@ fn the_sizes_of_a_run_are_read_from_its_record_and_the_store() {
             .1
     };
     assert_eq!(find("output img.slot", ""), 4096);
+    assert_eq!(find("compressed zstd", ""), 1234);
     assert_eq!(find("kernel Image", "raw"), 5000);
     // Five thousand equal bytes gzip to a few dozen.
     assert!(find("kernel Image", "gzip") < 100);

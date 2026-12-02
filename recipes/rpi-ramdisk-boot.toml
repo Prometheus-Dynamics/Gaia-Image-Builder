@@ -8,8 +8,8 @@
 # nothing else) and boot.img, a FAT16 image (deterministic: see
 # gaia.fs.vfat) holding, at its root:
 # - the kernel, as `kernel_name` (kernel8.img);
-# - the built tree as a newc initramfs, as `initramfs_name`; the whole
-#   system runs from it;
+# - the built tree as a zstd-compressed newc initramfs, as `initramfs_name`
+#   (the kernel must have CONFIG_RD_ZSTD=y); the whole system runs from it;
 # - the device trees and overlays `device_trees` names, out of the kernel
 #   build's (`path` or `path=to`, e.g. `dwc2.dtbo=overlays/dwc2.dtbo`);
 # - config.txt (`config`, the firmware's settings: it must load the kernel
@@ -21,10 +21,11 @@
 # then boot.img this way. That reference image was not made by this recipe.
 version = 1
 name = "rpi-ramdisk-boot"
-description = "A Raspberry Pi RAM boot: config.txt with boot_ramdisk=1 beside a FAT16 boot.img of the kernel, the built tree as initramfs, device trees, config.txt and cmdline.txt."
+description = "A Raspberry Pi RAM boot: config.txt with boot_ramdisk=1 beside a FAT16 boot.img of the kernel, the built tree as a zstd-compressed initramfs, device trees, config.txt and cmdline.txt."
 
 [stages]
 initramfs = "gaia.initramfs"
+compress = "gaia.compress.zstd"
 kernel = "gaia.tree.role"
 cpio = "gaia.tree.role"
 device_trees = "gaia.tree.select"
@@ -40,6 +41,10 @@ to = "cpio.tree"
 
 [[connects]]
 from = "initramfs.archive"
+to = "compress.artifact"
+
+[[connects]]
+from = "compress.compressed"
 to = "cpio.from"
 
 [[connects]]
@@ -99,8 +104,20 @@ sets = ["kernel.path"]
 [parameters.initramfs_name]
 type = "string"
 default = "initramfs.cpio"
-description = "The initramfs's name in boot.img; config.txt's `initramfs <name> followkernel` names it."
+description = "The zstd-compressed initramfs's name in boot.img; config.txt's `initramfs <name> followkernel` names it (the kernel detects zstd by magic bytes regardless of suffix)."
 sets = ["cpio.role"]
+
+[parameters.initramfs_level]
+type = "int"
+default = 19
+description = "zstd level for the initramfs, 1 to 22 (the kernel must have CONFIG_RD_ZSTD=y)."
+sets = ["compress.level"]
+
+[parameters.initramfs_threads]
+type = "int"
+default = 1
+description = "zstd threads for the initramfs (at least 1); does not change the output bytes."
+sets = ["compress.threads"]
 
 [parameters.device_trees]
 type = "string"

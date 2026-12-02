@@ -270,6 +270,40 @@ fn slot_disk_is_slot_boot_and_more() {
     }
 }
 
+/// `rpi-ramdisk-boot-generated` is `rpi-ramdisk-boot` plus the generated board
+/// overlay: every stage, input, output, constant and parameter of
+/// `rpi-ramdisk-boot` stays in sync.
+#[test]
+fn rpi_ramdisk_boot_generated_is_rpi_ramdisk_boot_and_more() {
+    let recipes = Recipes::load_dir(repo().join("recipes")).expect("the recipes load");
+    let plain = &recipes.by_name["rpi-ramdisk-boot"];
+    let generated = &recipes.by_name["rpi-ramdisk-boot-generated"];
+    for (stage, node) in &plain.stages {
+        assert_eq!(generated.stages.get(stage), Some(node), "stage {stage}");
+    }
+    for (input, ports) in &plain.inputs {
+        let have = generated.inputs.get(input).expect(input);
+        for port in ports {
+            assert!(have.contains(port), "input {input}: {port}");
+        }
+    }
+    for (output, port) in &plain.outputs {
+        assert_eq!(generated.outputs.get(output), Some(port), "output {output}");
+    }
+    for (port, value) in &plain.consts {
+        assert_eq!(generated.consts.get(port), Some(value), "const {port}");
+    }
+    for (name, parameter) in &plain.parameters {
+        let have = generated.parameters.get(name).expect(name);
+        assert_eq!(have.kind, parameter.kind, "parameter {name}");
+        assert_eq!(have.default, parameter.default, "parameter {name}");
+        assert_eq!(have.description, parameter.description, "parameter {name}");
+        for port in &parameter.sets {
+            assert!(have.sets.contains(port), "parameter {name}: {port}");
+        }
+    }
+}
+
 /// `esp-flash-prebuilt` is `esp-flash` with `source` in place of `build`:
 /// stages, outputs and parameters must stay identical.
 #[test]

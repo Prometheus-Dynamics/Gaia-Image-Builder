@@ -290,6 +290,12 @@ pub fn sizes(options: &args::Sizes) -> Result<(), Stop> {
                     row("initramfs".into(), bytes, short(object));
                 }
             }
+            "gaia.compress.zstd" | "gaia.compress.xz" | "gaia.compress.gzip" => {
+                if let Some((bytes, object)) = file("compressed") {
+                    let codec = step.step.trim_start_matches("gaia.compress.");
+                    row(format!("compressed {codec}"), bytes, short(object));
+                }
+            }
             "gaia.generate.image" => {
                 if let Some((bytes, object)) = file("image") {
                     let what = match given_as.get(&object.digest.hex()) {

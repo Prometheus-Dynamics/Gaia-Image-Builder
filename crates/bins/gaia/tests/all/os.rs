@@ -1796,7 +1796,8 @@ fn a_ramdisk_boot_takes_the_kernel_the_tree_and_the_named_device_trees() {
         "zero-3e-demo.rootfs.runtime-libs.tree -> zero-3e-demo::initramfs.tree",
         "zero-3e-demo.kernel.kernel -> zero-3e-demo::kernel.from",
         "zero-3e-demo::kernel.tree -> zero-3e-demo::cpio.tree",
-        "zero-3e-demo::initramfs.archive -> zero-3e-demo::cpio.from",
+        "zero-3e-demo::initramfs.archive -> zero-3e-demo::compress.artifact",
+        "zero-3e-demo::compress.compressed -> zero-3e-demo::cpio.from",
         "zero-3e-demo.kernel.device_trees -> zero-3e-demo::device_trees.from",
         "zero-3e-demo::cpio.tree -> zero-3e-demo::device_trees.tree",
         "zero-3e-demo::device_trees.tree -> zero-3e-demo::config.tree",
@@ -1876,6 +1877,8 @@ fn a_ramdisk_boot_takes_the_kernel_the_tree_and_the_named_device_trees() {
     assert_eq!(value("zero-3e-demo::fat", "fat_size"), 16);
     assert_eq!(value("zero-3e-demo::fat", "size"), 0);
     assert_eq!(value("zero-3e-demo::kernel", "role"), "kernel8.img");
+    assert_eq!(value("zero-3e-demo::compress", "level"), 19);
+    assert_eq!(value("zero-3e-demo::compress", "threads"), 1);
     assert_eq!(value("zero-3e-demo::cpio", "role"), "initramfs.cpio");
     assert_eq!(value("zero-3e-demo::config", "path"), "config.txt");
     assert_eq!(
@@ -3206,7 +3209,7 @@ fn a_generated_ramdisk_boot_takes_the_generators_overlay_and_fragment() {
     edit(
         &product,
         "id = \"zero-3e-demo\"",
-        "device_trees = \"rk3566-radxa-zero-3e.dtb\"\nboard_overlay = \"overlays/board.dtbo\"\nconfig = \"kernel=kernel8.img\\ndtoverlay=board\\n\"\ncmdline = \"rdinit=/init\"",
+        "device_trees = \"rk3566-radxa-zero-3e.dtb\"\nboard_overlay = \"overlays/board.dtbo\"\ninitramfs_level = 9\ninitramfs_threads = 4\nconfig = \"kernel=kernel8.img\\ndtoverlay=board\\n\"\ncmdline = \"rdinit=/init\"",
     );
     let tools = [
         "--tool",
@@ -3241,6 +3244,8 @@ fn a_generated_ramdisk_boot_takes_the_generators_overlay_and_fragment() {
         "zero-3e-demo.hello-rust.generate.tree -> zero-3e-demo.hello-rust.fragment0.from",
         "zero-3e-demo.hello-rust.fragment0.layer -> zero-3e-demo.assembled0.parts0",
         "zero-3e-demo.rootfs.runtime-libs.tree -> zero-3e-demo::initramfs.tree",
+        "zero-3e-demo::initramfs.archive -> zero-3e-demo::compress.artifact",
+        "zero-3e-demo::compress.compressed -> zero-3e-demo::cpio.from",
     ] {
         assert!(
             squeezed(&text).contains(&squeezed(line)),
@@ -3274,6 +3279,8 @@ fn a_generated_ramdisk_boot_takes_the_generators_overlay_and_fragment() {
         consts("zero-3e-demo::board_overlay")["files"]["value"],
         "overlays/board.dtbo"
     );
+    assert_eq!(consts("zero-3e-demo::compress")["level"]["value"], 9);
+    assert_eq!(consts("zero-3e-demo::compress")["threads"]["value"], 4);
 
     // Without a generator that provides board-overlay, the plan says so.
     std::fs::write(

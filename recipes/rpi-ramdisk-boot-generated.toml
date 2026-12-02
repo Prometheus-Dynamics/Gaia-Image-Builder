@@ -19,6 +19,7 @@ description = "rpi-ramdisk-boot with the board overlay the image's generator wri
 
 [stages]
 initramfs = "gaia.initramfs"
+compress = "gaia.compress.zstd"
 kernel = "gaia.tree.role"
 cpio = "gaia.tree.role"
 device_trees = "gaia.tree.select"
@@ -36,6 +37,10 @@ to = "cpio.tree"
 
 [[connects]]
 from = "initramfs.archive"
+to = "compress.artifact"
+
+[[connects]]
+from = "compress.compressed"
 to = "cpio.from"
 
 [[connects]]
@@ -111,8 +116,20 @@ sets = ["kernel.path"]
 [parameters.initramfs_name]
 type = "string"
 default = "initramfs.cpio"
-description = "The initramfs's name in boot.img; config.txt's `initramfs <name> followkernel` names it."
+description = "The zstd-compressed initramfs's name in boot.img; config.txt's `initramfs <name> followkernel` names it (the kernel detects zstd by magic bytes regardless of suffix)."
 sets = ["cpio.role"]
+
+[parameters.initramfs_level]
+type = "int"
+default = 19
+description = "zstd level for the initramfs, 1 to 22 (the kernel must have CONFIG_RD_ZSTD=y)."
+sets = ["compress.level"]
+
+[parameters.initramfs_threads]
+type = "int"
+default = 1
+description = "zstd threads for the initramfs (at least 1); does not change the output bytes."
+sets = ["compress.threads"]
 
 [parameters.device_trees]
 type = "string"
