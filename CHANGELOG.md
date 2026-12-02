@@ -6,7 +6,14 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
-- `recipes/rpi-ramdisk-boot.toml` and `recipes/rpi-ramdisk-boot-generated.toml` now compress the initramfs with `gaia.compress.zstd` (`initramfs_level`, default `19`, 1..=22; `initramfs_threads`, default `1`, deterministic across any thread count; requires `CONFIG_RD_ZSTD=y` in the kernel). `initramfs_name` stays `"initramfs.cpio"` by default so existing `config.txt` lines keep working unchanged (Linux detects zstd by magic bytes regardless of suffix). `gaia sizes` also now reports `compressed <codec>` rows for `gaia.compress.{zstd,xz,gzip}`.
+- Build and verification hot-path speedups (all bit-for-bit identical outputs and unchanged step keys):
+  - `gaia-store`: `tree_digest` and `source_tree_digest` now hash regular files in parallel across up to 8 cores (for trees with >= 16 files and >= 256 KiB) with reused stack buffers instead of per-file heap buffers (**6.32×** faster on a 128 MiB / 512-file tree: 82.5 ms -> 13.1 ms).
+  - `gaia-strip`: `gaia.strip.runtime-libs` and `gaia.strip.unused-libs` / `prune-libs` now check the 4-byte ELF magic before reading files (skipping full reads of non-ELF rootfs assets), stream `.jar` central directories and `*.so*` members directly via `File` + `Seek` without buffering whole JARs in RAM, and exclude removed files during tree copy.
+  - `gaia-compress`: `gaia.compress.zstd` and `gaia.compress.xz` treat `threads <= 0` as automatic parallelism (up to 8 cores, byte-identical output); `recipes/rpi-ramdisk-boot.toml` and `recipes/rpi-ramdisk-boot-generated.toml` default `initramfs_threads = 0`.
+  - `gaia-size`: `gaia.size.budget` checks `total` and `partitions` without reading `owners.json` or walking the tree when no component caps are set (**178×** faster on a 5,000-file rootfs: 11.5 ms -> 0.06 ms), and stats only capped components on passing component-budget checks (**3.1×** faster), deferring the full walk to budget-failure reporting.
+  - `gaia` provenance: combines `git rev-parse --show-toplevel HEAD` into one subprocess and caches git repo state by top-level directory across `product_repo` and `extends`.
+
+- `recipes/rpi-ramdisk-boot.toml` and `recipes/rpi-ramdisk-boot-generated.toml` now compress the initramfs with `gaia.compress.zstd` (`initramfs_level`, default `19`, 1..=22; `initramfs_threads`, default `0` = automatic up to 8 cores, deterministic across any thread count; requires `CONFIG_RD_ZSTD=y` in the kernel). `initramfs_name` stays `"initramfs.cpio"` by default so existing `config.txt` lines keep working unchanged (Linux detects zstd by magic bytes regardless of suffix). `gaia sizes` also now reports `compressed <codec>` rows for `gaia.compress.{zstd,xz,gzip}`.
 
 - Run provenance (`provenance` in the run record, printed by `gaia show`) now also records every extended base product (`extends`): its name, absolute path, description digest, and the base git checkout's `HEAD` and dirty state. An app product built via `extends` (such as an app over a board-base submodule) therefore records both its own checkout and its base repository's exact commit automatically.
 

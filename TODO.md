@@ -26,9 +26,11 @@ Open, in working order:
    blocked on Lemnos's M2 rev.
 7. [ ] Row 40 USB load drop: waiting for the next drop's relay log to name
    the error.
-8. [ ] Row 2 (B2 env check real-build run): kept open. It closes with a
-   test pinning the old-refused/new-passes case, written in F9's PR. Row 5:
-   Z2 done (Atlas 1ab54a74); C1 blocked on Atlas's pr/C1.
+8. [ ] Row 2 (B2 env check real-build run): the old-refused/new-passes node test
+   already landed in `1db105c4` (`crates/nodes/disk/tests/all/disk.rs:552`) and
+   `gaia.os.buildroot` exports `bootloader/u-boot.config`; only a real U-Boot
+   build run (RK35xx, non-Raze) remains. Row 5: Z2 done (Atlas 1ab54a74); C1
+   blocked on Atlas's pr/C1.
 9. [x] F9: `gaia lock` records every Buildroot download (done; see F9 below).
 10. [x] F15 rest: `gaia plan` no-way-in notice (done 92a17bb1), bootloader
     USB sign of life (`[bootloader] usb_sign_of_life`, docs/usb-sign-of-life.md;
