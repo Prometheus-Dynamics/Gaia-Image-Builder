@@ -107,11 +107,13 @@ pub fn of(options: &args::Project, doc: &GraphDoc, bases: &[gaia_describe::Base]
         .clone()
         .unwrap_or_else(|| dir.join("gaia.lock"));
     let names = env_names(doc);
+    let mut repo_cache: BTreeMap<PathBuf, Repo> = BTreeMap::new();
+    let product_repo = repo_cached(dir, &mut repo_cache);
     let extends = bases
         .iter()
         .map(|base| {
             let path = std::path::absolute(&base.file).unwrap_or_else(|_| base.file.clone());
-            let base_repo = repo(path.parent().unwrap_or(Path::new(".")));
+            let base_repo = repo_cached(path.parent().unwrap_or(Path::new(".")), &mut repo_cache);
             ExtendedBase {
                 name: base.name.clone(),
                 path,
@@ -128,7 +130,7 @@ pub fn of(options: &args::Project, doc: &GraphDoc, bases: &[gaia_describe::Base]
         ),
         command: std::env::args().collect(),
         cwd: std::env::current_dir().unwrap_or_default(),
-        product_repo: repo(dir),
+        product_repo,
         extends,
         lock: Some(File::of(&lock)),
         inputs: options
@@ -173,8 +175,10 @@ fn env_names(doc: &GraphDoc) -> Vec<String> {
     names
 }
 
-/// The git checkout holding `dir`, if git says there is one.
-fn repo(dir: &Path) -> Option<Repo> {
+/// The git checkout holding `dir`, if git says there is one. Reuses `cache`
+/// (keyed by git top-level path) so multiple extended bases in the same
+/// repository do not re-run `git status`.
+fn repo_cached(dir: &Path, cache: &mut BTreeMap<PathBuf, Repo>) -> Option<Repo> {
     let git = |args: &[&str]| {
         Command::new("git")
             .arg("-C")
@@ -185,14 +189,21 @@ fn repo(dir: &Path) -> Option<Repo> {
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
-    let top = git(&["rev-parse", "--show-toplevel"])?;
-    let head = git(&["rev-parse", "HEAD"])?;
+    let rev = git(&["rev-parse", "--show-toplevel", "HEAD"])?;
+    let mut lines = rev.lines();
+    let top = PathBuf::from(lines.next()?);
+    let head = lines.next()?.to_string();
+    if let Some(cached) = cache.get(&top) {
+        return Some(cached.clone());
+    }
     let dirty = !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
-    Some(Repo {
-        top: PathBuf::from(top),
+    let found = Repo {
+        top: top.clone(),
         head,
         dirty,
-    })
+    };
+    cache.insert(top, found.clone());
+    Some(found)
 }
 
 /// The lines `gaia show` prints.

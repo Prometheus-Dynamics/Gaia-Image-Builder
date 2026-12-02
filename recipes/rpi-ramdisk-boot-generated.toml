@@ -127,8 +127,8 @@ sets = ["compress.level"]
 
 [parameters.initramfs_threads]
 type = "int"
-default = 1
-description = "zstd threads for the initramfs (at least 1); does not change the output bytes."
+default = 0
+description = "zstd threads for the initramfs (0 chooses automatically up to 8 cores); does not change the output bytes."
 sets = ["compress.threads"]
 
 [parameters.device_trees]

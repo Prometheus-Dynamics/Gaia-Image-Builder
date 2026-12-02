@@ -42,14 +42,10 @@ impl Sizes {
     /// regular files each component owns under `root`. A file with several
     /// owners counts for the first one, so nothing is counted twice.
     pub fn of(image: &Image, root: &Path, owned: &[Owned]) -> Self {
-        let mut components: BTreeMap<String, u64> = BTreeMap::new();
-        for entry in owned {
-            let Some(first) = entry.owners.first() else {
-                continue;
-            };
-            let bytes = file_bytes(root, &entry.path);
-            *components.entry(first.clone()).or_insert(0) += bytes;
-        }
+        Self::of_filtered(image, root, owned, None)
+    }
+
+    fn of_image(image: &Image) -> Self {
         Self {
             total: image.size.0,
             partitions: image
@@ -57,8 +53,30 @@ impl Sizes {
                 .iter()
                 .map(|partition| (partition.name.clone(), partition.size.0))
                 .collect(),
-            components,
+            components: BTreeMap::new(),
         }
+    }
+
+    fn of_filtered(
+        image: &Image,
+        root: &Path,
+        owned: &[Owned],
+        only: Option<&BTreeMap<String, SizeText>>,
+    ) -> Self {
+        let mut sizes = Self::of_image(image);
+        for entry in owned {
+            let Some(first) = entry.owners.first() else {
+                continue;
+            };
+            if let Some(only) = only
+                && !only.contains_key(first)
+            {
+                continue;
+            }
+            let bytes = file_bytes(root, &entry.path);
+            *sizes.components.entry(first.clone()).or_insert(0) += bytes;
+        }
+        sizes
     }
 
     /// The largest contributors, biggest first: each partition and component
@@ -107,10 +125,29 @@ pub fn size_budget(
         .object
         .path_in(&store)
         .ok_or_else(|| StepError::body(NAME, "owners.json is not in the store"))?;
+
+    // Fast path: when no component caps are declared, check total & partitions
+    // directly from the image without reading owners.json or stat-ing the tree.
+    if budget.components.is_empty() {
+        let fast = Sizes::of_image(&image);
+        if problems(&fast, &budget).is_empty() {
+            return Ok(image);
+        }
+    }
+
     let text = std::fs::read(&owners_path)
         .map_err(|e| StepError::body(NAME, format!("owners.json: {e}")))?;
     let owned: Vec<Owned> = serde_json::from_slice(&text)
         .map_err(|e| StepError::body(NAME, format!("owners.json: {e}")))?;
+
+    // When component caps are declared, stat only the capped components first;
+    // walk every component only if a budget fails and we need largest().
+    if !budget.components.is_empty() {
+        let filtered = Sizes::of_filtered(&image, &root, &owned, Some(&budget.components));
+        if problems(&filtered, &budget).is_empty() {
+            return Ok(image);
+        }
+    }
 
     let sizes = Sizes::of(&image, &root, &owned);
     let problems = problems(&sizes, &budget);

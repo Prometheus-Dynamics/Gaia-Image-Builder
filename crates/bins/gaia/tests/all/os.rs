@@ -1878,7 +1878,7 @@ fn a_ramdisk_boot_takes_the_kernel_the_tree_and_the_named_device_trees() {
     assert_eq!(value("zero-3e-demo::fat", "size"), 0);
     assert_eq!(value("zero-3e-demo::kernel", "role"), "kernel8.img");
     assert_eq!(value("zero-3e-demo::compress", "level"), 19);
-    assert_eq!(value("zero-3e-demo::compress", "threads"), 1);
+    assert_eq!(value("zero-3e-demo::compress", "threads"), 0);
     assert_eq!(value("zero-3e-demo::cpio", "role"), "initramfs.cpio");
     assert_eq!(value("zero-3e-demo::config", "path"), "config.txt");
     assert_eq!(

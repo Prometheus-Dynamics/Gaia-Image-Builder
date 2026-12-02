@@ -49,7 +49,21 @@ impl Format {
     }
 }
 
-/// `artifact` compressed with xz at `level` (0 to 9) on `threads` threads.
+/// Maximum worker threads chosen automatically when `threads <= 0`.
+const AUTO_MAX_THREADS: usize = 8;
+
+fn resolve_threads(threads: i64) -> u32 {
+    if threads <= 0 {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, AUTO_MAX_THREADS) as u32
+    } else {
+        u32::try_from(threads).unwrap_or(u32::MAX)
+    }
+}
+
+/// `artifact` compressed with xz at `level` (0 to 9) on `threads` threads
+/// (0 chooses automatically up to 8 cores).
 /// This is a general compressor: its presets above 6 use a dictionary above
 /// 8 MiB, which a board refuses; the file a board takes is made by
 /// `gaia.flash.image`.
@@ -68,7 +82,8 @@ pub fn compress_xz(
     compress(Format::Xz, store, &artifact, level, threads, cx)
 }
 
-/// `artifact` compressed with zstd at `level` (1 to 22) on `threads` threads.
+/// `artifact` compressed with zstd at `level` (1 to 22) on `threads` threads
+/// (0 chooses automatically up to 8 cores).
 #[node(
     id = "gaia.compress.zstd",
     inputs(store, artifact, level, threads),
@@ -120,7 +135,7 @@ fn compress(
             ),
         ));
     }
-    let threads = u32::try_from(threads.max(1)).unwrap_or(u32::MAX);
+    let threads = resolve_threads(threads);
     let object = artifact
         .object
         .object_ref()

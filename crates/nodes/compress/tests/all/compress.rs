@@ -129,18 +129,22 @@ fn compression_is_the_same_at_every_thread_count() {
             "{format} -{level}: {seen:?}"
         );
     }
-    // The thread count is not in the key: another count finds the stored output.
+    // The thread count is not in the key: another count (or 0 = auto) finds the stored output.
     let store_str = store_root.display().to_string();
-    compress_zstd(&store_str, artifact.clone(), 3, 1, &Ctx::new()).expect("one thread");
-    compress_zstd(&store_str, artifact.clone(), 3, 8, &Ctx::new()).expect("eight threads");
+    let one = compress_zstd(&store_str, artifact.clone(), 3, 1, &Ctx::new()).expect("one thread");
+    let eight =
+        compress_zstd(&store_str, artifact.clone(), 3, 8, &Ctx::new()).expect("eight threads");
+    let auto = compress_zstd(&store_str, artifact.clone(), 3, 0, &Ctx::new()).expect("auto");
+    assert_eq!(digest_of(&one), digest_of(&eight));
+    assert_eq!(digest_of(&one), digest_of(&auto));
     compress_zstd(&store_str, artifact.clone(), 4, 8, &Ctx::new()).expect("another level");
-    // Every store here shares the tempdir's logs; these are the last three.
+    // Every store here shares the tempdir's logs; these are the last four.
     let records = step_records(&logs_dir(&store));
-    let made: Vec<bool> = records[records.len() - 3..]
+    let made: Vec<bool> = records[records.len() - 4..]
         .iter()
         .map(|r| r.made)
         .collect();
-    assert_eq!(made, [true, false, true]);
+    assert_eq!(made, [true, false, false, true]);
     verdict.passed();
 }
 
