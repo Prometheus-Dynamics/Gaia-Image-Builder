@@ -17,7 +17,10 @@ Open, in working order:
    restart, no rebind lines. Blocked on Lemnos landing GADGET-KEEP. Pre-empts
    everything else when it lands.
 2. [ ] Row 17, the Gaia Raze example line: blocked on Lemnos's boot-holds row.
-3. [ ] G5 Aura: blocked on the RV1126B loader (u-boot-rockchip.bin).
+3. [~] G5 Aura: from-source RV1126B `u-boot-rockchip.bin` loader (v2 IDB `110F` +
+   SPL at `0x4FE00000` + `u-boot.itb` at sector `0x4000`) implemented and
+   `luckfox-aura-bench` builds end-to-end into a complete GPT SD image; board
+   bench check owed (`untested on board`).
 4. [ ] G4 Cubie: A7S is blocked on Atlas's fragment lines
    (UBOOT_FORMAT_CUSTOM, kernel over the bay). A7A/A7Z are blocked on a
    Makefile hunk that fails at fuzz 0.
@@ -84,12 +87,11 @@ Board checks owed (each needs a board on the bench):
   (at most one 100 ms wait); (3) the gadget gone when Linux's gadget comes
   up: the host sees U-Boot's ttyACM disconnect before the kernel's USB
   gadget enumerates.
-- [ ] Luckfox Aura loader from source (coordinator 2026-11-30: board work).
-  `luckfox-aura-bench` builds to the bootloader and stops there by name
-  ("the pinned U-Boot cannot make `u-boot-rockchip.bin`"), on purpose: the
-  RV1126B's v2 IDB header values can only be proven on a board. The bench
-  steps are in examples/boards/luckfox-aura/README.md, "What a
-  from-source loader needs" and "What the bench run confirms".
+- [ ] Luckfox Aura loader from source (board check owed, `untested on board`).
+  `luckfox-aura-bench` now builds `u-boot-rockchip.bin` from source (v2 IDB
+  `110F`, SPL at `0x4FE00000`, `u-boot.itb` at sector `0x4000`) and packs a
+  complete GPT SD disk image. Bench verification steps are in
+  `examples/boards/luckfox-aura/README.md`, "What the first bench run confirms".
 
 Parked (coordinator): (b) dev LTO override (revisit with (a)'s numbers);
 row 19 shared host stage (design accepted, no code); 22 .ipk plan; 25 kernel
@@ -203,7 +205,7 @@ Every board `dev` builds, rebuilt from descriptions and compared file by file wi
 - [x] [G2](docs/prs/G2.md) RK35xx family and ZERO 3E — done (rk35xx + zero-3e on next; DO row 1 accepted 2026-11-22)
 - [x] [G3](docs/prs/G3.md) ROCK 5C and ROCK 4D — ROCK 5C done b5d7b99f; ROCK 4D dropped (coordinator)
 - [ ] [G4](docs/prs/G4.md) Cubie A7A, A7S and A7Z — builds reported 2026-11-23 (Atlas pr/C1, pr/A7AZ); blocked: A7S kernel 43,538,944 B over the 33,554,432 B bay (needs UBOOT_FORMAT_CUSTOM lines in Atlas's fragment), A7A/A7Z Makefile hunk fails at fuzz 0
-- [ ] [G5](docs/prs/G5.md) Luckfox Pico Pro and Aura — Aura landed df716c26 + 26125b21, stops by name: no loader (u-boot-rockchip.bin); Pico Pro dropped (coordinator)
+- [~] [G5](docs/prs/G5.md) Luckfox Pico Pro and Aura — Aura builds end-to-end with from-source `u-boot-rockchip.bin` (v2 IDB + FIT, cryptographically verified, `untested on board`); Pico Pro dropped (coordinator)
 - [ ] [G6](docs/prs/G6.md) K230D Zero and AI-CAM — landed 8e05f304, both reach login in QEMU 69b06039 (NOT K230 hardware); board run blocked on board access
 - [~] [G7](docs/prs/G7.md) Cast receiver — dropped (coordinator)
 - [x] [G8](docs/prs/G8.md) Packages for SystemCore-style installers (wave 8; needs E15, F6) — done b98701eb (#55, 2026-11-12)

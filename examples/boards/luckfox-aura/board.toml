@@ -19,7 +19,7 @@ cmdline = "earlycon console=ttyS0,1500000n8"
 [bootloader]
 defconfig = "rv1126b-env-sdcard"
 
-# ROCKCHIP_TPL is the LPDDR4X DDR init (a guess: the "lp4x" 1332 MHz build;
-# the board's DRAM part is not confirmed).
+# ROCKCHIP_TPL is rkbin's standard 1332 MHz DDR init (as RV1126BMINIALL.ini
+# uses, rather than a thunder-boot `_tb` build; untested on board).
 [bootloader.blobs]
-ROCKCHIP_TPL = { source = "rkbin", path = "bin/rv11/rv1126b_ddr_lp4x_1332MHz_tb_v1.10.bin" }
+ROCKCHIP_TPL = { source = "rkbin", path = "bin/rv11/rv1126b_ddr_1332MHz_v1.10.bin" }
