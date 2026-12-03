@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 daedalus = { workspace = true }
-daedalus-cpu = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "5693f67dea63f5b037b8d585fbce9c9fbe2f7529" }
-daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "5693f67dea63f5b037b8d585fbce9c9fbe2f7529" }
+daedalus-cpu = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "fda2541af079cbafd1feee6a3c046e51efeadf66" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "fda2541af079cbafd1feee6a3c046e51efeadf66" }
 gaia-describe = { path = "../describe" }
 gaia-fs-erofs = { path = "../../nodes/fs-erofs" }
 gaia-lock = { path = "../lock" }
