@@ -108,9 +108,10 @@ elif [ -n "$root" ]; then
 	rm -f "$work/root/init"
 	printf '#!/bin/sh\n/bin/mount -t devtmpfs devtmpfs /dev\nexec /sbin/init\n' > "$work/root/init"
 	chmod 755 "$work/root/init"
-	# Zero mtime on the injected /init and emit a reproducible newc cpio
-	# (zeroed mtime/dev/ino, sorted paths, root:root ownership).
-	TZ=UTC touch -h -d @0 "$work/root/init"
+	# Zero mtimes across the whole tree (GNU cpio --reproducible zeroes
+	# dev/ino, not mtime) and emit a reproducible newc cpio (sorted paths,
+	# root:root ownership).
+	find "$work/root" -exec env TZ=UTC touch -h -d @0 {} +
 	cpio_out="$work/initramfs.cpio"
 	[ -z "$pack_initramfs" ] || cpio_out="$pack_initramfs"
 	(cd "$work/root" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --reproducible --quiet) > "$cpio_out" ||

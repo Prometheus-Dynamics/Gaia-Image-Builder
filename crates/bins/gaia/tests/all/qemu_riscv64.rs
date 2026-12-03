@@ -129,6 +129,16 @@ fn root_initramfs_packing_is_byte_reproducible_and_records_sha256_provenance() {
     };
     let root_a = make_root("tree-alpha");
     let root_b = make_root("tree-beta");
+    // Give the two trees distinct mtimes so reproducibility does not depend on
+    // both landing in the same wall-clock second.
+    for (root, stamp) in [(&root_a, "@1700000000"), (&root_b, "@1700000123")] {
+        let status = Command::new("find")
+            .arg(root)
+            .args(["-exec", "touch", "-h", "-d", stamp, "{}", "+"])
+            .status()
+            .expect("touch mtimes");
+        assert!(status.success(), "touch mtimes failed");
+    }
     let cpio_a = dir.path().join("a.cpio");
     let cpio_b = dir.path().join("b.cpio");
     let rec_a = dir.path().join("a.prov");
