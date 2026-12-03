@@ -15,9 +15,9 @@ test = false
 
 [dependencies]
 daedalus = { workspace = true }
-daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
-daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
-daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "a98ae9444c321afaa82d9c710ed03e7223ad1201" }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "5693f67dea63f5b037b8d585fbce9c9fbe2f7529" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "5693f67dea63f5b037b8d585fbce9c9fbe2f7529" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "5693f67dea63f5b037b8d585fbce9c9fbe2f7529" }
 flate2 = "=1.1.11"
 serde_json = "1"
 gaia-step = { path = "../../core/step" }
