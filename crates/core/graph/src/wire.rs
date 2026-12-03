@@ -1735,6 +1735,16 @@ fn image_recipe(
             );
         }
     }
+    if !image.extra_boot_files.is_empty() && !group.inputs.contains_key("extra-boot-files") {
+        return Err(Error::at(
+            product_file,
+            format!("images[{i}].extra_boot_files"),
+            format!(
+                "recipe {} has no `extra-boot-files` input to place extra boot files into",
+                recipe.name
+            ),
+        ));
+    }
     for c in &group.consts {
         let node = stages[&c.at.stage];
         g.check(node, &c.at.port, &c.value)
@@ -2102,6 +2112,25 @@ fn image_recipe(
             let list = image_blobs(g, at, &recipe.name)?;
             for p in ports {
                 g.edge((list, "list"), (stages[&p.stage], &p.port));
+            }
+        } else if input == "extra-boot-files" {
+            if let Some(tree) = extra_boot_files_tree(g, at, host_ports, inputs)? {
+                for p in ports {
+                    g.edge((tree, "tree"), (stages[&p.stage], &p.port));
+                }
+            } else if !ports.iter().all(|p| {
+                g.inputs(stages[&p.stage])
+                    .iter()
+                    .any(|decl| decl.name == p.port && decl.optional)
+            }) {
+                return Err(Error::at(
+                    product_file,
+                    format!("images[{i}].extra_boot_files"),
+                    format!(
+                        "recipe {} requires `extra-boot-files`, and neither the board nor the image states any",
+                        recipe.name
+                    ),
+                ));
             }
         } else if input == "data"
             && at.data.is_empty()
@@ -4157,6 +4186,7 @@ fn runs_json(runs: &gaia_describe::GenerateImage) -> String {
         "verify": runs.verify,
         "signature": runs.signature,
         "verify_key_args": runs.verify_key_args,
+        "extra_file_args": runs.extra_file_args,
         "tools": runs
             .tools
             .iter()
@@ -4167,6 +4197,127 @@ fn runs_json(runs: &gaia_describe::GenerateImage) -> String {
             .collect::<serde_json::Map<_, _>>(),
     })
     .to_string()
+}
+
+/// Builds the merged tree of extra boot files from the board's
+/// `[boot].extra_files` and the image's `extra_boot_files` (product overrides
+/// board by destination `to`, sorted deterministically by `to`), or `None`
+/// when neither declares any.
+fn extra_boot_files_tree(
+    g: &mut Graph<'_>,
+    at: &ImageIn<'_>,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<Option<u32>, Error> {
+    enum Owner<'a> {
+        Board(&'a Path, &'a BTreeMap<String, Source>, &'a str),
+        Product(&'a Path, &'a BTreeMap<String, Source>, &'a str),
+    }
+    let mut by_to: BTreeMap<String, (&gaia_describe::ExtraBootFile, Owner<'_>, String)> =
+        BTreeMap::new();
+    if let Some(boot) = &at.board.boot {
+        for (idx, entry) in boot.extra_files.iter().enumerate() {
+            by_to.insert(
+                entry.to.clone(),
+                (
+                    entry,
+                    Owner::Board(&at.board.file, &at.board.sources, &at.board.name),
+                    format!("boot.extra_files[{idx}]"),
+                ),
+            );
+        }
+    }
+    for (idx, entry) in at.image.extra_boot_files.iter().enumerate() {
+        by_to.insert(
+            entry.to.clone(),
+            (
+                entry,
+                Owner::Product(at.product_file, &at.loaded.product.sources, at.product_name),
+                format!("images[{}].extra_boot_files[{idx}]", at.index),
+            ),
+        );
+    }
+    if by_to.is_empty() {
+        return Ok(None);
+    }
+    let image_name = &at.image.name;
+    let mut layers = Vec::with_capacity(by_to.len());
+    for (n, (to, (entry, owner, key))) in by_to.into_iter().enumerate() {
+        let (file, sources, owner_prefix) = match owner {
+            Owner::Board(file, sources, name) => (file, sources, name),
+            Owner::Product(file, sources, name) => (file, sources, name),
+        };
+        let (src_node, from_path) = match &entry.from {
+            gaia_describe::FileRef::Local { file: local } => {
+                let file_name = local
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let node = g.add(
+                    "gaia.source.input",
+                    format!("{image_name}.extra-boot-file.{n}.input"),
+                    file,
+                    &format!("{key}.from.file"),
+                )?;
+                g.set(node, "path", Lit::Str(local.path().display().to_string()));
+                g.set(node, "name", Lit::Str(file_name.clone()));
+                (node, file_name)
+            }
+            gaia_describe::FileRef::InSource { source, path } => {
+                let spec = sources.get(source).ok_or_else(|| {
+                    Error::at(file, format!("{key}.from"), format!("no source `{source}`"))
+                })?;
+                let lock_name = format!("{owner_prefix}.{source}");
+                let node = source_node(g, file, source, &lock_name, spec, at.lock, at.board)?;
+                (node, path.clone())
+            }
+            other => {
+                return Err(Error::at(
+                    file,
+                    format!("{key}.from"),
+                    format!("unsupported extra boot file source {other:?}"),
+                ));
+            }
+        };
+        let place = g.add(
+            "gaia.tree.place",
+            format!("{image_name}.extra-boot-file.{n}"),
+            file,
+            &key,
+        )?;
+        g.set(place, "owner", Lit::Str(format!("extra-boot-file-{n}")));
+        let out = g.first_output(src_node).unwrap_or("tree");
+        g.edge((src_node, out), (place, "from"));
+        let port = format!("{image_name}.extra-boot-file.{n}.placements");
+        host_input(
+            g,
+            host_ports,
+            inputs,
+            &port,
+            HostInput::Placements(gaia_types::Placements {
+                entries: vec![gaia_types::Placement {
+                    from: from_path,
+                    to: format!("/{to}"),
+                    mode: Some(0o644),
+                    uid: 0,
+                    gid: 0,
+                }],
+            }),
+            (place, "placements"),
+        )?;
+        layers.push(place);
+    }
+    let merge = g.add(
+        "gaia.tree.merge",
+        format!("{image_name}.extra-boot-files"),
+        at.product_file,
+        &format!("images[{}].extra_boot_files", at.index),
+    )?;
+    for (n, layer) in layers.into_iter().enumerate() {
+        g.edge((layer, "layer"), (merge, &format!("layers{n}")));
+    }
+    Ok(Some(merge))
 }
 
 /// A component's layers in the image: its install entries placed from

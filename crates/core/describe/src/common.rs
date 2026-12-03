@@ -710,6 +710,102 @@ pub(crate) fn check_rust_sources(
     Ok(())
 }
 
+/// One extra file placed into an image's boot partition: its source (`file`
+/// beside the description, or `source` + `path` in a locked source) and its
+/// destination path relative to the boot partition root (e.g. `pieeprom.upd`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraBootFile {
+    pub from: FileRef,
+    pub to: String,
+}
+
+/// Validates an extra boot file's destination path (`to`): relative to the
+/// boot partition root, non-empty, no leading/trailing `/`, no `.` or `..`,
+/// no backslashes or `:`, and no duplicate destination within the same list.
+pub(crate) fn check_extra_boot_files<'a>(
+    file: &Path,
+    key_prefix: &str,
+    entries: &[ExtraBootFile],
+    sources: impl Iterator<Item = &'a String>,
+) -> Result<(), Error> {
+    let known: Vec<String> = sources.cloned().collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let from_key = format!("{key_prefix}[{index}].from");
+        match &entry.from {
+            FileRef::Local { file: local } => {
+                check_exists(file, &format!("{from_key}.file"), local.path())?;
+            }
+            FileRef::InSource { source, path } => {
+                check_source(file, &from_key, source, known.iter())?;
+                if path.is_empty() || path.starts_with('/') {
+                    return Err(Error::new(
+                        file,
+                        format!("{from_key}.path"),
+                        "a path inside a source is relative and non-empty",
+                    ));
+                }
+            }
+            FileRef::Input { .. } => {
+                return Err(Error::new(
+                    file,
+                    from_key,
+                    "a named input is only for a component's install entry",
+                ));
+            }
+            FileRef::Description { .. } => {
+                return Err(Error::new(
+                    file,
+                    from_key,
+                    "a board description is named by a component's install entry",
+                ));
+            }
+            FileRef::Generated { .. } => {
+                return Err(Error::new(
+                    file,
+                    from_key,
+                    "a generated file is only for a component's install entry",
+                ));
+            }
+        }
+        let to_key = format!("{key_prefix}[{index}].to");
+        let to = entry.to.as_str();
+        let fault = if to.is_empty() {
+            Some("is empty")
+        } else if to.starts_with('/') || to.ends_with('/') {
+            Some("must be relative to the boot partition root with no leading or trailing `/`")
+        } else if to.contains('\\') || to.contains(':') {
+            Some("must not contain `\\` or `:`")
+        } else if to.chars().any(char::is_whitespace) {
+            Some("must not contain whitespace")
+        } else if to.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+            Some("must not contain empty, `.` or `..` path components")
+        } else if !seen.insert(to.to_string()) {
+            Some("names the same boot partition path twice")
+        } else {
+            None
+        };
+        if let Some(fault) = fault {
+            return Err(Error::new(file, to_key, format!("`{to}` {fault}")));
+        }
+    }
+    Ok(())
+}
+
+/// Merges extra boot files from `base` and `overlay`: an entry in `overlay`
+/// with the same `to` replaces `base`'s, and the result is sorted by `to`.
+pub fn merge_extra_boot_files(
+    base: Vec<ExtraBootFile>,
+    overlay: Vec<ExtraBootFile>,
+) -> Vec<ExtraBootFile> {
+    let mut by_to = BTreeMap::new();
+    for entry in base.into_iter().chain(overlay) {
+        by_to.insert(entry.to.clone(), entry);
+    }
+    by_to.into_values().collect()
+}
+
 /// Checks that `local`, written at `key` in `file`, is there.
 pub(crate) fn check_exists(file: &Path, key: &str, local: &Path) -> Result<(), Error> {
     if local.exists() {

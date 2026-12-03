@@ -69,6 +69,7 @@ Each `[[images]]` table:
 | `removed_accounts` | the OS's users and groups the image takes out, each with the reason |
 | `keep_runtime_libs`, `prune_libs` | libraries kept although nothing links them, or removed when nothing does |
 | `assembled` | files made of several owners' parts, in order ([../assembled-files.md](../assembled-files.md)) |
+| `extra_boot_files` | extra files placed on the generated boot partition (`{ from, to }`, merging over `[boot].extra_files`) |
 
 An image without `os` holds its components' build output alone; with
 one, the components are installed into the OS's root.
@@ -97,7 +98,7 @@ size = "64M"
 
 ```console fails
 $ gaia validate typo/product.toml
-gaia: typo/product.toml:12: images[0].size: unknown key; the keys here are name, board, components, data, initramfs, os, recipe, budget, keep_setid, removed_accounts, keep_runtime_libs, prune_libs, assembled, settings
+gaia: typo/product.toml:12: images[0].size: unknown key; the keys here are name, board, components, data, initramfs, os, recipe, budget, keep_setid, removed_accounts, keep_runtime_libs, prune_libs, assembled, extra_boot_files, settings
 ```
 
 ## Component

@@ -5,7 +5,10 @@
 //! any other value the board sets (a list too) replaces the family's. Paths
 //! stay relative to the file they are written in.
 
-use crate::common::{FileRef, Mode, RelPath, SizeText, Source, check_source, resolve_sources};
+use crate::common::{
+    ExtraBootFile, FileRef, Mode, RelPath, SizeText, Source, check_extra_boot_files, check_source,
+    merge_extra_boot_files, resolve_sources,
+};
 use crate::{Error, read};
 use gaia_lock::Want;
 use gaia_types::{Arch, Os, PartitionRole, Size, Target};
@@ -57,6 +60,11 @@ pub struct Boot {
     /// files give it (`rpi-tryboot`). A layout or a kernel contract is read
     /// for this name.
     pub firmware: Option<String>,
+    /// Extra files placed into the board's boot partition (for example,
+    /// board-level firmware update payloads), merged from family to board by
+    /// destination path `to`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_files: Vec<ExtraBootFile>,
 }
 
 /// The kernel image forms a board can state, and the Buildroot option that
@@ -600,6 +608,11 @@ fn read_file(path: &Path) -> Result<BoardFile, Error> {
     for firmware in file.firmware.iter_mut().flatten() {
         firmware.from.resolve(dir);
     }
+    if let Some(boot) = &mut file.boot {
+        for extra in &mut boot.extra_files {
+            extra.from.resolve(dir);
+        }
+    }
     for need in file.partitions.iter_mut().flatten() {
         if let Some(file) = &mut need.file {
             file.resolve(dir);
@@ -911,6 +924,9 @@ fn check_refs(
             ));
         }
     }
+    if let Some(boot) = &file.boot {
+        check_extra_boot_files(path, "boot.extra_files", &boot.extra_files, sources.keys())?;
+    }
     if let Some(flash) = &file.flash {
         for (name, file_ref) in &flash.files {
             check_ref(format!("flash.files.{name}"), file_ref)?;
@@ -1086,6 +1102,7 @@ fn merge(board: BoardFile, family: BoardFile) -> BoardFile {
         boot: match (board.boot, family.boot) {
             (Some(b), Some(f)) => Some(Boot {
                 firmware: b.firmware.or(f.firmware),
+                extra_files: merge_extra_boot_files(f.extra_files, b.extra_files),
             }),
             (b, f) => b.or(f),
         },

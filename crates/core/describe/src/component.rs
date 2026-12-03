@@ -139,6 +139,12 @@ pub struct GenerateImage {
     /// the file of the key's public half.
     #[serde(default)]
     pub verify_key_args: Vec<String>,
+    /// Repeated once per file in the image's `extra_files` tree wherever
+    /// `@extra-file-args@` appears in `fit`, `args` or `verify`, substituting
+    /// `@extra-src@` (sandbox path) and `@extra-dest@` (relative destination
+    /// path). Example: `["--extra-file", "@extra-src@:@extra-dest@"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_file_args: Vec<String>,
     /// A file of this component, relative to its file, that the runs name
     /// as `@keys@`: the keys the tool writes into what it makes.
     pub keys: Option<RelPath>,
@@ -525,8 +531,19 @@ impl Component {
                     ("verify", &image.verify),
                     ("verify_key_args", &image.verify_key_args),
                 ];
+                let mut uses_extra_file_args = false;
                 for (run, args) in runs {
                     for (index, arg) in args.iter().enumerate() {
+                        if arg.contains("@extra-file-args@") {
+                            if arg != "@extra-file-args@" {
+                                return Err(Error::new(
+                                    path,
+                                    format!("generate.{table}.{run}[{index}]"),
+                                    "`@extra-file-args@` must be its own argument",
+                                ));
+                            }
+                            uses_extra_file_args = true;
+                        }
                         let unknown =
                             gaia_types::unknown_names(arg, &gaia_types::GENERATE_IMAGE_NAMES);
                         if !unknown.is_empty() {
@@ -540,6 +557,50 @@ impl Component {
                                 ),
                             ));
                         }
+                    }
+                }
+                if uses_extra_file_args && image.extra_file_args.is_empty() {
+                    return Err(Error::new(
+                        path,
+                        format!("generate.{table}.extra_file_args"),
+                        "a run names `@extra-file-args@`, and `extra_file_args` is empty",
+                    ));
+                }
+                if !image.extra_file_args.is_empty() {
+                    let allowed: Vec<&str> = gaia_types::GENERATE_IMAGE_NAMES
+                        .iter()
+                        .copied()
+                        .filter(|name| *name != "@extra-file-args@")
+                        .chain(gaia_types::EXTRA_FILE_ARGS_TOKENS)
+                        .collect();
+                    let mut has_src = false;
+                    let mut has_dest = false;
+                    for (index, arg) in image.extra_file_args.iter().enumerate() {
+                        if arg.contains("@extra-src@") {
+                            has_src = true;
+                        }
+                        if arg.contains("@extra-dest@") {
+                            has_dest = true;
+                        }
+                        let unknown = gaia_types::unknown_names(arg, &allowed);
+                        if !unknown.is_empty() {
+                            return Err(Error::new(
+                                path,
+                                format!("generate.{table}.extra_file_args[{index}]"),
+                                format!(
+                                    "names {}; the names are {}",
+                                    unknown.join(", "),
+                                    allowed.join(", ")
+                                ),
+                            ));
+                        }
+                    }
+                    if !has_src || !has_dest {
+                        return Err(Error::new(
+                            path,
+                            format!("generate.{table}.extra_file_args"),
+                            "`extra_file_args` must reference both `@extra-src@` and `@extra-dest@`",
+                        ));
                     }
                 }
                 if !image.args.iter().any(|arg| arg.contains("@out@")) {

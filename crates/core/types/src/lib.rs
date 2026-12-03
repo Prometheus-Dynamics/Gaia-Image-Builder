@@ -163,7 +163,7 @@ pub const GENERATE_KEYS_NAME: &str = "keys";
 /// key never enters a sandbox.
 pub const SIGNATURE_FORMATS: [&str; 1] = ["lemnos-slot-bundle"];
 
-pub const GENERATE_IMAGE_NAMES: [&str; 21] = [
+pub const GENERATE_IMAGE_NAMES: [&str; 23] = [
     "@source@",
     "@description@",
     "@payload@",
@@ -183,9 +183,16 @@ pub const GENERATE_IMAGE_NAMES: [&str; 21] = [
     "@time@",
     "@data-size@",
     "@firmware@",
+    "@extra-files@",
+    "@extra-file-args@",
     BUILD_NAME,
     MEDIUM_NAME,
 ];
+
+/// The per-file names expanded inside `[generate.image]`'s `extra_file_args`
+/// wherever `@extra-file-args@` appears: the file's sandbox path and its
+/// relative destination path in the boot partition.
+pub const EXTRA_FILE_ARGS_TOKENS: [&str; 2] = ["@extra-src@", "@extra-dest@"];
 
 /// The `@name@` words of `text` that are none of [`GENERATE_NAMES`].
 pub fn unknown_generate_names(text: &str) -> Vec<String> {

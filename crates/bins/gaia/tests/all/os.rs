@@ -3762,3 +3762,161 @@ fn an_images_budget_wires_partition_and_component_caps_into_size_budget() {
     assert_eq!(parsed["components"]["os"], 134217728);
     assert_eq!(parsed["components"]["usb-gadget-network"], 1048576);
 }
+
+/// Declarative extra boot files on `board.toml` (`[[boot.extra_files]]`) and
+/// `product.toml` (`[[images.extra_boot_files]]`) merge by `to` (product wins)
+/// and wire into `boot.extra_files` on recipes that declare `extra-boot-files`
+/// (`slot-boot`, `slot-disk`); recipes without that input ignore board-level
+/// entries cleanly and refuse explicit `images[].extra_boot_files`.
+#[test]
+fn extra_boot_files_wire_into_slot_boot_and_fail_closed_on_unsupported_recipes() {
+    let dir = project();
+    let board_dir = dir.path().join("examples/boards/zero-3e");
+    let board = board_dir.join("board.toml");
+    let product_dir = dir.path().join("examples/products/zero-3e-demo");
+    let product = product_dir.join("product.toml");
+    let component = dir
+        .path()
+        .join("examples/components/hello-rust/component.toml");
+
+    std::fs::write(board_dir.join("board-extra.bin"), "board-bin").expect("write");
+    std::fs::write(board_dir.join("shared.sig"), "board-sig").expect("write");
+    std::fs::write(product_dir.join("shared.sig"), "product-sig").expect("write");
+    std::fs::write(product_dir.join("product-extra.txt"), "prod-txt").expect("write");
+
+    let board_text = std::fs::read_to_string(&board).expect("read");
+    std::fs::write(
+        &board,
+        format!(
+            "{board_text}\n[[boot.extra_files]]\nfrom = {{ file = \"board-extra.bin\" }}\nto = \"board-extra.bin\"\n\n[[boot.extra_files]]\nfrom = {{ file = \"shared.sig\" }}\nto = \"shared.sig\"\n"
+        ),
+    )
+    .expect("write");
+
+    // 1. On `sd-image` (no `extra-boot-files` recipe input), board-level
+    //    `boot.extra_files` does not break planning.
+    let out = plan(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "sd-image should ignore board boot.extra_files: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Explicit `images[0].extra_boot_files` on `sd-image` fails closed.
+    let orig_product = std::fs::read_to_string(&product).expect("read");
+    std::fs::write(
+        &product,
+        format!(
+            "{orig_product}\n[[images.extra_boot_files]]\nfrom = {{ file = \"product-extra.txt\" }}\nto = \"product-extra.txt\"\n"
+        ),
+    )
+    .expect("write");
+    let out = plan(dir.path(), &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("images[0].extra_boot_files"), "{err}");
+    assert!(err.contains("has no `extra-boot-files` input"), "{err}");
+
+    // 3. On `slot-boot`, board + image extra boot files merge and wire into
+    //    `boot.extra_files`, and `extra_file_args` reaches `boot`'s runs JSON.
+    let block = "\n[generate]\ntool = { source = \"src\", package = \"hello-rust\" }\ndescription = \"daemon\"\nargs = [\"tree\", \"@description@\", \"--slot\", \"@slot@\", \"@out@\"]\noutputs = [\"overlay.dts\", \"words\", \"manifest-boot.json\"]\n\n[generate.provides]\nboard-overlay = \"overlay.dts\"\nmanifest-boot = \"manifest-boot.json\"\ncmdline = \"words/cmdline.txt\"\ncmdline-slot = \"words/slot.txt\"\n\n[generate.image]\nfit = [\"part\", \"--min-size\", \"--payload\", \"@payload@\", \"@extra-file-args@\"]\nargs = [\"part\", \"@description@\", \"--slot\", \"@slot@\", \"--payload\", \"@payload@\", \"@extra-file-args@\", \"--size\", \"@size@\", \"--out\", \"@out@\"]\nverify = [\"part\", \"--verify\", \"@out@\", \"@extra-file-args@\"]\nextra_file_args = [\"--extra-file\", \"@extra-src@:@extra-dest@\"]\n\n[generate.bundle]\nargs = [\"bundle\", \"--payload\", \"@payload@\", \"--rootfs\", \"@rootfs@\", \"--verity-table\", \"@verity-table@\", \"--product\", \"@product@\", \"--version\", \"@version@\", \"--payload-out\", \"@payload-out@\", \"--out\", \"@out@\"]\nsignature = \"lemnos-slot-bundle\"\n";
+    let comp_text = std::fs::read_to_string(&component).expect("read");
+    std::fs::write(&component, format!("{comp_text}{block}")).expect("write");
+    let board_text = std::fs::read_to_string(&board).expect("read");
+    std::fs::write(
+        &board,
+        format!("{board_text}\n[descriptions]\ndaemon = \"daemon-board.toml\"\n"),
+    )
+    .expect("write");
+    std::fs::write(board_dir.join("daemon-board.toml"), "id = \"zero-3e\"\n").expect("write");
+    edit(
+        &board,
+        "[kernel]\n",
+        "[kernel]\ncmdline = \"console=ttyS2,1500000 rootwait\"\n",
+    );
+
+    let slot_product = orig_product
+        .replace("recipe = \"sd-image\"", "recipe = \"slot-boot\"")
+        .replace(
+            "components = [\"usb-gadget-network\", \"extlinux\", \"hello-rust\"]",
+            "components = [\"usb-gadget-network\", \"hello-rust\"]\ninitramfs = [\"extlinux\"]",
+        )
+        .replace(
+            "id = \"zero-3e-demo\"",
+            "slot = \"base\"\ndevice = \"/dev/mmcblk0p3\"\nboot_size = 67108864\nproduct = \"demo\"\nversion = \"1.2.3\"",
+        );
+    std::fs::write(
+        &product,
+        format!(
+            "{slot_product}\n[[images.extra_boot_files]]\nfrom = {{ file = \"shared.sig\" }}\nto = \"shared.sig\"\n\n[[images.extra_boot_files]]\nfrom = {{ file = \"product-extra.txt\" }}\nto = \"sub/product-extra.txt\"\n"
+        ),
+    )
+    .expect("write");
+
+    let out = plan(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        squeezed(&text)
+            .contains("zero-3e-demo.extra-boot-files.tree -> zero-3e-demo::boot.extra_files"),
+        "expected extra-boot-files edge in plan:\n{text}"
+    );
+
+    let json = plan(dir.path(), &["--json"]);
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let both: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let nodes = both["graph"]["graph"]["nodes"].as_array().expect("nodes");
+    let boot = nodes
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo::boot")
+        .expect("boot node");
+    let runs: serde_json::Value =
+        serde_json::from_str(boot["consts"]["runs"]["value"].as_str().expect("runs"))
+            .expect("runs json");
+    assert_eq!(
+        runs["extra_file_args"],
+        serde_json::json!(["--extra-file", "@extra-src@:@extra-dest@"])
+    );
+    // Exactly 3 merged extra boot files: board-extra.bin, shared.sig (product wins), sub/product-extra.txt.
+    let places: Vec<&serde_json::Value> = nodes
+        .iter()
+        .filter(|n| {
+            n["id"] == "gaia.tree.place"
+                && n["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("zero-3e-demo.extra-boot-file."))
+        })
+        .collect();
+    assert_eq!(places.len(), 3, "expected 3 merged extra boot files");
+    let squeezed_plan = squeezed(&text);
+    for expected in [
+        "zero-3e-demo.extra-boot-file.0.placements gaia:placements /board-extra.bin",
+        "zero-3e-demo.extra-boot-file.1.placements gaia:placements /shared.sig",
+        "zero-3e-demo.extra-boot-file.2.placements gaia:placements /sub/product-extra.txt",
+    ] {
+        assert!(
+            squeezed_plan.contains(expected),
+            "expected {expected:?} in plan:\n{text}"
+        );
+    }
+    // Verify `shared.sig` came from product_dir (overriding board_dir).
+    let shared_src = nodes
+        .iter()
+        .find(|n| n["label"] == "zero-3e-demo.extra-boot-file.1.input")
+        .expect("shared.sig input node");
+    assert!(
+        shared_src["consts"]["path"]["value"]
+            .as_str()
+            .expect("path")
+            .contains("examples/products/zero-3e-demo/shared.sig"),
+        "expected product shared.sig to override board: {shared_src}"
+    );
+}

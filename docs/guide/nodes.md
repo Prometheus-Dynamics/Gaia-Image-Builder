@@ -486,7 +486,7 @@ the write, and an optional `verify`), and what it prints is kept as the
 `report`. A signing key named by `key_env` signs the file in this step
 and never enters the sandbox.
 
-- takes: `store`, `bwrap`, `root`, `tool`, `program`, `source`, `description`, `description_name`, `payload`, `runs`, `slot`, `size`, `rootfs`, `table`, `key_env`, `key_id`, `pubkey_env`, `product`, `version`, `bundle`, `boot_image`, `keys`, `data_size`, `firmware`, `tool_names`, `build`, `medium`, `tools0…`
+- takes: `store`, `bwrap`, `root`, `tool`, `program`, `source`, `description`, `description_name`, `payload`, `runs`, `slot`, `size`, `rootfs`, `table`, `key_env`, `key_id`, `pubkey_env`, `product`, `version`, `bundle`, `boot_image`, `keys`, `data_size`, `firmware`, `tool_names`, `build`, `medium`, `extra_files`, `tools0…`
 - gives: `image`, `report`, `payload`
 
 ### `gaia.generate.tree`
@@ -494,7 +494,7 @@ and never enters the sandbox.
 Runs the same tool as `gaia.generate.image`, but the tool writes a
 directory, and the step gives it as a tree with no size.
 
-- takes: `store`, `bwrap`, `root`, `tool`, `program`, `source`, `description`, `description_name`, `payload`, `runs`, `slot`, `size`, `rootfs`, `table`, `key_env`, `key_id`, `pubkey_env`, `product`, `version`, `bundle`, `boot_image`, `keys`, `data_size`, `firmware`, `tool_names`, `build`, `medium`, `tools0…`
+- takes: `store`, `bwrap`, `root`, `tool`, `program`, `source`, `description`, `description_name`, `payload`, `runs`, `slot`, `size`, `rootfs`, `table`, `key_env`, `key_id`, `pubkey_env`, `product`, `version`, `bundle`, `boot_image`, `keys`, `data_size`, `firmware`, `tool_names`, `build`, `medium`, `extra_files`, `tools0…`
 - gives: `tree`, `report`, `payload`
 
 ## Stripping

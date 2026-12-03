@@ -31,6 +31,66 @@ write)
   if [ "$7" = "short" ]; then head -c 10 /dev/zero > "$6"; fi ;;
 verify)
   head -c 5 "$2" | grep -q "$3" && echo "read back ok" ;;
+fit-extra)
+  # fit-extra DESCRIPTION PAYLOAD [--extra-file SRC:DEST ...]
+  desc=$2; payload=$3; shift 3
+  for f in "$payload"/*; do
+    n=$(wc -c < "$f")
+    echo "$(basename "$f") $n"
+  done
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --extra-file)
+        pair=$2; src=${pair%%:*}; dest=${pair#*:}
+        n=$(wc -c < "$src")
+        echo "extra $dest $n"
+        shift 2 ;;
+      *) echo "unknown $1" >&2; exit 2 ;;
+    esac
+  done ;;
+write-extra)
+  # write-extra DESCRIPTION PAYLOAD SLOT SIZE OUT [--extra-file SRC:DEST ...]
+  desc=$2; payload=$3; slot=$4; size=$5; out=$6; shift 6
+  echo "wrote slot $slot"
+  head -c "$size" /dev/zero > "$out"
+  {
+    printf 'board %s slot %s kernel %s\n' "$(cat "$desc")" "$slot" "$(cat "$payload/kernel")"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --extra-file)
+          pair=$2; src=${pair%%:*}; dest=${pair#*:}
+          printf 'extra %s=%s\n' "$dest" "$(cat "$src")"
+          shift 2 ;;
+        *) echo "unknown $1" >&2; exit 2 ;;
+      esac
+    done
+  } | dd of="$out" conv=notrunc 2>/dev/null ;;
+verify-extra)
+  # verify-extra OUT WORD [--extra-file SRC:DEST ...]
+  out=$2; word=$3; shift 3
+  head -c 5 "$out" | grep -q "$word"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --extra-file)
+        pair=$2; dest=${pair#*:}
+        grep -q "extra $dest=" "$out"
+        echo "verified extra $dest"
+        shift 2 ;;
+      *) echo "unknown $1" >&2; exit 2 ;;
+    esac
+  done
+  echo "read back ok" ;;
+write-dir)
+  # write-dir OUT EXTRA_DIR SIZE
+  out=$2; dir=$3; size=$4
+  head -c "$size" /dev/zero > "$out"
+  {
+    printf 'dir\n'
+    for f in "$dir"/*; do
+      printf '%s=%s\n' "$(basename "$f")" "$(cat "$f")"
+    done
+  } | dd of="$out" conv=notrunc 2>/dev/null
+  echo "wrote dir" ;;
 bundle)
   # bundle OUT PAYLOAD ROOTFS TABLE PRODUCT VERSION [--key FILE --expect ID] [--payload-out DIR] [--from FILE]
   out=$2; payload=$3; rootfs=$4; table=$5; product=$6; version=$7; shift 7
@@ -213,6 +273,19 @@ impl Fixture {
         size: i64,
         build: Option<&str>,
     ) -> Result<(Vec<u8>, String), String> {
+        self.run_with(kernel, runs, slot, size, build, None)
+    }
+
+    /// As `run_built`, optionally supplying `extra_files` on the boot image.
+    fn run_with(
+        &self,
+        kernel: &str,
+        runs: &str,
+        slot: &str,
+        size: i64,
+        build: Option<&str>,
+        extra_files: Option<&Tree>,
+    ) -> Result<(Vec<u8>, String), String> {
         let build = build.map(str::to_string);
         let (image, report, _) = generate_image(
             &self.store,
@@ -246,6 +319,7 @@ impl Fixture {
             None,
             build.as_ref(),
             None,
+            extra_files,
             &Ctx::new(),
         )
         .map_err(|e| e.to_string())?;
@@ -526,6 +600,7 @@ impl Fixture {
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .map_err(|e| e.to_string())?;
@@ -765,6 +840,7 @@ impl Fixture {
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .map_err(|e| e.to_string())?;
@@ -894,6 +970,7 @@ impl Fixture {
             None,
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .map_err(|e| e.to_string())?;
@@ -1011,6 +1088,7 @@ impl Fixture {
             Some(&names.to_string()),
             None,
             None,
+            None,
             &Ctx::new(),
         )
         .map_err(|e| e.to_string())?;
@@ -1070,4 +1148,127 @@ fn a_run_calls_another_components_program_by_name() {
         let error = f.tooled(TOOLED, names, &tools).expect_err(why);
         assert!(error.contains(why), "{error}");
     }
+}
+
+const RUNS_EXTRA_ARGS: &str = r#"{
+  "fit": ["fit-extra", "@description@", "@payload@", "@extra-file-args@"],
+  "args": ["write-extra", "@description@", "@payload@", "@slot@", "@size@", "@out@", "@extra-file-args@"],
+  "verify": ["verify-extra", "@out@", "board", "@extra-file-args@"],
+  "extra_file_args": ["--extra-file", "@extra-src@:@extra-dest@"]
+}"#;
+
+const RUNS_EXTRA_DIR: &str = r#"{
+  "args": ["write-dir", "@out@", "@extra-files@", "@size@"]
+}"#;
+
+/// Extra boot files are bound read-only at `/extra-files`, expanded in sorted
+/// relative-path order wherever `@extra-file-args@` appears, keyed by digest,
+/// and refused if supplied to runs that name neither `@extra-file-args@` nor
+/// `@extra-files@`.
+#[test]
+fn extra_boot_files_expand_sorted_key_by_digest_and_fail_closed() {
+    if !available() {
+        return;
+    }
+    let f = Fixture::new();
+
+    // Without extra_files, `@extra-file-args@` expands to zero arguments.
+    let (plain, report) = f
+        .run_with("k1", RUNS_EXTRA_ARGS, "base", 4096, None, None)
+        .expect("without extra files");
+    assert!(plain.starts_with(b"board zero slot base kernel k1\n\0"));
+    assert_eq!(
+        report,
+        "cmdline 5\nkernel 2\nwrote slot base\nread back ok\n"
+    );
+    assert_eq!(f.made(), 1);
+
+    // With extra_files, each file is passed in sorted relative-path order across
+    // fit, args, and verify.
+    let extra_v1 = f.tree(
+        "extra-v1",
+        &[
+            ("z-update.bin", "v1-bin", 0o644),
+            ("a-update.sig", "v1-sig", 0o644),
+            ("sub/flag.txt", "on", 0o644),
+        ],
+    );
+    let (with_v1, report_v1) = f
+        .run_with("k1", RUNS_EXTRA_ARGS, "base", 4096, None, Some(&extra_v1))
+        .expect("with extra files");
+    let header_v1 = String::from_utf8_lossy(
+        with_v1
+            .split(|b| *b == 0)
+            .next()
+            .expect("header before padding"),
+    );
+    assert_eq!(
+        header_v1,
+        "board zero slot base kernel k1\n\
+         extra a-update.sig=v1-sig\n\
+         extra sub/flag.txt=on\n\
+         extra z-update.bin=v1-bin\n"
+    );
+    assert_eq!(
+        report_v1,
+        "cmdline 5\n\
+         kernel 2\n\
+         extra a-update.sig 6\n\
+         extra sub/flag.txt 2\n\
+         extra z-update.bin 6\n\
+         wrote slot base\n\
+         verified extra a-update.sig\n\
+         verified extra sub/flag.txt\n\
+         verified extra z-update.bin\n\
+         read back ok\n"
+    );
+    assert_eq!(f.made(), 2);
+
+    // Same extra files hit the cache.
+    f.run_with("k1", RUNS_EXTRA_ARGS, "base", 4096, None, Some(&extra_v1))
+        .expect("cached");
+    assert_eq!(f.made(), 2);
+
+    // Changing one extra file's contents changes the step key and rebuilds.
+    let extra_v2 = f.tree(
+        "extra-v2",
+        &[
+            ("z-update.bin", "v2-bin", 0o644),
+            ("a-update.sig", "v1-sig", 0o644),
+            ("sub/flag.txt", "on", 0o644),
+        ],
+    );
+    let (with_v2, _) = f
+        .run_with("k1", RUNS_EXTRA_ARGS, "base", 4096, None, Some(&extra_v2))
+        .expect("rebuilt");
+    assert_ne!(with_v1, with_v2);
+    assert!(String::from_utf8_lossy(&with_v2).contains("extra z-update.bin=v2-bin\n"));
+    assert_eq!(f.made(), 3);
+
+    // `@extra-files@` passes the directory directly, and fails if no extra files are given.
+    let extra_dir = f.tree(
+        "extra-dir",
+        &[("a.bin", "one", 0o644), ("b.sig", "two", 0o644)],
+    );
+    let (dir_img, dir_report) = f
+        .run_with("k1", RUNS_EXTRA_DIR, "base", 4096, None, Some(&extra_dir))
+        .expect("extra dir");
+    assert_eq!(dir_report, "wrote dir\n");
+    assert!(String::from_utf8_lossy(&dir_img).starts_with("dir\na.bin=one\nb.sig=two\n"));
+    let why = f
+        .run_with("k1", RUNS_EXTRA_DIR, "base", 4096, None, None)
+        .expect_err("no extra files for @extra-files@");
+    assert!(
+        why.contains("names @extra-files@, and the image gives no extra boot files"),
+        "{why}"
+    );
+
+    // Fail closed when extra files are given to runs that never handle them.
+    let why = f
+        .run_with("k1", RUNS, "base", 4096, None, Some(&extra_v1))
+        .expect_err("unhandled extra files");
+    assert!(
+        why.contains("no run names `@extra-file-args@` or `@extra-files@`"),
+        "{why}"
+    );
 }

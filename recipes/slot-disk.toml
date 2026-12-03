@@ -190,6 +190,9 @@ host-tools = ["overlay.tools", "erofs.tools"]
 # The OS build's device trees, with a `<name>.dtbo` for each overlay its
 # kernel built: the bundle's and boot partition's `@firmware@` too.
 device-trees = ["overlay.base", "as_device_tree.from", "boot.firmware", "bundle.firmware"]
+# Extra boot files declared by the board (`[boot].extra_files`) or image
+# (`extra_boot_files`), optional: omitted when none are declared.
+extra-boot-files = ["boot.extra_files"]
 device-tree-name = ["overlay.base_name", "as_device_tree.path"]
 cmdline-base = ["cmdline.base"]
 "provides.board-overlay" = ["overlay.source_path"]

@@ -24,8 +24,8 @@
 //! files ([`Base`]), so a change to a base is a change to the lock.
 
 use crate::common::{
-    RelPath, SizeText, Source, check_rust_sources, check_source, parse_size, relative,
-    resolve_sources,
+    ExtraBootFile, FileRef, RelPath, SizeText, Source, check_extra_boot_files, check_rust_sources,
+    check_source, merge_extra_boot_files, parse_size, relative, resolve_sources,
 };
 use crate::dockerfile::hex;
 use crate::{Board, Component, Error, read};
@@ -153,6 +153,10 @@ pub struct ImageSpec {
     /// order.
     #[serde(default)]
     pub assembled: Vec<Assembled>,
+    /// Extra files placed into the image's boot partition (merged after the
+    /// board's `[boot].extra_files` and across `extends`, replacing by `to`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_boot_files: Vec<ExtraBootFile>,
     /// The recipe's own settings: `gaia validate` checks their names and
     /// types; planning checks them whole, with any `--setting` added.
     #[serde(default)]
@@ -350,6 +354,9 @@ impl Product {
                     fragment.resolve(dir);
                 }
             }
+            for extra in &mut image.extra_boot_files {
+                extra.from.resolve(dir);
+            }
         }
     }
 
@@ -376,6 +383,12 @@ impl Product {
                     format!("`{}` names another image too", image.name),
                 ));
             }
+            check_extra_boot_files(
+                path,
+                &format!("images[{index}].extra_boot_files"),
+                &image.extra_boot_files,
+                self.sources.keys(),
+            )?;
             if let Some(at) = image
                 .initramfs
                 .iter()
@@ -695,6 +708,8 @@ struct ImageAddition {
     #[serde(default)]
     assembled: Vec<Assembled>,
     #[serde(default)]
+    extra_boot_files: Vec<ExtraBootFile>,
+    #[serde(default)]
     settings: toml::Table,
 }
 
@@ -815,6 +830,9 @@ fn read_extending(path: &Path, text: &str, chain: &mut Vec<PathBuf>) -> Result<P
                 fragment.resolve(dir);
             }
         }
+        for extra in &mut addition.extra_boot_files {
+            extra.from.resolve(dir);
+        }
         match product
             .images
             .iter_mut()
@@ -906,6 +924,28 @@ fn add_to_image(
     image.keep_runtime_libs.extend(addition.keep_runtime_libs);
     image.prune_libs.extend(addition.prune_libs);
     image.assembled.extend(addition.assembled);
+    if !addition.extra_boot_files.is_empty() {
+        check_extra_boot_files(
+            path,
+            &format!("{key}.extra_boot_files"),
+            &addition.extra_boot_files,
+            std::iter::empty(),
+        )
+        .or_else(|e| {
+            // Source references are validated against the merged product's
+            // sources in `product.check()` right after; only reject duplicate
+            // destinations or bad `to` paths within this addition file here.
+            if e.message.starts_with("no source named ") {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })?;
+        image.extra_boot_files = merge_extra_boot_files(
+            std::mem::take(&mut image.extra_boot_files),
+            addition.extra_boot_files,
+        );
+    }
     for (setting, value) in addition.settings {
         image.settings.insert(setting, value);
     }
@@ -949,6 +989,7 @@ fn new_image(addition: ImageAddition, path: &Path, key: &str) -> Result<ImageSpe
         keep_runtime_libs: addition.keep_runtime_libs,
         prune_libs: addition.prune_libs,
         assembled: addition.assembled,
+        extra_boot_files: addition.extra_boot_files,
         settings: addition.settings,
     })
 }
@@ -1007,8 +1048,21 @@ fn content_digest(base: &Product) -> Result<String, Error> {
     files.extend(base.components.values().map(|c| c.path().to_path_buf()));
     for image in &base.images {
         files.insert(image.board.path().to_path_buf());
-        if let Some(family) = Board::read(image.board.path())?.family {
+        let board = Board::read(image.board.path())?;
+        if let Some(family) = board.family {
             files.insert(family);
+        }
+        if let Some(boot) = &board.boot {
+            for extra in &boot.extra_files {
+                if let FileRef::Local { file } = &extra.from {
+                    files.insert(file.path().to_path_buf());
+                }
+            }
+        }
+        for extra in &image.extra_boot_files {
+            if let FileRef::Local { file } = &extra.from {
+                files.insert(file.path().to_path_buf());
+            }
         }
         if let Some(os) = &image.os {
             files.extend(os.fragments.iter().map(|f| f.path().to_path_buf()));

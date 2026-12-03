@@ -36,8 +36,8 @@ pub use board::{
     Medium, Overlay, PartitionNeed, PartitionSize, Scheme, TrustedFirmware, WRAP_KINDS,
 };
 pub use common::{
-    FileRef, ImagePlatform, Mode, RUST_DIST, RelPath, RustPiece, SizeText, Source, Subdir,
-    local_git, rust_host_triple, rust_pieces,
+    ExtraBootFile, FileRef, ImagePlatform, Mode, RUST_DIST, RelPath, RustPiece, SizeText, Source,
+    Subdir, local_git, merge_extra_boot_files, rust_host_triple, rust_pieces,
 };
 pub use component::{
     BUILD_PATHS, Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group,

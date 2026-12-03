@@ -5,6 +5,7 @@ mod dockerfile;
 mod errors;
 mod examples;
 mod extends;
+mod extra_boot_files;
 mod flash;
 mod fragments;
 mod inputs;

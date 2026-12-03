@@ -95,6 +95,8 @@ const BOOT_IMAGE: &str = "/boot-image";
 /// Where the OS build's device trees and overlays are, when the recipe
 /// gives them.
 const FIRMWARE: &str = "/firmware";
+/// Where extra boot files (from the board or product) are bound, when given.
+const EXTRA_FILES: &str = "/extra-files";
 /// Where each tool's build is, as `/tools/<name>`.
 const TOOLS: &str = "/tools";
 /// The directory the component's keys file is bound at, and its name there.
@@ -132,6 +134,11 @@ pub struct Runs {
     /// given what to check the signature with (`@pubkey@`).
     #[serde(default)]
     pub verify_key_args: Vec<String>,
+    /// Repeated once per file in `extra_files` wherever `@extra-file-args@`
+    /// appears in `fit`, `args` or `verify`, substituting `@extra-src@` and
+    /// `@extra-dest@`.
+    #[serde(default)]
+    pub extra_file_args: Vec<String>,
     /// Each `@tool:NAME@` a run names: NAME to the program's path in the
     /// build the step is given for NAME (`tools`, by `tool_names`).
     #[serde(default)]
@@ -170,7 +177,8 @@ pub struct Runs {
         tools,
         tool_names,
         build,
-        medium
+        medium,
+        extra_files
     ),
     outputs(image, report, payload)
 )]
@@ -204,6 +212,7 @@ pub fn generate_image(
     tool_names: Option<&String>,
     build: Option<&String>,
     medium: Option<&String>,
+    extra_files: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<(Artifact, Artifact, Tree), StepError> {
     let (image, report, payload) = make(
@@ -234,6 +243,7 @@ pub fn generate_image(
             keys,
             data_size: data_size.copied(),
             firmware,
+            extra_files,
             tools: tools.iter().map(|t| (*t).clone()).collect(),
             tool_names: tool_names.map(String::as_str).unwrap_or_default(),
             build: build.map(String::as_str),
@@ -289,7 +299,8 @@ pub fn generate_image(
         tools,
         tool_names,
         build,
-        medium
+        medium,
+        extra_files
     ),
     outputs(tree, report, payload)
 )]
@@ -323,6 +334,7 @@ pub fn generate_tree(
     tool_names: Option<&String>,
     build: Option<&String>,
     medium: Option<&String>,
+    extra_files: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact, Tree), StepError> {
     let (tree, report, payload) = make(
@@ -353,6 +365,7 @@ pub fn generate_tree(
             keys,
             data_size: data_size.copied(),
             firmware,
+            extra_files,
             tools: tools.iter().map(|t| (*t).clone()).collect(),
             tool_names: tool_names.map(String::as_str).unwrap_or_default(),
             build: build.map(String::as_str),
@@ -382,6 +395,7 @@ struct More<'a> {
     keys: Option<&'a Tree>,
     data_size: Option<i64>,
     firmware: Option<&'a Artifact>,
+    extra_files: Option<&'a Tree>,
     /// The builds of the programs the runs name as `@tool:NAME@`, by the
     /// names in `tool_names` (separated by spaces, in the same order).
     tools: Vec<Tree>,
@@ -574,6 +588,10 @@ fn make(
         ),
         None => None,
     };
+    let extra_files_object = match more.extra_files {
+        Some(tree) => Some(in_store(tree, "the extra boot files")?),
+        None => None,
+    };
     // The other components' programs: each given build has the program the
     // runs map its name to, and each name a run uses is given.
     let tool_names: Vec<&str> = more.tool_names.split_whitespace().collect();
@@ -710,6 +728,11 @@ fn make(
                 firmware_object.is_some(),
                 "the recipe gives no device trees",
             ),
+            (
+                "@extra-files@",
+                extra_files_object.is_some(),
+                "the image gives no extra boot files",
+            ),
         ] {
             if arg.contains(name) && !given {
                 return Err(fail(format!(
@@ -717,7 +740,64 @@ fn make(
                 )));
             }
         }
+        if arg.contains("@extra-file-args@") && arg != "@extra-file-args@" {
+            return Err(fail(format!(
+                "the argument {arg:?}: `@extra-file-args@` must be its own argument"
+            )));
+        }
     }
+    let uses_extra_file_args = runs
+        .fit
+        .iter()
+        .chain(&runs.args)
+        .chain(&runs.verify)
+        .any(|arg| arg == "@extra-file-args@");
+    let uses_extra_files_dir = runs
+        .fit
+        .iter()
+        .chain(&runs.args)
+        .chain(&runs.verify)
+        .any(|arg| arg.contains("@extra-files@"));
+    if uses_extra_file_args && runs.extra_file_args.is_empty() {
+        return Err(fail(
+            "a run names `@extra-file-args@`, and `extra_file_args` is empty".into(),
+        ));
+    }
+    if !runs.extra_file_args.is_empty() {
+        let allowed: Vec<&str> = TOKENS
+            .iter()
+            .copied()
+            .filter(|name| *name != "@extra-file-args@")
+            .chain(gaia_types::EXTRA_FILE_ARGS_TOKENS)
+            .collect();
+        for arg in &runs.extra_file_args {
+            let unknown = gaia_types::unknown_names(arg, &allowed);
+            if !unknown.is_empty() {
+                return Err(fail(format!(
+                    "extra_file_args {arg:?} names {}; the names are {}",
+                    unknown.join(", "),
+                    allowed.join(", ")
+                )));
+            }
+        }
+    }
+    let extra_file_list: Vec<String> = match &extra_files_object {
+        Some(object) => {
+            if !uses_extra_file_args && !uses_extra_files_dir {
+                return Err(fail(
+                    "the image gives extra boot files, and no run names `@extra-file-args@` or `@extra-files@`".into(),
+                ));
+            }
+            crate::walk::list(&store.path(object))
+                .map_err(|e| fail(format!("extra boot files: {e}")))?
+                .into_iter()
+                .filter_map(|(rel, found)| {
+                    matches!(found.node, crate::walk::Node::File).then_some(rel)
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
     if !runs.args.iter().any(|arg| arg.contains("@out@")) {
         return Err(fail(
             "no argument of `args` names @out@, the file to write".into(),
@@ -751,6 +831,9 @@ fn make(
     }
     if let Some(object) = &firmware_object {
         sandbox = sandbox.input(store.path(object), FIRMWARE);
+    }
+    if let Some(object) = &extra_files_object {
+        sandbox = sandbox.input(store.path(object), EXTRA_FILES);
     }
     for (tool_name, object, _) in &tools {
         sandbox = sandbox.input(store.path(object), format!("{TOOLS}/{tool_name}"));
@@ -802,6 +885,12 @@ fn make(
     if let Some(object) = &firmware_object {
         key = key.input("firmware", object.digest);
     }
+    if let Some(object) = &extra_files_object {
+        key = key.input("extra files", object.digest);
+        if uses_extra_file_args {
+            key = key.config("extra file args", runs.extra_file_args.join("\n"));
+        }
+    }
     for (tool_name, object, program) in &tools {
         key = key
             .input(&format!("tool {tool_name}"), object.digest)
@@ -850,35 +939,52 @@ fn make(
             let io = |e: std::io::Error| StepError::body(name, e.to_string());
             let out = work.dir().join("out");
             std::fs::create_dir(&out).map_err(io)?;
+            let substitute = |arg: &str| -> String {
+                let arg = tool_in
+                    .iter()
+                    .fold(arg.to_string(), |arg, (word, path)| arg.replace(word, path));
+                arg.replace("@source@", SOURCE)
+                    .replace("@description@", &described_in)
+                    .replace("@payload@", PAYLOAD)
+                    .replace("@slot@", slot)
+                    .replace("@size@", &size.to_string())
+                    .replace("@out@", &image_in)
+                    .replace("@rootfs@", ROOTFS)
+                    .replace("@verity-table@", TABLE)
+                    .replace("@key-id@", key_id)
+                    .replace("@pubkey@", PUBKEY)
+                    .replace("@payload-out@", &payload_in)
+                    .replace("@product@", product)
+                    .replace("@version@", version)
+                    .replace("@bundle@", BUNDLE)
+                    .replace("@boot-image@", BOOT_IMAGE)
+                    .replace("@keys@", &keys_in)
+                    .replace("@time@", TIME)
+                    .replace("@data-size@", &data_size.to_string())
+                    .replace("@firmware@", FIRMWARE)
+                    .replace("@extra-files@", EXTRA_FILES)
+                    .replace(gaia_types::BUILD_NAME, build)
+                    .replace(gaia_types::MEDIUM_NAME, medium)
+            };
             let fill = |args: &[String]| -> Vec<String> {
-                args.iter()
-                    .map(|arg| {
-                        let arg = tool_in
-                            .iter()
-                            .fold(arg.clone(), |arg, (word, path)| arg.replace(word, path));
-                        arg.replace("@source@", SOURCE)
-                            .replace("@description@", &described_in)
-                            .replace("@payload@", PAYLOAD)
-                            .replace("@slot@", slot)
-                            .replace("@size@", &size.to_string())
-                            .replace("@out@", &image_in)
-                            .replace("@rootfs@", ROOTFS)
-                            .replace("@verity-table@", TABLE)
-                            .replace("@key-id@", key_id)
-                            .replace("@pubkey@", PUBKEY)
-                            .replace("@payload-out@", &payload_in)
-                            .replace("@product@", product)
-                            .replace("@version@", version)
-                            .replace("@bundle@", BUNDLE)
-                            .replace("@boot-image@", BOOT_IMAGE)
-                            .replace("@keys@", &keys_in)
-                            .replace("@time@", TIME)
-                            .replace("@data-size@", &data_size.to_string())
-                            .replace("@firmware@", FIRMWARE)
-                            .replace(gaia_types::BUILD_NAME, build)
-                            .replace(gaia_types::MEDIUM_NAME, medium)
-                    })
-                    .collect()
+                let mut out = Vec::with_capacity(args.len());
+                for arg in args {
+                    if arg == "@extra-file-args@" {
+                        for rel in &extra_file_list {
+                            let src = format!("{EXTRA_FILES}/{rel}");
+                            for template in &runs.extra_file_args {
+                                out.push(
+                                    substitute(template)
+                                        .replace("@extra-src@", &src)
+                                        .replace("@extra-dest@", rel),
+                                );
+                            }
+                        }
+                    } else {
+                        out.push(substitute(arg));
+                    }
+                }
+                out
             };
             let run = |args: &[String]| {
                 sandbox
