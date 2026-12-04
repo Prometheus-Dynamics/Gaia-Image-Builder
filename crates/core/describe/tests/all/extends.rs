@@ -493,3 +493,65 @@ fn structured_partition_and_component_budgets_merge_across_extends_and_validate(
     assert_eq!(err.key, "images[1].budget.components.os");
     assert!(err.message.contains("has no OS"), "{err}");
 }
+
+#[test]
+fn os_externals_resolve_merge_across_extends_and_invalidate_digests() {
+    let dir = fixture();
+    write(dir.path(), "base/ext-a/external.desc", "name: EXT_A\n");
+    write(dir.path(), "base/ext-a/external.mk", "");
+    write(dir.path(), "base/ext-a/Config.in", "");
+    write(dir.path(), "app/ext-b/external.desc", "name: EXT_B\n");
+    write(dir.path(), "app/ext-b/external.mk", "");
+    write(dir.path(), "app/ext-b/Config.in", "");
+    write(
+        dir.path(),
+        "base/product.toml",
+        &BASE.replace(
+            "fragments = [\"os.frag\"]",
+            "fragments = [\"os.frag\"], externals = [\"ext-a\"]",
+        ),
+    );
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace(
+            "fragments = [\"app.frag\"]",
+            "fragments = [\"app.frag\"], externals = [\"ext-b\"]",
+        ),
+    );
+    let app = dir.path().join("app/product.toml");
+    let loaded = gaia_describe::Product::load(&app).expect("loads merged externals");
+    let os = loaded.product.images[0].os.as_ref().expect("os");
+    assert_eq!(os.externals.len(), 2);
+    assert_eq!(os.externals[0].path(), dir.path().join("base/ext-a"));
+    assert_eq!(os.externals[1].path(), dir.path().join("app/ext-b"));
+    let base_digest_before = loaded.product.bases[0].digest.clone();
+    let dl_before = loaded
+        .wants()
+        .into_iter()
+        .find(|(k, _)| k == "sys.os.downloads")
+        .expect("downloads want");
+
+    // Changing a file inside the base external invalidates both base digest and downloads digest.
+    write(dir.path(), "base/ext-a/external.mk", "# changed\n");
+    let loaded2 = gaia_describe::Product::load(&app).expect("reloads after external change");
+    assert_ne!(loaded2.product.bases[0].digest, base_digest_before);
+    let dl_after = loaded2
+        .wants()
+        .into_iter()
+        .find(|(k, _)| k == "sys.os.downloads")
+        .expect("downloads want");
+    assert_ne!(dl_after, dl_before);
+
+    // An external on an image without an OS is refused.
+    write(
+        dir.path(),
+        "app/product.toml",
+        &APP.replace("name = \"sys\"", "name = \"plain\"")
+            .replace("components = [\"d\"]\n", "")
+            .replace("fragments = [\"app.frag\"]", "externals = [\"ext-b\"]"),
+    );
+    let err = read_error(&app);
+    assert_eq!(err.key, "images[0].os.externals");
+    assert!(err.message.contains("has no OS"), "{err}");
+}

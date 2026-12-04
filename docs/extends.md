@@ -58,7 +58,7 @@ the board product's own file. The base may extend a product in turn.
 - An `[[images]]` entry with the name of a base image adds to that image:
   - `components`, `data`, `initramfs` and the other lists are appended
     after the base's lists;
-  - `os.fragments` are applied after the base's fragments;
+  - `os.fragments` and `os.externals` are applied after the base's;
   - `budget` merges with the base's: `total` replaces when given, and
     `partitions` and `components` keys merge and override one by one;
   - each `[images.settings]` key replaces the base's key, and the other

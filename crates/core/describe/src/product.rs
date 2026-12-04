@@ -11,7 +11,8 @@
 //! - an `[[images]]` entry named like one of the base's images adds to it:
 //!   its lists (`components`, `data`, `initramfs`, `keep_setid`,
 //!   `removed_accounts`, `keep_runtime_libs`, `prune_libs`, `assembled`)
-//!   follow the base's, its `os.fragments` are applied after the base's, its
+//!   follow the base's, its `os.fragments` and `os.externals` are applied
+//!   after the base's, its
 //!   `budget` merges with the base's (`total` replaces when given;
 //!   `partitions` and `components` keys merge and override one by one), and
 //!   `[images.settings]` keys replace the base's one by one. Its `board`,
@@ -315,6 +316,10 @@ pub struct OsSpec {
     /// board gives.
     #[serde(default)]
     pub fragments: Vec<RelPath>,
+    /// External provider trees (`BR2_EXTERNAL` for Buildroot), applied in
+    /// order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub externals: Vec<RelPath>,
 }
 
 /// Who builds an image's OS.
@@ -352,6 +357,9 @@ impl Product {
             if let Some(os) = &mut image.os {
                 for fragment in &mut os.fragments {
                     fragment.resolve(dir);
+                }
+                for external in &mut os.externals {
+                    external.resolve(dir);
                 }
             }
             for extra in &mut image.extra_boot_files {
@@ -721,6 +729,8 @@ struct OsAddition {
     source: Option<String>,
     #[serde(default)]
     fragments: Vec<RelPath>,
+    #[serde(default)]
+    externals: Vec<RelPath>,
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -829,6 +839,9 @@ fn read_extending(path: &Path, text: &str, chain: &mut Vec<PathBuf>) -> Result<P
             for fragment in &mut os.fragments {
                 fragment.resolve(dir);
             }
+            for external in &mut os.externals {
+                external.resolve(dir);
+            }
         }
         for extra in &mut addition.extra_boot_files {
             extra.from.resolve(dir);
@@ -896,13 +909,26 @@ fn add_to_image(
     }
     if let Some(os) = addition.os {
         match &mut image.os {
-            Some(spec) => spec.fragments.extend(os.fragments),
+            Some(spec) => {
+                spec.fragments.extend(os.fragments);
+                spec.externals.extend(os.externals);
+            }
             None if !os.fragments.is_empty() => {
                 return Err(Error::new(
                     path,
                     format!("{key}.os.fragments"),
                     format!(
                         "the extended product's image `{}` has no OS, so no OS fragment applies to it",
+                        image.name
+                    ),
+                ));
+            }
+            None if !os.externals.is_empty() => {
+                return Err(Error::new(
+                    path,
+                    format!("{key}.os.externals"),
+                    format!(
+                        "the extended product's image `{}` has no OS, so no OS external applies to it",
                         image.name
                     ),
                 ));
@@ -973,6 +999,7 @@ fn new_image(addition: ImageAddition, path: &Path, key: &str) -> Result<ImageSpe
             provider: os.provider.ok_or_else(|| missing("os.provider"))?,
             source: os.source.ok_or_else(|| missing("os.source"))?,
             fragments: os.fragments,
+            externals: os.externals,
         }),
     };
     Ok(ImageSpec {
@@ -1028,6 +1055,14 @@ impl Loaded {
                 .iter()
                 .map(|f| ("fragment", f.path().to_path_buf())),
         );
+        for external in &os.externals {
+            let mut tree = Vec::new();
+            if walk_tree_files(external.path(), &mut tree).is_ok() && !tree.is_empty() {
+                files.extend(tree.into_iter().map(|f| ("external", f)));
+            } else {
+                files.push(("external", external.path().to_path_buf()));
+            }
+        }
         for (what, file) in files {
             // An unreadable file was refused when it was loaded; its
             // absence here still changes the digest.
@@ -1038,6 +1073,23 @@ impl Loaded {
         }
         Some(format!("sha256:{}", hex(&Sha256::digest(text.as_bytes()))))
     }
+}
+
+/// Collects every file under `dir` recursively, sorted by path.
+fn walk_tree_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for entry in entries {
+        let meta = std::fs::symlink_metadata(&entry)?;
+        if meta.is_dir() {
+            walk_tree_files(&entry, out)?;
+        } else {
+            out.push(entry);
+        }
+    }
+    Ok(())
 }
 
 /// [`Base::digest`] of `base`, read whole.
@@ -1066,6 +1118,17 @@ fn content_digest(base: &Product) -> Result<String, Error> {
         }
         if let Some(os) = &image.os {
             files.extend(os.fragments.iter().map(|f| f.path().to_path_buf()));
+            for external in &os.externals {
+                let mut tree = Vec::new();
+                walk_tree_files(external.path(), &mut tree).map_err(|error| {
+                    Error::new(
+                        &base.file,
+                        "",
+                        format!("cannot read {}: {error}", external.path().display()),
+                    )
+                })?;
+                files.extend(tree);
+            }
         }
     }
     let dir = base.file.parent().unwrap_or(Path::new(""));

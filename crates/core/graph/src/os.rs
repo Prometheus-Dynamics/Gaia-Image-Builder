@@ -547,6 +547,33 @@ pub(crate) fn plan(
     // Before the descriptions, so a description can turn a default off.
     fragments.push(parallel_defaults());
     fragments.push(strip_defaults());
+    for (j, dir) in os.externals.iter().enumerate() {
+        let key = format!("images[{index}].os.externals[{j}]");
+        let path = dir.path();
+        if !path.is_dir() {
+            return Err(Error::at(
+                product_file,
+                key,
+                format!("{}: is not a directory", path.display()),
+            ));
+        }
+        for required in ["external.desc", "external.mk", "Config.in"] {
+            if !path.join(required).is_file() {
+                return Err(Error::at(
+                    product_file,
+                    key,
+                    format!(
+                        "{}: missing `{required}` (a Buildroot external tree has external.desc, external.mk and Config.in)",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        let name = plan.dir(path);
+        if !plan.config.externals.contains(&name) {
+            plan.config.externals.push(name);
+        }
+    }
     for (j, file) in os.fragments.iter().enumerate() {
         let key = format!("images[{index}].os.fragments[{j}]");
         let body = fs::read_to_string(file.path()).map_err(|e| {
@@ -1194,10 +1221,16 @@ pub(crate) fn split(plan: &OsPlan, board: &Board) -> Parts {
             })
             .cloned()
             .collect();
+        let externals: Vec<String> = if which == Part::Rootfs {
+            plan.config.externals.clone()
+        } else {
+            Vec::new()
+        };
         let used = |name: &str| {
             let marker = format!("@{name}@");
             fragments.iter().any(|f| f.text.contains(&marker))
                 || overrides.iter().any(|o| o.input == name)
+                || externals.iter().any(|e| e == name)
         };
         let inputs: Vec<(String, InputFrom)> = plan
             .inputs
@@ -1211,7 +1244,7 @@ pub(crate) fn split(plan: &OsPlan, board: &Board) -> Parts {
                 fragments,
                 inputs: inputs.iter().map(|(name, _)| name.clone()).collect(),
                 overrides,
-                externals: Vec::new(),
+                externals,
                 kernel_contracts: Vec::new(),
                 // The root's alone: only its build has the users.
                 removed_accounts: if which == Part::Rootfs {
@@ -1357,6 +1390,48 @@ mod tests {
         assert_eq!(symbol_of("  # BR2_X is not set "), Some("BR2_X"));
         assert_eq!(symbol_of("# a comment"), None);
         assert_eq!(symbol_of(""), None);
+    }
+
+    #[test]
+    fn externals_go_to_plan_and_rootfs_part_and_require_valid_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let board_file = dir.path().join("board.toml");
+        fs::write(
+            &board_file,
+            "version = 1\nname = \"b\"\n\n[target]\narch = \"aarch64\"\n\n[kernel]\ndefconfig = \"defconfig\"\n",
+        )
+        .expect("board");
+        let board = Board::read(&board_file).expect("read board");
+        let ext = dir.path().join("ext");
+        fs::create_dir(&ext).expect("ext dir");
+        let spec = OsSpec {
+            provider: gaia_describe::OsProvider::Buildroot,
+            source: "br".into(),
+            fragments: Vec::new(),
+            externals: vec![RelPath(ext.clone())],
+        };
+        let product = dir.path().join("product.toml");
+        let lock = Lock::default();
+
+        // Missing external.desc / external.mk / Config.in is refused.
+        let err = plan(&board, 0, &spec, &product, &lock).expect_err("incomplete external");
+        assert_eq!(err.key, "images[0].os.externals[0]");
+        assert!(err.message.contains("external.desc"), "{err}");
+
+        for required in ["external.desc", "external.mk", "Config.in"] {
+            fs::write(ext.join(required), "").expect(required);
+        }
+        let full = plan(&board, 0, &spec, &product, &lock).expect("plan with external");
+        assert_eq!(full.config.externals, vec!["files.0"]);
+        assert_eq!(full.config.plan_inputs(), vec!["files.0"]);
+        assert_eq!(full.config.host_inputs(), vec!["files.0"]);
+
+        let parts = split(&full, &board);
+        assert_eq!(parts.rootfs.config.externals, vec!["files.0"]);
+        assert_eq!(parts.rootfs.config.inputs, vec!["files.0"]);
+        let kernel = parts.kernel.expect("kernel part");
+        assert!(kernel.config.externals.is_empty());
+        assert!(kernel.config.inputs.is_empty());
     }
 }
 
