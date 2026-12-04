@@ -1,0 +1,50 @@
+# BCM2712 (CM5) kernel fragment for headless camera bring-up and RAM boot.
+# Applied over arch/arm64/configs/bcm2712_defconfig (raspberrypi/linux b005af66).
+
+# 4 KiB pages to match BR2_ARM64_PAGE_SIZE_4K=y and standard arm64 binaries.
+CONFIG_ARM64_4K_PAGES=y
+CONFIG_LOCALVERSION="-v8"
+# CONFIG_LOCALVERSION_AUTO is not set
+
+# zstd-compressed initramfs (recipes/rpi-ramdisk-boot.toml).
+# Leave kernel modules uncompressed so depmod/kmod/eudev autoload them without
+# xz support and zstd -19 compresses the whole initramfs together.
+CONFIG_RD_ZSTD=y
+CONFIG_DECOMPRESS_ZSTD=y
+# CONFIG_MODULE_COMPRESS is not set
+
+# USB gadget configfs + CDC NCM built in so S41usb0 comes up immediately.
+CONFIG_CONFIGFS_FS=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_NCM=y
+CONFIG_USB_DWC2=y
+
+# I2C buses built in for camera sensor probing on RP1 DesignWare I2C.
+CONFIG_I2C_CHARDEV=y
+CONFIG_I2C_DESIGNWARE_CORE=y
+CONFIG_I2C_DESIGNWARE_PLATFORM=y
+
+# DMA-BUF heaps (required by libcamera rpi/pisp pipeline).
+CONFIG_DMABUF_HEAPS=y
+CONFIG_DMABUF_HEAPS_SYSTEM=y
+CONFIG_DMABUF_HEAPS_CMA=y
+
+# Camera & media stack: OV9281/OV9282/OV9782 sensor, RP1 CSI-2 CFE, PiSP BE, UVC.
+CONFIG_MEDIA_SUPPORT=m
+CONFIG_MEDIA_SUPPORT_FILTER=y
+CONFIG_MEDIA_CAMERA_SUPPORT=y
+CONFIG_MEDIA_USB_SUPPORT=y
+CONFIG_VIDEO_OV9282=m
+CONFIG_VIDEO_RP1_CFE=m
+CONFIG_VIDEO_RASPBERRYPI_PISP_BE=m
+CONFIG_USB_VIDEO_CLASS=m
+
+# Trim unused desktop/wireless/broadcast subsystems to keep RAM-boot boot.img lean.
+# CONFIG_BT is not set
+# CONFIG_WLAN is not set
+# CONFIG_SOUND is not set
+# CONFIG_DRM is not set
+# CONFIG_MEDIA_DIGITAL_TV_SUPPORT is not set
+# CONFIG_MEDIA_ANALOG_TV_SUPPORT is not set
+# CONFIG_MEDIA_RADIO_SUPPORT is not set
+# CONFIG_MEDIA_SDR_SUPPORT is not set

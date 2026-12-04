@@ -47,7 +47,7 @@ jobs:
             if {
               sudo rm -f $(grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null) &&
                 sudo apt-get -o Acquire::Retries=5 update -q &&
-                sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends erofs-utils cryptsetup-bin bubblewrap
+                sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends erofs-utils cryptsetup-bin bubblewrap mtools
             } > "$RUNNER_TEMP/apt.log" 2>&1; then
               echo 0 > "$RUNNER_TEMP/apt.status"
             else
@@ -109,6 +109,15 @@ jobs:
           while [[ ! -s "$RUNNER_TEMP/apt.status" ]]; do sleep 1; done
           cat "$RUNNER_TEMP/apt.log"
           exit "$(cat "$RUNNER_TEMP/apt.status")"
+      - name: Plan cm5-libcamera
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
+        uses: ./
+        with:
+          gaia-bin: ${{ github.workspace }}/target/release/gaia
+          product: examples/products/cm5-libcamera/product.toml
+          command: plan
+          args: --recipes ${{ github.workspace }}/recipes
+          cache-key: plan
       - name: Plan k230d-ai-cam
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
         uses: ./
@@ -169,7 +178,7 @@ jobs:
               echo "::warning file=$product::no gaia.lock next to this product; it is not planned until gaia lock writes one"
             fi
           done
-          planned="examples/products/k230d-ai-cam/product.toml examples/products/k230d-zero/product.toml examples/products/luckfox-aura-bench/product.toml examples/products/rock-5c-demo/product.toml examples/products/zero-3e-demo/product.toml"
+          planned="examples/products/cm5-libcamera/product.toml examples/products/k230d-ai-cam/product.toml examples/products/k230d-zero/product.toml examples/products/luckfox-aura-bench/product.toml examples/products/rock-5c-demo/product.toml examples/products/zero-3e-demo/product.toml"
           if [[ "${found[*]}" != "$planned" ]]; then
             echo "::error::the products with a gaia.lock are not the ones this workflow plans (give each a Plan step): found ${found[*]}, planned $planned"
             exit 1

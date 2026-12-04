@@ -1,0 +1,2 @@
+# Bench RAM image: allow empty root password login over SSH.
+DROPBEAR_ARGS="-B"

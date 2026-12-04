@@ -1,0 +1,18 @@
+config BR2_PACKAGE_LIBCAMERA_PISP
+	bool "libcamera-pisp"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_9
+	depends on !BR2_STATIC_LIBS
+	depends on BR2_USE_WCHAR
+	depends on BR2_PACKAGE_HAS_UDEV
+	select BR2_PACKAGE_GNUTLS
+	select BR2_PACKAGE_LIBEVENT
+	select BR2_PACKAGE_LIBPISP
+	select BR2_PACKAGE_LIBYAML
+	help
+	  libcamera v0.7.1 built with the Raspberry Pi PiSP (rpi/pisp)
+	  and UVC (uvcvideo) pipelines, signed rpi/pisp IPA module, cam
+	  CLI, V4L2 compatibility layer, and udev enumeration.
+
+	  https://libcamera.org/

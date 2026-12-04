@@ -1,0 +1,2 @@
+source "$BR2_EXTERNAL_CM5_LIBCAMERA_PATH/package/libpisp/Config.in"
+source "$BR2_EXTERNAL_CM5_LIBCAMERA_PATH/package/libcamera-pisp/Config.in"

@@ -1,0 +1,38 @@
+# CM5 libcamera bench product: a non-destructive RAM-boot image (rpi-ramdisk-boot)
+# with libcamera v0.7.1 (rpi/pisp + uvcvideo pipelines, signed ipa_rpi_pisp.so, cam),
+# libpisp v1.3.0, v4l-utils (v4l2-ctl, media-ctl), OV9281/OV9782 CSI0 overlay, eudev,
+# USB NCM gadget (10.55.0.1) + eth0 DHCP + passwordless Dropbear SSH.
+# Untested on board.
+version = 1
+name = "cm5-libcamera"
+description = "Raspberry Pi CM5 RAM-boot image with libcamera (rpi/pisp + uvcvideo), libpisp, v4l-utils and SSH"
+
+[sources.buildroot]
+git = "https://gitlab.com/buildroot.org/buildroot.git"
+ref = "2026.08"
+
+[components]
+ramdisk-init = "../../components/ramdisk-init/component.toml"
+usb-gadget-network = "../../components/usb-gadget-network/component.toml"
+
+[[images]]
+name = "cm5-libcamera"
+board = "../../boards/cm5/board.toml"
+components = ["ramdisk-init", "usb-gadget-network"]
+os = { provider = "buildroot", source = "buildroot", externals = ["br2-external"], fragments = ["os.fragment"] }
+recipe = "rpi-ramdisk-boot"
+
+[images.settings]
+device_trees = "bcm2712-rpi-cm5-cm5io.dtb bcm2712-rpi-cm5l-cm5io.dtb bcm2712d0.dtbo=overlays/bcm2712d0.dtbo dwc2.dtbo=overlays/dwc2.dtbo ov9281.dtbo=overlays/ov9281.dtbo hat_map.dtb=overlays/hat_map.dtb overlay_map.dtb=overlays/overlay_map.dtb"
+config = """
+arm_64bit=1
+kernel=kernel8.img
+initramfs initramfs.cpio followkernel
+camera_auto_detect=0
+dtoverlay=dwc2,dr_mode=peripheral
+dtoverlay=ov9281,cam0,clk-continuous
+gpio=16=op,dh
+gpio=20=op,dh
+gpio=45=op,dh
+"""
+cmdline = "console=serial0,115200 cma=256M rdinit=/init"

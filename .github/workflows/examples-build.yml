@@ -73,10 +73,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - product: cm5-libcamera
+            until: cm5-libcamera.host-plan
           - product: k230d-ai-cam
           - product: k230d-zero
           - product: luckfox-aura-bench
-            expect: "the pinned U-Boot cannot make `u-boot-rockchip.bin`: no makefile and no device tree source in it (a binman description) names it"
           - product: rock-5c-demo
           - product: zero-3e-demo
     name: bootloader (${{ matrix.product }})
@@ -110,6 +111,7 @@ jobs:
           GAIA_STORE: ${{ runner.temp }}/store
           GAIA_BUILDROOT_DL: ${{ runner.temp }}/buildroot-dl
           PRODUCT: ${{ matrix.product }}
+          UNTIL: ${{ matrix.until }}
           EXPECT: ${{ matrix.expect }}
         run: |
           # The step's shell is `bash -e`: the build's status is taken with
@@ -121,8 +123,9 @@ jobs:
           cd "examples/products/$PRODUCT"
           start=$(date +%s)
           code=0
+          until="${UNTIL:-$PRODUCT.bootloader}"
           "$gaia" build product.toml --recipes "$GITHUB_WORKSPACE/recipes" \
-            --until "$PRODUCT.bootloader" 2> "$RUNNER_TEMP/build.err" || code=$?
+            --until "$until" 2> "$RUNNER_TEMP/build.err" || code=$?
           echo "build exit $code after $(( $(date +%s) - start )) s"
           # gaia's stderr, after every build: a red is read here, and an
           # expected failure is shown as gaia printed it, not only matched.
@@ -152,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           found=$(find examples/products -name gaia.lock -printf '%h\n' | xargs -n1 basename | sort | tr '\n' ' ')
-          built="k230d-ai-cam k230d-zero luckfox-aura-bench rock-5c-demo zero-3e-demo "
+          built="cm5-libcamera k230d-ai-cam k230d-zero luckfox-aura-bench rock-5c-demo zero-3e-demo "
           if [[ "$found" != "$built" ]]; then
             echo "::error::the products with a gaia.lock are not the ones this workflow builds: found $found, built $built"
             exit 1
