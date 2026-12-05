@@ -47,7 +47,7 @@ product needs `fastboot boot`: an RK35xx flasher would).
 - [x] `[target].triple` on a board and the plain `linker`, `icf`, `strip` knobs on
   `gaia.build.rust`, for `no_std` builds.
 - [x] `mcu-firmware`, `mcu-firmware-prebuilt`: `.bin`, `.hex` and `.uf2` with no external tool.
-- [x] OTA: `ota-bundle*` recipes, `esp-flash-ota-prebuilt` (fdff9ef4), delta and verify-chain nodes.
+- [x] OTA: `ota-bundle*` recipes, `esp-flash-ota-prebuilt` (fdff9ef4) and `esp-flash-ota` for a source build, delta and verify-chain nodes.
 - [x] Fleets: `firmware-fleet` (with the flash manifest, fdff9ef4), `-signed`, `-ci`, `-release`,
   `-full`; `cargo-sbom`; `clip-bundle` (fdff9ef4); `firmware-composed-device`,
   `firmware-mcu-factory-ota`.

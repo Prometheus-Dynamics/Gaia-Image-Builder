@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- `recipes/esp-flash-ota.toml`: `esp-flash-ota-prebuilt` with the `build` input in place of `source`, for a firmware ELF a source build makes (`builder = "rust"`, or any other). The same stages, settings and outputs (`image`, `manifest`, `ota_bundle`, `ota_manifest`, `ota_verify`), so it feeds `firmware-fleet` the same way.
+
 - An `[[install]]` entry whose `from` is a directory installs it whole: `from = "dist-web"`, `to = "/usr/share/ui"` places every file of the build's `dist-web` under `/usr/share/ui`, so a build whose file names change with each source pin (a web UI's hashed assets) needs no entry per file. `owner` and `group` are those of every path in the directory (before, only of the directory itself: the files in it were root's), `mode` is the directory's own, and the files' extended attributes move with them. Another entry may put a file into the directory; a path it already holds is refused by name (`gaia.tree.place`).
 
 - **Fix:** a product named without a directory (`gaia lock product.toml`, run in the product's folder) had its checkout's absolute path in the `<image>.os.downloads` inputs digest, so its lock matched only in the folder it was made in, and only when named that way. The digest now holds the same relative paths however the product is named. `zero-3e-demo` and `luckfox-aura-bench` are locked again (that digest only).

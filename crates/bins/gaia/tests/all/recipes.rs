@@ -1443,3 +1443,153 @@ fn clip_bundle_packs_and_verifies_a_frame_stream() {
         "{stderr}"
     );
 }
+
+/// `esp-flash-ota` is `esp-flash-ota-prebuilt` with `build` in place of
+/// `source`: stages, edges, outputs, constants and settings stay identical,
+/// and the ports the one's `source` fills are the ports the other's `build`
+/// fills.
+#[test]
+fn esp_flash_ota_matches_esp_flash_ota_prebuilt() {
+    let recipes = Recipes::load_dir(repo().join("recipes")).expect("the recipes load");
+    let built = &recipes.by_name["esp-flash-ota"];
+    let prebuilt = &recipes.by_name["esp-flash-ota-prebuilt"];
+    assert_eq!(built.stages, prebuilt.stages);
+    assert_eq!(built.connects, prebuilt.connects);
+    assert_eq!(built.outputs, prebuilt.outputs);
+    assert_eq!(built.consts, prebuilt.consts);
+    assert_eq!(built.parameters.len(), prebuilt.parameters.len());
+    for (name, param) in &built.parameters {
+        let other = prebuilt.parameters.get(name).expect(name);
+        assert_eq!(other.kind, param.kind, "parameter {name}");
+        assert_eq!(other.default, param.default, "parameter {name}");
+        assert_eq!(other.sets, param.sets, "parameter {name}");
+    }
+    assert_eq!(built.inputs.get("build"), prebuilt.inputs.get("source"));
+    assert!(built.inputs.get("build").is_some_and(|p| !p.is_empty()));
+    assert!(!built.inputs.contains_key("source"));
+    let rest = |inputs: &std::collections::BTreeMap<String, Vec<String>>, taken: &str| {
+        let mut inputs = inputs.clone();
+        inputs.remove(taken);
+        inputs
+    };
+    assert_eq!(
+        rest(&built.inputs, "build"),
+        rest(&prebuilt.inputs, "source")
+    );
+}
+
+/// `esp-flash-ota` over a source build: a make build makes the ELF, and the
+/// merged image and its OTA bundle are the ones `esp-flash-ota-prebuilt`
+/// makes from that same ELF as a source.
+#[test]
+fn esp_flash_ota_bundles_the_image_of_a_source_build() {
+    if !crate::prefetch::available() {
+        return;
+    }
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let stub = root.join("espflash");
+    write_valid_espflash_stub(&stub);
+    let write = crate::prefetch::write;
+
+    write(
+        &root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    );
+    let elf = minimal_elf32(243, 0x4080_0000, [0x13; 16]);
+    // Built: the Makefile makes the ELF in $(OUT).
+    std::fs::create_dir_all(root.join("components/built/src")).expect("mkdir");
+    std::fs::write(root.join("components/built/src/app.elf"), &elf).expect("elf");
+    write(
+        &root.join("components/built/src/Makefile"),
+        "all:\n\tmkdir -p $(OUT)/bin\n\tcat $(SRC)/app.elf > $(OUT)/bin/app\n",
+    );
+    crate::prefetch::make_root(&root.join("components/built/root"));
+    write(
+        &root.join("components/built/component.toml"),
+        "version = 1\nname = \"built\"\n[sources.src]\npath = \"src\"\n[sources.root]\npath = \"root\"\n[build]\nbuilder = \"make\"\nsource = \"src\"\noutputs = [\"bin/app\"]\n",
+    );
+    // Prebuilt: the same ELF, as a source.
+    std::fs::create_dir_all(root.join("components/prebuilt/elf/bin")).expect("mkdir");
+    std::fs::write(root.join("components/prebuilt/elf/bin/app"), &elf).expect("elf");
+    write(
+        &root.join("components/prebuilt/component.toml"),
+        "version = 1\nname = \"prebuilt\"\n[sources.elf]\npath = \"elf\"\n",
+    );
+    let image = |name: &str, recipe: &str| {
+        format!(
+            r#"
+[[images]]
+name = "{name}"
+board = "boards/mcu/board.toml"
+components = ["{name}"]
+recipe = "{recipe}"
+
+[images.settings]
+board = "node"
+chip = "esp32c5"
+target_triple = "riscv32imac-unknown-none-elf"
+firmware_version = "0.1.0"
+chunk_size = 64
+flash_size = "4mb"
+max_bytes = 4194304
+"#
+        )
+    };
+    write(
+        &root.join("product.toml"),
+        &format!(
+            "version = 1\nname = \"ota-built\"\n\n[components]\nbuilt = \"components/built/component.toml\"\nprebuilt = \"components/prebuilt/component.toml\"\n{}{}",
+            image("built", "esp-flash-ota"),
+            image("prebuilt", "esp-flash-ota-prebuilt")
+        ),
+    );
+    write(&root.join("gaia.lock"), "version = 1\n");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+        .args([
+            "build",
+            "product.toml",
+            "--recipes",
+            &recipes_dir.display().to_string(),
+            "--tool",
+            &format!("espflash={}", stub.display()),
+        ])
+        .current_dir(root)
+        .env("GAIA_STORE", root.join("store"))
+        .output()
+        .expect("gaia build");
+    assert!(
+        out.status.success(),
+        "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let read = |port: &str| std::fs::read(printed_path(&stdout, port)).expect(port);
+
+    let merged = read("built.image");
+    assert_eq!(merged[0], 0xE9);
+    assert_eq!(
+        merged,
+        read("prebuilt.image"),
+        "the same ELF, the same image"
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&read("built.ota_manifest")).expect("ota manifest");
+    assert_eq!(manifest["format"], "gaia.ota-bundle");
+    assert_eq!(manifest["board"], "node");
+    assert_eq!(manifest["firmware_version"], "0.1.0");
+    assert_eq!(manifest["total_bytes"], merged.len());
+    assert_eq!(read("built.ota_manifest"), read("prebuilt.ota_manifest"));
+    let bundle = printed_path(&stdout, "built.ota_bundle");
+    let image_file = manifest["image_file"].as_str().expect("image_file");
+    assert_eq!(
+        std::fs::read(bundle.join(image_file)).expect("bundled image"),
+        merged
+    );
+    let verify: serde_json::Value =
+        serde_json::from_slice(&read("built.ota_verify")).expect("ota verify");
+    assert_eq!(verify["verified"], true);
+}
