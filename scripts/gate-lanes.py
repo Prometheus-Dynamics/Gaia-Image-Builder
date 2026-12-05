@@ -5,7 +5,7 @@ The gate (scripts/gate.sh) asks this before its tests and tells it after a
 pass. Nothing here skips a test whose result could have changed:
 
 - The **code tree** is the commit's tree less what no build or test reads:
-  `*.md`, `docs/`, `LICENSE-*` (the same set next.yml's push trigger leaves
+  `*.md`, `docs/`, `LICENSE` (the same set next.yml's push trigger leaves
   out), and `.github/`: the workflows run the gate, the gate never reads
   them. Its hash names a pass.
 - `passed`: a clean worktree's code tree is recorded as passed, under
@@ -50,11 +50,10 @@ def git(*args, check=True):
 
 
 def not_code(path):
-    name = path.rsplit("/", 1)[-1]
     return (
         path.endswith(".md")
         or path.startswith(("docs/", ".github/"))
-        or name.startswith("LICENSE-")
+        or path == "LICENSE"
     )
 
 
