@@ -384,6 +384,7 @@ pub(crate) fn wire(
                     None => {
                         let several = boards_of.get(name.as_str()).is_some_and(|b| b.len() > 1);
                         let build = component.build.as_ref().expect("a build");
+                        let build = &with_settings(component, build, loaded, recipes, &board.name)?;
                         let node = match grouped.get(&once) {
                             Some(&index) => grouped_build(
                                 &mut g,
@@ -1409,6 +1410,170 @@ fn expand_source_revs(component: &Component, lock: &Lock, value: &str) -> Result
         rest = &after[end + 1..];
     }
     out.push_str(rest);
+    // A setting token left is one no image gave a value: a build that is
+    // not a component of an image (a tool, a prefetch).
+    if let Some(at) = out.find(SETTING_TOKEN) {
+        let name = out[at + SETTING_TOKEN.len()..]
+            .split('@')
+            .next()
+            .unwrap_or_default();
+        return Err(format!(
+            "{SETTING_TOKEN}{name}@ is a setting of the image a component is built for, and this build is for none"
+        ));
+    }
+    Ok(out)
+}
+
+/// The token in a build's `env` value that is a setting of the images the
+/// component is built for: the image's own value (from the product or
+/// `--setting`), else its recipe's default.
+const SETTING_TOKEN: &str = "@setting:";
+
+/// The texts of a build's variables that may hold tokens: each `env` value
+/// and `settings.env`, with the key an error names.
+fn env_texts(build: &gaia_describe::Build) -> Vec<(String, String)> {
+    let mut texts: Vec<(String, String)> = build
+        .env
+        .iter()
+        .map(|(name, value)| (format!("build.env.{name}"), value.clone()))
+        .collect();
+    if let Some(value) = build.settings.get("env") {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string);
+        texts.push(("build.settings.env".into(), text));
+    }
+    texts
+}
+
+/// The setting names `text` takes with `@setting:<name>@`.
+fn setting_names(text: &str) -> Result<Vec<&str>, String> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(SETTING_TOKEN) {
+        let after = &rest[at + SETTING_TOKEN.len()..];
+        let Some(end) = after.find('@') else {
+            return Err(format!(
+                "`{SETTING_TOKEN}` has no closing `@`: write {SETTING_TOKEN}<setting>@"
+            ));
+        };
+        names.push(&after[..end]);
+        rest = &after[end + 1..];
+    }
+    Ok(names)
+}
+
+/// The value of the setting `name` in `image`: the image's own, else its
+/// recipe's default, as text. `None` when the recipe has no such parameter:
+/// the image does not take part.
+fn image_setting(
+    image: &ImageSpec,
+    recipes: &Recipes,
+    product_file: &Path,
+    name: &str,
+) -> Result<Option<String>, String> {
+    let recipe = recipes
+        .get(&image.recipe, product_file)
+        .map_err(|e| e.to_string())?;
+    let Some(parameter) = recipe.parameters.get(name) else {
+        return Ok(None);
+    };
+    let Some(value) = image.settings.get(name).or(parameter.default.as_ref()) else {
+        return Err(format!(
+            "{SETTING_TOKEN}{name}@: the image {} sets no `{name}` and its recipe {} has no default for it",
+            image.name, recipe.name
+        ));
+    };
+    Ok(Some(
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string),
+    ))
+}
+
+/// `build` with each `@setting:<name>@` in its variables as that setting's
+/// value in the images that build the component on `board`. The component
+/// is built once per board, so those images give one value; the value is in
+/// the build's `env` input, so in its step's key.
+fn with_settings(
+    component: &Component,
+    build: &gaia_describe::Build,
+    loaded: &Loaded,
+    recipes: &Recipes,
+    board: &str,
+) -> Result<gaia_describe::Build, Error> {
+    let mut wanted: BTreeMap<String, String> = BTreeMap::new();
+    for (key, text) in env_texts(build) {
+        for name in setting_names(&text).map_err(|e| Error::at(&component.file, &key, e))? {
+            wanted.entry(name.to_string()).or_insert(key.clone());
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(build.clone());
+    }
+    let product_file = &loaded.product.file;
+    let mut values: BTreeMap<&str, (String, &str)> = BTreeMap::new();
+    let mut images: Vec<String> = Vec::new();
+    for image in &loaded.product.images {
+        let lists = [&image.components, &image.data, &image.initramfs];
+        if loaded.boards[image.board.path()].name != board
+            || !lists.iter().any(|list| list.contains(&component.name))
+        {
+            continue;
+        }
+        images.push(format!("{} ({})", image.name, image.recipe));
+        for (name, key) in &wanted {
+            let Some(value) = image_setting(image, recipes, product_file, name)
+                .map_err(|e| Error::at(&component.file, key, e))?
+            else {
+                continue;
+            };
+            match values.get(name.as_str()) {
+                Some((first, by)) if *first != value => {
+                    return Err(Error::at(
+                        &component.file,
+                        key,
+                        format!(
+                            "{SETTING_TOKEN}{name}@ is `{first}` in the image {by} and `{value}` in the image {}, which build {} for the board {board} once: give them one value",
+                            image.name, component.name
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    values.insert(name, (value, &image.name));
+                }
+            }
+        }
+    }
+    if let Some((name, key)) = wanted
+        .iter()
+        .find(|(name, _)| !values.contains_key(name.as_str()))
+    {
+        return Err(Error::at(
+            &component.file,
+            key,
+            format!(
+                "{SETTING_TOKEN}{name}@: no image that builds {} for the board {board} has a recipe with the parameter `{name}`; they are {}",
+                component.name,
+                images.join(", ")
+            ),
+        ));
+    }
+    let expand = |text: &str| {
+        let mut text = text.to_string();
+        for (name, (value, _)) in &values {
+            text = text.replace(&format!("{SETTING_TOKEN}{name}@"), value);
+        }
+        text
+    };
+    let mut out = build.clone();
+    for value in out.env.values_mut() {
+        *value = expand(value);
+    }
+    if let Some(toml::Value::String(text)) = out.settings.get_mut("env") {
+        *text = expand(text);
+    }
     Ok(out)
 }
 

@@ -171,6 +171,28 @@ library's source (`rust-src`). A linker the toolchain does not bring is a
 `[sources.tools]` download, on the build's `PATH`, with the build's
 `linker = "none"` to leave the target's own linker name.
 
+A build's `env` (a make or Rust build's, and a Rust build's
+`settings.env`) may take its values from the images the component is built
+for. `@setting:<name>@` in a value is that image's setting `<name>`: what
+the product sets, or `--setting` gives, else the recipe's default. A
+firmware compiled with its release version reads it from the same setting
+its OTA manifest records:
+
+```toml
+[build]
+builder = "rust"
+source = "src"
+env = { HELIOS_VERSION = "@setting:firmware_version@" }
+```
+
+The value is in the build step's `env` input, so in its key: a new version
+is a new build. A component is built once per board, so the images that
+build it for a board give one value; two that differ are refused, naming
+both. An image whose recipe has no such parameter does not take part, and
+a token no image gives a value is refused at its key (`build.env.<KEY>`).
+`@source-rev:<source>@` is a git source's locked commit
+([../git-sources.md](../git-sources.md)).
+
 An `[[install]]` entry's `from` is a path in the build's output, or
 `{ file = ... }` beside the component file, or `{ source = ..., path = ... }`
 in a source, or `{ input = ... }`, a file the command line gives with

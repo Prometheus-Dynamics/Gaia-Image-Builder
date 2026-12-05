@@ -614,6 +614,94 @@ fn a_setting_gives_what_the_product_leaves_unset() {
     );
 }
 
+/// `@setting:<name>@` in a build's `env` is the setting of the image the
+/// component is built for: the product's, `--setting`'s, or the recipe's
+/// default. It is in the build's `env` input, so in its step's key; images
+/// that build the component once must agree on it.
+#[test]
+fn a_build_takes_a_setting_of_its_image_into_its_env() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    product_with_parameters(dir.path());
+    let component = dir.path().join("components/hello/component.toml");
+    let text = std::fs::read_to_string(&component).expect("read");
+    let with_env = |env: &str| {
+        std::fs::write(&component, format!("{text}[build.env]\n{env}\n")).expect("write")
+    };
+    with_env("APP_VERSION = \"v@setting:level@ t@setting:threads@\"");
+    let plan = |args: &[&str]| {
+        let mut all = vec!["plan", "product.toml", "--json"];
+        all.extend_from_slice(args);
+        let out = gaia(dir.path(), &all);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        let env = constant(&json, "hello.build", "env");
+        let env = env.as_str().expect("an env").to_string();
+        env.lines()
+            .find(|line| line.starts_with("APP_VERSION="))
+            .unwrap_or_else(|| panic!("no APP_VERSION in {env}"))
+            .to_string()
+    };
+    assert_eq!(plan(&["--setting", "a.level=7"]), "APP_VERSION=v7 t1");
+    assert_eq!(plan(&["--setting", "a.level=8"]), "APP_VERSION=v8 t1");
+
+    let refused = |args: &[&str]| {
+        let mut all = vec!["plan", "product.toml"];
+        all.extend_from_slice(args);
+        let out = gaia(dir.path(), &all);
+        assert_eq!(out.status.code(), Some(2), "{args:?} was not refused");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let err = refused(&[]);
+    assert!(
+        err.contains("build.env.APP_VERSION")
+            && err.contains(
+                "@setting:level@: the image a sets no `level` and its recipe tarball has no default for it"
+            ),
+        "{err}"
+    );
+    with_env("APP_VERSION = \"@setting:nope@\"");
+    let err = refused(&["--setting", "a.level=7"]);
+    assert!(
+        err.contains("@setting:nope@: no image that builds hello for the board pc has a recipe with the parameter `nope`; they are a (tarball)"),
+        "{err}"
+    );
+    with_env("APP_VERSION = \"@setting:level\"");
+    let err = refused(&["--setting", "a.level=7"]);
+    assert!(err.contains("`@setting:` has no closing `@`"), "{err}");
+
+    // Two images build it once for the board: they give one value.
+    with_env("APP_VERSION = \"@setting:level@\"");
+    let product = dir.path().join("product.toml");
+    let text = std::fs::read_to_string(&product).expect("read");
+    std::fs::write(
+        &product,
+        format!("{text}[[images]]\nname = \"b\"\nboard = \"boards/pc/board.toml\"\ncomponents = [\"hello\"]\nrecipe = \"tarball\"\n[images.settings]\nlevel = 8\n"),
+    )
+    .expect("write");
+    assert_eq!(plan(&["--setting", "a.level=8"]), "APP_VERSION=8");
+    let err = refused(&["--setting", "a.level=7"]);
+    assert!(
+        err.contains("@setting:level@ is `7` in the image a and `8` in the image b, which build hello for the board pc once: give them one value"),
+        "{err}"
+    );
+    // An image whose recipe has no such parameter does not take part.
+    write(
+        &dir.path().join("recipes/plain.toml"),
+        "version = 1\nname = \"plain\"\n[stages]\ntar = \"gaia.compress.tar\"\n[inputs]\nbuild = [\"tar.tree\"]\n[outputs]\ntar = \"tar.archive\"\n",
+    );
+    let text = std::fs::read_to_string(&product).expect("read");
+    std::fs::write(
+        &product,
+        format!("{text}[[images]]\nname = \"c\"\nboard = \"boards/pc/board.toml\"\ncomponents = [\"hello\"]\nrecipe = \"plain\"\n"),
+    )
+    .expect("write");
+    assert_eq!(plan(&["--setting", "a.level=8"]), "APP_VERSION=8");
+}
+
 /// `keep_setid` reaches every EROFS stage of the image's recipe, as one
 /// string of paths; a recipe with none, and a path that is not one, are
 /// refused by key.

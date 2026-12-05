@@ -33,6 +33,8 @@ outputs = ["bin/app", "share/app"]
 - Each git source's locked commit is `GAIA_SOURCE_REV_<NAME>`, and
   `@source-rev:<name>@` in an `env` value is that commit (see
   [git sources](git-sources.md)).
+- `@setting:<name>@` in an `env` value is a setting of the images the
+  component is built for (see [descriptions](guide/descriptions.md)).
 - `env` is added after Gaia's own variables. It cannot set `SRC`, `DEPS`, `OUT`
   or `PATH`. A name must be letters, digits and `_`. An error names the key,
   for example `build.env.OUT`.
