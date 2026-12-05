@@ -236,6 +236,99 @@ fn a_package_is_built_from_component_files_with_its_control_fed() {
     assert_ne!(first, second, "a changed [package] kept the key");
 }
 
+/// A package's version may be a setting of the image that makes it
+/// (`version = "@setting:version@"`), here a recipe parameter that sets no
+/// stage port: so it moves with the build, and is in the package's key. A
+/// setting that is not given, or that the recipe does not have, is refused.
+#[test]
+fn a_package_takes_its_version_from_its_images_setting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/packages");
+    copy_dir(&examples, dir.path());
+    let recipe = dir.path().join("recipes/ipk.toml");
+    let text = std::fs::read_to_string(&recipe).expect("read");
+    std::fs::write(
+        &recipe,
+        format!("{text}\n[parameters.version]\ntype = \"string\"\ndescription = \"The package's version.\"\nsets = []\n"),
+    )
+    .expect("write");
+    let component = dir.path().join("components/robot-status/component.toml");
+    let text = std::fs::read_to_string(&component).expect("read");
+    std::fs::write(
+        &component,
+        text.replace("version = \"1.2.0\"", "version = \"@setting:version@\""),
+    )
+    .expect("write");
+    let _ = std::fs::remove_file(dir.path().join("gaia.lock"));
+    assert!(gaia(dir.path(), &["lock", "product.toml"]).status.success());
+
+    let version = |given: &str| -> String {
+        let setting = format!("robot-status.version={given}");
+        let out = gaia(
+            dir.path(),
+            &["plan", "product.toml", "--json", "--setting", &setting],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(json["host_inputs"][0]["port"], "robot-status.control");
+        json["host_inputs"][0]["value"]["version"]
+            .as_str()
+            .expect("a version")
+            .to_string()
+    };
+    assert_eq!(
+        version("2026.1.0-dev.7+822f8609"),
+        "2026.1.0-dev.7+822f8609"
+    );
+
+    let build = |given: &str| -> String {
+        let setting = format!("robot-status.version={given}");
+        let out = gaia(
+            dir.path(),
+            &["build", "product.toml", "--setting", &setting],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        shown_key(dir.path(), "robot-status.ipk")
+    };
+    let first = build("2026.1.0-dev.7+822f8609");
+    let second = build("2026.1.0-dev.8+9a1b2c3d");
+    assert_ne!(first, second, "a new version kept the package's key");
+
+    let refused = |args: &[&str]| {
+        let mut all = vec!["plan", "product.toml"];
+        all.extend_from_slice(args);
+        let out = gaia(dir.path(), &all);
+        assert_eq!(out.status.code(), Some(2), "{args:?} was not refused");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let err = refused(&[]);
+    assert!(
+        err.contains(
+            "parameters.version: recipe ipk: missing; it has no default and wants a string"
+        ),
+        "{err}"
+    );
+    std::fs::write(
+        &component,
+        text.replace("version = \"1.2.0\"", "version = \"@setting:release@\""),
+    )
+    .expect("write");
+    let err = refused(&["--setting", "robot-status.version=1"]);
+    assert!(
+        err.contains("package.version")
+            && err.contains("@setting:release@: the image robot-status's recipe ipk has no parameter `release`; its parameters are version"),
+        "{err}"
+    );
+}
+
 /// A build's record says where it came from: the command, the product's
 /// repository and its HEAD (dirty when a tracked file changed), and the lock
 /// by digest; `gaia show` prints it.

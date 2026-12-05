@@ -193,6 +193,20 @@ a token no image gives a value is refused at its key (`build.env.<KEY>`).
 `@source-rev:<source>@` is a git source's locked commit
 ([../git-sources.md](../git-sources.md)).
 
+A `[package]`'s `version` takes the same token, from the image that makes
+the package, so a package's version moves with the build that made it
+and an installer sees a new build as new:
+
+```toml
+[package]
+version = "@setting:version@"
+```
+
+The image's recipe must have the parameter and the image (or the
+recipe's default) must give it; else the plan is refused. A recipe whose
+stages take no such value declares it with `sets = []`
+([recipes.md](recipes.md)).
+
 An `[[install]]` entry's `from` is a path in the build's output, or
 `{ file = ... }` beside the component file, or `{ source = ..., path = ... }`
 in a source, or `{ input = ... }`, a file the command line gives with

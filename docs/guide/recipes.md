@@ -60,6 +60,9 @@ sets = ["gzip.level"]
 
 A parameter's `type` is `bool`, `int`, `float`, `string` or `strings` (a
 list of strings). One with no `default` must be given by the product.
+One written with `sets = []` sets no stage: it is a value the
+descriptions read with `@setting:<name>@`, such as a package's version
+([descriptions.md](descriptions.md)).
 
 A `connects` entry whose `from` is a list feeds a fan-in input in order:
 `to = "merge.layers"` takes them on `layers0`, `layers1` and so on.

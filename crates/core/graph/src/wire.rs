@@ -1491,6 +1491,33 @@ fn image_setting(
     ))
 }
 
+/// `text` with each `@setting:<name>@` as the setting of `image`, whose
+/// recipe must declare it and the image (or the recipe's default) give it.
+fn expand_image_settings(
+    text: &str,
+    image: &ImageSpec,
+    recipes: &Recipes,
+    product_file: &Path,
+) -> Result<String, String> {
+    let mut out = text.to_string();
+    for name in setting_names(text)? {
+        let Some(value) = image_setting(image, recipes, product_file, name)? else {
+            let recipe = recipes
+                .get(&image.recipe, product_file)
+                .map_err(|e| e.to_string())?;
+            let known: Vec<&str> = recipe.parameters.keys().map(String::as_str).collect();
+            return Err(format!(
+                "{SETTING_TOKEN}{name}@: the image {}'s recipe {} has no parameter `{name}`; its parameters are {}",
+                image.name,
+                recipe.name,
+                known.join(", ")
+            ));
+        };
+        out = out.replace(&format!("{SETTING_TOKEN}{name}@"), &value);
+    }
+    Ok(out)
+}
+
 /// `build` with each `@setting:<name>@` in its variables as that setting's
 /// value in the images that build the component on `board`. The component
 /// is built once per board, so those images give one value; the value is in
@@ -2393,7 +2420,7 @@ fn image_recipe(
                 g.edge((0, &port), (stages[&p.stage], &p.port));
             }
         } else if input == "control" {
-            let control = image_control(at, &recipe.name)?;
+            let control = image_control(at, &recipe.name, recipes)?;
             let port = format!("{}.control", image.name);
             let value = HostInput::Control(control);
             host_ports.insert(port.clone(), value.type_key().to_string());
@@ -2892,7 +2919,11 @@ fn image_blobs(g: &mut Graph<'_>, at: &ImageIn<'_>, recipe: &str) -> Result<u32,
 
 /// The control data from the `[package]` table of the image's one component
 /// that has one.
-fn image_control(at: &ImageIn<'_>, recipe: &str) -> Result<gaia_types::Control, Error> {
+fn image_control(
+    at: &ImageIn<'_>,
+    recipe: &str,
+    recipes: &Recipes,
+) -> Result<gaia_types::Control, Error> {
     let packaged: Vec<&&Component> = at.members.iter().filter(|c| c.package.is_some()).collect();
     let [component] = packaged.as_slice() else {
         return Err(Error::at(
@@ -2910,7 +2941,10 @@ fn image_control(at: &ImageIn<'_>, recipe: &str) -> Result<gaia_types::Control, 
             .name
             .clone()
             .unwrap_or_else(|| component.name.clone()),
-        version: package.version.clone(),
+        // A version may be a setting of the image that makes the package
+        // (`@setting:version@`), so it moves with the build.
+        version: expand_image_settings(&package.version, at.image, recipes, at.product_file)
+            .map_err(|e| Error::at(&component.file, "package.version", e))?,
         architecture: package.architecture.clone(),
         maintainer: package.maintainer.clone(),
         description: package

@@ -71,7 +71,9 @@ pub struct Parameter {
     pub kind: ParamType,
     /// When not set, the parameter must be given.
     pub default: Option<toml::Value>,
-    /// The stage ports (`stage.port`) it sets.
+    /// The stage ports (`stage.port`) it sets. Written empty (`sets = []`),
+    /// it sets none: a value only the descriptions read, with a
+    /// `@setting:<name>@` token (a package's version, a build's variable).
     pub sets: Vec<String>,
     pub description: Option<String>,
 }
@@ -158,9 +160,6 @@ impl Recipe {
         }
         for (name, p) in &self.parameters {
             let key = format!("parameters.{name}");
-            if p.sets.is_empty() {
-                return Err(self.error(key, "sets no stage port"));
-            }
             for target in &p.sets {
                 port(format!("{key}.sets"), target)?;
             }
