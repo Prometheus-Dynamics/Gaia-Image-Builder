@@ -88,3 +88,26 @@ fn a_secret_key_that_is_not_minisign_is_refused_without_its_text() {
     let error = signing::secret_key("untrusted comment: x\nQUFBQQ==\n").expect_err("refused");
     assert!(!error.contains("QUFB"), "{error}");
 }
+
+/// The slot bundle's key file, the raw seed or its 64 hex digits, gives the
+/// vector's key; anything else is not a seed file.
+#[test]
+fn a_seed_file_gives_the_vectors_key() {
+    let public = unhex(PUBLIC);
+    let hex: String = SEED.iter().map(|b| format!("{b:02x}")).collect();
+    for bytes in [
+        SEED.to_vec(),
+        hex.clone().into_bytes(),
+        format!("{hex}\n").into_bytes(),
+    ] {
+        let key = signing::seed_key(&bytes).expect("a seed file");
+        assert_eq!(key.verifying_key().as_bytes().to_vec(), public);
+    }
+    for bytes in [
+        SEED[..31].to_vec(),
+        format!("{hex}\n\n").into_bytes(),
+        format!("{}zz", &hex[..62]).into_bytes(),
+    ] {
+        assert!(signing::seed_key(&bytes).is_none());
+    }
+}

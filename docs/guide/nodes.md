@@ -747,9 +747,14 @@ checked before it is written.
 Writes the first-flash file that a board accepts: a raw disk image as
 one xz stream, with the board's limits checked after writing. When
 `key_env` names a key, a second xz stream holding an Ed25519 signature
-record is appended.
+record is appended: the first-flash record a board checks before it
+writes. The variable holds a minisign secret key's text or a key file's
+path; the file is a minisign secret key or the seed file a slot bundle is
+signed with (32 raw bytes or 64 hex digits, mode 0600 or 0400). When
+`key_id` is given, a key with another id is refused. The `slot-disk`
+recipe gives this step the slot's own key (`sign_key_env`, `sign_key_id`).
 
-- takes: `store`, `image`, `board`, `format`, `key_env`
+- takes: `store`, `image`, `board`, `format`, `key_env`, `key_id`
 - gives: `file`
 
 ## Compression, packages and signing

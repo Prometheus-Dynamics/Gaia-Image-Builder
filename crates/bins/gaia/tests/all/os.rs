@@ -2562,8 +2562,47 @@ fn a_first_flash_disk_fills_the_boards_partitions() {
     );
     assert_eq!(consts("zero-3e-demo::flash")["board"]["value"], "zero-3e");
     assert_eq!(consts("zero-3e-demo::flash")["format"]["value"], "disk");
-    // Unsigned: the recipe gives the first-flash file no key.
-    assert!(consts("zero-3e-demo::flash").get("key_env").is_none());
+    // Unsigned: the product names no key, so the first-flash file has none.
+    let flash_key = consts("zero-3e-demo::flash")["key_env"]["value"].clone();
+    assert!(
+        flash_key.is_null() || flash_key == "",
+        "an unsigned product's flash step is given no key: {flash_key}"
+    );
+    // A product that names a signing key: the first-flash file is signed
+    // with the slot's key, the step given the variable's name and the key
+    // id, never a key.
+    let unsigned = std::fs::read_to_string(&product).expect("read");
+    edit(
+        &product,
+        "board_id = \"zero-3e\"",
+        "board_id = \"zero-3e\"\nsign_key_env = \"DEMO_SIGNING_KEY\"\nsign_key_id = \"9af003d92992f9c2211a1f5b8d33a08f610c5bae45c61f9f9f6c3a10442fdd64\"",
+    );
+    let json = plan(dir.path(), &["--json"]);
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stderr)
+    );
+    let signed: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let stage = |label: &str| {
+        signed["graph"]["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["label"] == label)
+            .unwrap_or_else(|| panic!("no stage {label}"))["consts"]
+            .clone()
+    };
+    for label in ["zero-3e-demo::flash", "zero-3e-demo::bundle"] {
+        let consts = stage(label);
+        assert_eq!(consts["key_env"]["value"], "DEMO_SIGNING_KEY", "{label}");
+        assert_eq!(
+            consts["key_id"]["value"],
+            "9af003d92992f9c2211a1f5b8d33a08f610c5bae45c61f9f9f6c3a10442fdd64",
+            "{label}"
+        );
+    }
+    std::fs::write(&product, unsigned).expect("write");
     assert_eq!(consts("zero-3e-demo::bootp")["name"]["value"], "boot");
     assert_eq!(consts("zero-3e-demo::datap")["name"]["value"], "data");
     // The data partition's size in the board's layout: the run's

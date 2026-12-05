@@ -3,8 +3,8 @@
 
 use ed25519_dalek::VerifyingKey;
 use gaia_flash_image::dictionary;
-use gaia_flash_image::flash_image_with;
 use gaia_flash_image::signing;
+use gaia_flash_image::{flash_image_keyed, flash_image_with};
 use gaia_step::Ctx;
 use gaia_store::{Digest, Store};
 use gaia_types::{Artifact, Image, ImageKind, ObjectKind, Size, StoreRef};
@@ -353,6 +353,100 @@ fn refusals_are_by_name() {
     let error = run(BOARD, FORMAT, image, Some(KEY_VAR), &key_env(short.into()));
     assert!(error.contains("not a minisign"), "{error}");
     assert!(!error.contains("QUFB"), "{error}");
+}
+
+/// The key file a slot bundle is signed with (the raw seed, or its 64 hex
+/// digits, readable by its owner only) signs the first-flash file the same
+/// as the minisign key of that seed; a key the others can read is refused.
+#[test]
+fn a_slot_bundles_seed_file_signs_the_same_and_must_be_the_owners() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("tempdir");
+    let store = store_path(&root.path().join("store"));
+    let raw = raw_image(64 * 1024);
+    let image = store_image(Path::new(&store), &raw);
+    let signed = |path: &Path| {
+        flash_image_with(
+            &store,
+            image.clone(),
+            BOARD,
+            FORMAT,
+            Some(KEY_VAR),
+            &key_env(path.display().to_string()),
+            &Ctx::new(),
+        )
+    };
+    let minisign = root.path().join("secret.key");
+    std::fs::write(&minisign, secret_file_text()).expect("write");
+    let by_minisign = signed(&minisign).expect("signed").object.digest;
+
+    let hex: String = SEED.iter().map(|b| format!("{b:02x}")).collect();
+    for (name, bytes) in [
+        ("raw.seed", SEED.to_vec()),
+        ("hex.seed", format!("{hex}\n").into_bytes()),
+    ] {
+        let seed = root.path().join(name);
+        std::fs::write(&seed, &bytes).expect("write");
+        std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        let by_seed = signed(&seed).expect("signed by a seed file").object.digest;
+        assert_eq!(by_seed, by_minisign, "{name}: one key, one file");
+
+        std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let error = signed(&seed).expect_err("refused").to_string();
+        assert!(error.contains("mode 0644"), "{error}");
+        assert!(error.contains("owner only"), "{error}");
+        assert!(!error.contains(&hex), "no key bytes in the error: {error}");
+    }
+}
+
+/// The key id the build names is the key's, or the step is refused, naming
+/// both ids: a key file swapped for another never signs a first-flash file.
+#[test]
+fn a_key_with_another_id_than_the_build_names_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let store = store_path(&root.path().join("store"));
+    let raw = raw_image(16 * 1024);
+    let image = store_image(Path::new(&store), &raw);
+    let public = VerifyingKey::from(&ed25519_dalek::SigningKey::from_bytes(&SEED));
+    let id: String = signing::key_id(public.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let run = |key_id: Option<&str>| {
+        flash_image_keyed(
+            &store,
+            image.clone(),
+            BOARD,
+            FORMAT,
+            Some(KEY_VAR),
+            key_id,
+            &key_env(secret_file_text()),
+            &Ctx::new(),
+        )
+    };
+    let plain = run(None).expect("no id named").object.digest;
+    for named in [id.clone(), id.to_uppercase(), String::new()] {
+        assert_eq!(
+            run(Some(&named)).expect("the key's own id").object.digest,
+            plain
+        );
+    }
+    let other = "9af003d92992f9c2211a1f5b8d33a08f610c5bae45c61f9f9f6c3a10442fdd64";
+    let error = run(Some(other)).expect_err("refused").to_string();
+    assert!(error.contains(&id) && error.contains(other), "{error}");
+    // With no key, a named id signs nothing and refuses nothing.
+    let unsigned = flash_image_keyed(
+        &store,
+        image.clone(),
+        BOARD,
+        FORMAT,
+        Some(""),
+        Some(other),
+        &|_| None,
+        &Ctx::new(),
+    )
+    .expect("unsigned");
+    assert_eq!(decode_all(&output(Path::new(&store), &unsigned)), raw);
 }
 
 /// A raw image of four 64 MiB blocks' worth, the last one short: data in

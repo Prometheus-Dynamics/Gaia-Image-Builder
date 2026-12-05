@@ -23,9 +23,14 @@
 //! image alone.
 //!
 //! The secret key comes only from the environment: `key_env` names the
-//! variable, which holds a minisign secret key file's path or its text, as
-//! `gaia.sign` reads it. It is never in the repository or a recipe constant,
-//! and it never reaches the store, the step key, a log or an error. The
+//! variable, which holds a key file's path, or a minisign secret key's
+//! text. The file is a minisign secret key, as `gaia.sign` reads it, or the
+//! seed file a slot bundle is signed with (32 raw bytes or 64 hex digits,
+//! readable by its owner only), so one key signs a product's slot and its
+//! first-flash file. The key is never in the repository or a recipe
+//! constant, and it never reaches the store, the step key, a log or an
+//! error. `key_id` names the key the build means (SHA-256 of its public
+//! key, 64 hex digits): a key file with another id is refused. The
 //! step key holds the image's digest, the board, the format, the encoder
 //! settings, the xz library versions, whether the file is signed and, when
 //! it is, the public key.
@@ -77,10 +82,11 @@ pub const LIBS: &[(&str, &str)] = &[
 /// The first-flash `.img.xz` of the raw `image`, for the board `board` and the
 /// image kind `format` (`disk` for a whole-disk image). `key_env` names the
 /// environment variable that holds the Ed25519 secret key; unset or empty, the
-/// file is unsigned.
+/// file is unsigned. `key_id` is the id of the key the build means; unset or
+/// empty, the key the variable gives is taken as it is.
 #[node(
     id = "gaia.flash.image",
-    inputs(store, image, board, format, key_env),
+    inputs(store, image, board, format, key_env, key_id),
     outputs(file)
 )]
 pub fn flash_image(
@@ -89,28 +95,46 @@ pub fn flash_image(
     board: &str,
     format: &str,
     key_env: Option<&String>,
+    key_id: Option<&String>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
-    flash_image_with(
+    flash_image_keyed(
         store,
         image,
         board,
         format,
         key_env.map(String::as_str),
+        key_id.map(String::as_str),
         &|name| std::env::var(name).ok(),
         cx,
     )
 }
 
-/// [`flash_image`], with the environment passed in: `env` gives a variable's
-/// value, or `None` when it is not set. Tests use it to name a key without
-/// setting a variable of the process.
+/// [`flash_image`] with no key id, and the environment passed in: `env`
+/// gives a variable's value, or `None` when it is not set. Tests use it to
+/// name a key without setting a variable of the process.
 pub fn flash_image_with(
     store: &str,
     image: Image,
     board: &str,
     format: &str,
     key_env: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+    cx: &Ctx,
+) -> Result<Artifact, StepError> {
+    flash_image_keyed(store, image, board, format, key_env, None, env, cx)
+}
+
+/// [`flash_image`], with the environment passed in as for
+/// [`flash_image_with`].
+#[allow(clippy::too_many_arguments)]
+pub fn flash_image_keyed(
+    store: &str,
+    image: Image,
+    board: &str,
+    format: &str,
+    key_env: Option<&str>,
+    key_id: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
@@ -153,6 +177,15 @@ pub fn flash_image_with(
         }
     };
     let public = signer.as_ref().map(|key| key.verifying_key());
+    if let (Some(public), Some(named)) = (&public, key_id.filter(|id| !id.is_empty())) {
+        let got = hex(&signing::key_id(public.as_bytes()));
+        if !got.eq_ignore_ascii_case(named) {
+            let name = key_env.unwrap_or_default();
+            return Err(fail(format!(
+                "the key {name} gives has key id {got}; the build names {named}"
+            )));
+        }
+    }
     let mut key = KeyBuilder::new(NAME, 1)
         .config("board", board)
         .config("format", format)
@@ -213,19 +246,38 @@ pub fn flash_image_with(
     })
 }
 
-/// The secret key the variable `name` holds, a minisign secret key file's
-/// text or the path of one. Errors name the variable, never its value.
+/// The secret key the variable `name` holds: a minisign secret key's text,
+/// or the path of a key file, which is a minisign secret key or a slot
+/// bundle's seed file. Errors name the variable, never its value.
 fn load_key(name: &str, value: Zeroizing<String>) -> Result<ed25519_dalek::SigningKey, StepError> {
+    use std::os::unix::fs::PermissionsExt;
     let fail = |why: String| StepError::body(NAME, why);
-    let text = if value.trim_start().starts_with("untrusted comment:") {
-        value
-    } else {
-        Zeroizing::new(
-            std::fs::read_to_string(value.trim())
-                .map_err(|e| fail(format!("the key file {name} names: {}", e.kind())))?,
-        )
-    };
-    signing::secret_key(&text).map_err(|e| fail(format!("{name}: {e}")))
+    if value.trim_start().starts_with("untrusted comment:") {
+        return signing::secret_key(&value).map_err(|e| fail(format!("{name}: {e}")));
+    }
+    let unread = |e: std::io::Error| fail(format!("the key file {name} names: {}", e.kind()));
+    let path = Path::new(value.trim());
+    let bytes = Zeroizing::new(std::fs::read(path).map_err(unread)?);
+    if let Some(key) = signing::seed_key(&bytes) {
+        // The rule the slot bundle's step holds the same file to.
+        let mode = std::fs::metadata(path)
+            .map_err(unread)?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(fail(format!(
+                "the key file {name} names is mode {mode:04o}: a signing key must be readable by its owner only (0600 or 0400)"
+            )));
+        }
+        return Ok(key);
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        fail(format!(
+            "{name}: not a minisign secret key, a 32-byte Ed25519 seed or its 64 hex digits"
+        ))
+    })?;
+    signing::secret_key(text).map_err(|e| fail(format!("{name}: {e}")))
 }
 
 /// The Ed25519 signature of `message` (not a prehash).

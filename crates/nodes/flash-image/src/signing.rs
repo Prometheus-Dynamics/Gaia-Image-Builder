@@ -8,9 +8,12 @@
 //! The record is `LMNSSIG1`, the algorithm (1, Ed25519), three zero bytes,
 //! the key id (SHA-256 of the public key) and the 64-byte signature.
 //!
-//! The secret key is minisign's unencrypted secret key format, the same one
-//! `gaia.sign` reads: `minisign -G -W` makes it. Only its 32-byte seed and
-//! public half are used here.
+//! The secret key is read in two forms. One is minisign's unencrypted
+//! secret key format, the same one `gaia.sign` reads: `minisign -G -W` makes
+//! it, and only its 32-byte seed and public half are used here. The other is
+//! the key file a slot bundle is signed with ([`seed_key`]): the raw 32-byte
+//! Ed25519 seed, or its 64 hex digits. So the key that signs a product's
+//! slot signs its first-flash file too.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -69,6 +72,27 @@ pub fn record(key_id: &[u8; 32], signature: &[u8; 64]) -> [u8; RECORD_LEN] {
     out[12..44].copy_from_slice(key_id);
     out[44..108].copy_from_slice(signature);
     out
+}
+
+/// The Ed25519 key of a seed file's bytes: the raw 32-byte seed, or its 64
+/// hex digits with at most one trailing newline. That is the key file a slot
+/// bundle is signed with. `None` when the bytes are neither: a minisign
+/// secret key file is longer than both.
+pub fn seed_key(bytes: &[u8]) -> Option<SigningKey> {
+    let mut seed = Zeroizing::new([0_u8; 32]);
+    if bytes.len() == 32 {
+        seed.copy_from_slice(bytes);
+        return Some(SigningKey::from_bytes(&seed));
+    }
+    let text = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    if text.len() != 64 {
+        return None;
+    }
+    for (slot, pair) in seed.iter_mut().zip(text.chunks(2)) {
+        let digit = |b: u8| (b as char).to_digit(16);
+        *slot = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
+    }
+    Some(SigningKey::from_bytes(&seed))
 }
 
 /// The Ed25519 key an unencrypted minisign secret key file holds. Errors

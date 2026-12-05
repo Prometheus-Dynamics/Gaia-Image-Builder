@@ -302,17 +302,20 @@ type = "string"
 description = "The product's version, as the slot's bundle states it."
 sets = ["bundle.version"]
 
+# The slot's key also signs the first-flash file: `flash.key_env` and
+# `flash.key_id` append the record a board checks before it writes (Lemnos's
+# system.flash/1). The description is slot-boot's, which has no flash stage.
 [parameters.sign_key_env]
 type = "string"
 default = ""
 description = "The environment variable that names the signing key's file. Gaia reads it on this machine and signs the bundle the tool wrote unsigned (the component's `signature`); the key never enters a sandbox. Empty: the bundle is unsigned."
-sets = ["bundle.key_env"]
+sets = ["bundle.key_env", "flash.key_env"]
 
 [parameters.sign_key_id]
 type = "string"
 default = ""
 description = "What identifies the signing key (its key id, SHA-256 of the public key): the build is keyed on it, never on the key, and Gaia refuses a key file whose id is another."
-sets = ["bundle.key_id"]
+sets = ["bundle.key_id", "flash.key_id"]
 
 [parameters.sign_pubkey_env]
 type = "string"
