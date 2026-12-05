@@ -82,3 +82,7 @@ Any U-Boot board whose USB device port is a dwc3 controller that U-Boot
 drives in peripheral or OTG mode: the RK35xx family's boards, for example.
 On another controller, patches 0001 and 0002 still apply, but 0003 does
 not remove the gadget before the OS starts.
+
+The ZERO 3E example board has it on (`examples/boards/zero-3e/board.toml`),
+set on the board and not on the RK35xx family, so the family's other boards
+are built as before. Untested on board.

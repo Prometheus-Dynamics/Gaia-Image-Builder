@@ -16,6 +16,10 @@ fragments = ["../rk35xx/assets/linux.fragment", "assets/linux.fragment"]
 
 [bootloader]
 defconfig = "radxa-zero-3-rk3566"
+# U-Boot's console also goes to a USB CDC ACM gadget on the OTG port
+# (docs/usb-sign-of-life.md): with no serial cable the board still shows up
+# on the host as a ttyACM once it reaches U-Boot.
+usb_sign_of_life = true
 
 # Each blob is given to U-Boot's make by its name: binman reads the DDR
 # init from ROCKCHIP_TPL.

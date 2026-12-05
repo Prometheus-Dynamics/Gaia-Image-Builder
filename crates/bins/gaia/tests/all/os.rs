@@ -135,6 +135,9 @@ fn squeezed(text: &str) -> String {
 #[test]
 fn the_plan_lists_the_config_the_board_gives() {
     let dir = project();
+    // Without the USB sign of life the example board has on: U-Boot's
+    // source as the board names it (the option's own plan is tested below).
+    sign_of_life(dir.path(), "true", None);
     let out = plan(dir.path(), &[]);
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
@@ -311,6 +314,8 @@ fn the_slots_tree_has_no_kernel_boot_files() {
 #[test]
 fn a_boards_patches_are_applied_to_the_source_the_build_overrides_with() {
     let dir = project();
+    // Without the USB sign of life, which patches U-Boot.
+    sign_of_life(dir.path(), "true", None);
     let board_dir = dir.path().join("examples/boards/zero-3e");
     let board = board_dir.join("board.toml");
     std::fs::create_dir_all(board_dir.join("patches/linux")).expect("mkdir");
@@ -3433,20 +3438,21 @@ fn the_plan_notes_an_os_with_no_way_in() {
     assert!(!text.contains("no network bring-up"), "{text}");
 }
 
-/// The rk35xx family's `[bootloader]`, with `usb_sign_of_life` set to
-/// `value`.
-fn sign_of_life(dir: &Path, value: &str) {
+/// The ZERO 3E board's `[bootloader]` sets `usb_sign_of_life`: its line
+/// `from`, replaced by `to`, or taken out.
+fn sign_of_life(dir: &Path, from: &str, to: Option<&str>) {
     edit(
-        &dir.join("examples/boards/rk35xx/family.toml"),
-        "fragments = [\"assets/u-boot.fragment\"]",
-        &format!("fragments = [\"assets/u-boot.fragment\"]\nusb_sign_of_life = {value}"),
+        &dir.join("examples/boards/zero-3e/board.toml"),
+        &format!("usb_sign_of_life = {from}\n"),
+        &to.map(|value| format!("usb_sign_of_life = {value}\n"))
+            .unwrap_or_default(),
     );
 }
 
+/// The ZERO 3E example board has it on.
 #[test]
 fn a_usb_sign_of_life_patches_u_boot_and_adds_its_fragment_after_the_boards() {
     let dir = project();
-    sign_of_life(dir.path(), "true");
     let out = plan(dir.path(), &[]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
@@ -3505,11 +3511,12 @@ fn a_usb_sign_of_life_patches_u_boot_and_adds_its_fragment_after_the_boards() {
 #[test]
 fn without_a_usb_sign_of_life_u_boot_is_planned_as_before() {
     let dir = project();
-    let unset = plan(dir.path(), &["--json"]);
-    assert!(unset.status.success());
-    sign_of_life(dir.path(), "false");
+    sign_of_life(dir.path(), "true", Some("false"));
     let off = plan(dir.path(), &["--json"]);
     assert!(off.status.success());
+    sign_of_life(dir.path(), "false", None);
+    let unset = plan(dir.path(), &["--json"]);
+    assert!(unset.status.success());
     // `false` is the same plan as unset, node for node: the same keys,
     // so the same U-Boot.
     let graph = |out: &Output| -> serde_json::Value {
@@ -3534,7 +3541,6 @@ fn without_a_usb_sign_of_life_u_boot_is_planned_as_before() {
 #[test]
 fn a_usb_sign_of_life_refuses_a_u_boot_the_patches_were_not_written_for() {
     let dir = project();
-    sign_of_life(dir.path(), "true");
     edit(
         &dir.path().join("examples/products/zero-3e-demo/gaia.lock"),
         "commit = \"5508406582f6f7120dce0c4b3059819a41788db2\"",
@@ -3651,6 +3657,9 @@ fn overlay(dir: &Path, keep: &str) {
 #[test]
 fn an_overlay_is_laid_on_u_boot_before_its_patches_and_the_plan_says_what_came_in() {
     let dir = project();
+    // The example board has the USB sign of life on, which patches U-Boot:
+    // off first, for the overlay alone.
+    sign_of_life(dir.path(), "true", Some("false"));
     overlay(
         dir.path(),
         "# what the board takes\nboot_merger\n*.ini # loader configs\n",
@@ -3673,7 +3682,7 @@ fn an_overlay_is_laid_on_u_boot_before_its_patches_and_the_plan_says_what_came_i
         );
     }
     // With patches (Gaia's own here), they apply to the overlaid tree.
-    sign_of_life(dir.path(), "true");
+    sign_of_life(dir.path(), "false", Some("true"));
     let out = plan(dir.path(), &[]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");

@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- The ZERO 3E example board sets `usb_sign_of_life = true` in its `[bootloader]` (the board, not the RK35xx family): `zero-3e-demo`'s U-Boot now also puts its console on a USB CDC ACM gadget. `zero-3e-demo/gaia.lock` is locked again for it (`zero-3e-demo.os.downloads`). Untested on board.
+
 - Three firmware recipes a multi-board MCU product needs are now Gaia's own, so such a product carries no private recipes:
   - `recipes/esp-flash-ota-prebuilt.toml`: `esp-flash-prebuilt` (ELF checks and budgets, the merged `.bin` via espflash, its verification and the firmware manifest) plus a chunked OTA bundle of that verified image (`gaia.firmware.ota-bundle`, checked by `gaia.check.ota-bundle`). Settings beyond `esp-flash-prebuilt`'s: `board`, `firmware_version`, `chunk_size`; `target_triple` is required. Outputs `ota_bundle`, `ota_manifest`, `ota_verify` beside `image` and `manifest`, so it feeds `firmware-fleet`.
   - `recipes/clip-bundle.toml`: a recorded frame stream (`frames.bin` in a component's source tree) packed into a verified clip bundle (`gaia.firmware.clip-bundle`, `gaia.check.clip-bundle`). Settings: `clip_path`, `clip_name`, `clip_width`, `clip_height`, `clip_fourcc`, `clip_frame_count`, `clip_fps_x10`.
