@@ -1,9 +1,9 @@
 # Gaia `next`: the design
 
 Gaia builds what a device needs in order to run: an OS image, a slot, a
-recovery image, a package for another system's installer, and later MCU
-firmware. It is general. No board name, product name or camera name appears in
-Gaia's code; those live in descriptions, which are data.
+recovery or flasher image, a package for another system's installer, and MCU
+firmware. It is general: nothing in it is built for one named product. A
+product's facts live in descriptions, which are data.
 
 ## Why a rebuild
 
@@ -44,14 +44,15 @@ Four parts. Only the first two are Gaia code.
 - **Board file.** What the hardware is and what it needs to boot: SoC and CPU,
   bootloader and its blobs (with digests), kernel source and config fragments,
   device tree and overlays, firmware files, partition needs, how it is flashed.
-  Raze's is in Atlas `next` at `devices/boards/raze/board.toml`, beside its
-  family, components and products (`devices/products/raze-base`, `raze-bench`).
+  The shipped boards' files are in HeliOS `next` under `devices/boards/`,
+  beside their families, components and products (`devices/products/`).
 - **Component file.** One piece of software and what it installs: where its
   source is, which builder makes it, the files it puts in the image, the
   service it enables, the users and groups it needs. A library ships nothing
   Gaia-specific (no Gaia files in Lemnos or Orion); its component file lives
-  with whoever owns the build config. For the Raze OS that is Atlas: board,
-  components and product together. A build's root image is pulled by digest,
+  with whoever owns the build config. For the shipped devices that is
+  HeliOS: boards, components and products together under `devices/`, and the
+  MCU firmware sources under `boards/`. A build's root image is pulled by digest,
   or built from a Dockerfile in the same repository
   ([`docs/dockerfile-images.md`](dockerfile-images.md)). A make build is offline;
   its dependencies come from a `[prefetch]`, the one step with the network,
@@ -137,9 +138,14 @@ mechanism, hand-written pins, the TUI's own progress model.
 | Checks | image structure, modules and firmware, kernel config, device tree, size budget | `crates/core/exec/src/operations/image_check`, `crates/core/validate` |
 | Reports | sizes, contents, provenance | `crates/core/report` |
 
-"None" as an OS provider and open output kinds keep MCU firmware possible
-without building it now: no OS, a target that is not Linux, an output that is
-a `.bin` or `.uf2`.
+MCU firmware is built the same way, with nodes of its own: no OS
+(`os = "none"`), a target that is not Linux, and an output that is a `.bin`,
+`.hex` or `.uf2`. The firmware nodes check the ELF (target, float ABI,
+forbidden symbols, flash and RAM budgets), pack the image (`gaia.firmware.*`,
+espflash for a merged ESP image), bundle it for OTA, and gather a product's
+boards into a fleet manifest, a flash manifest and a release tree; the report
+nodes hold a release to its policy gates. The recipes are `esp-flash*`,
+`mcu-firmware*`, `ota-bundle*`, `clip-bundle` and `firmware-fleet*`.
 
 ## Scheduling: a step with slack yields the processor
 
@@ -212,7 +218,7 @@ Marked here, not requested from those repos.
 
 | Id | Item | Stops |
 |---|---|---|
-| X2 | Atlas owns the Raze build config. Atlas `next` holds it as Gaia files under `devices/` (boards, families, components, products). HeliOS `architecture-overhaul` still has the old `gaia/configs/` | nothing in Gaia; only the hand-over after G1 |
+| X2 | HeliOS owns the device descriptions. HeliOS `next` holds them as Gaia files under `devices/` (boards, families, components, products) and the MCU firmware sources under `boards/` | nothing in Gaia |
 | X3 | Orion I4 ships systemd units only, no Gaia files (Lemnos `next` already has none) | G1 only |
 | X4 | Orion recovery build (G6, done on Orion `next`) is what the Raze recovery image packs | G1 only |
 | X5 | Daedalus `next` stays buildable at the locked commit | everything; locked by commit |

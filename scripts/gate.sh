@@ -316,9 +316,12 @@ else
   echo "no crates yet"
 fi
 
-# Gaia's code, recipes and helper scripts name no board, product or camera.
-# Those live in descriptions and examples/. The names are in scripts/product-names;
-# scripts/check.sh reads the same file.
+# The builder stays general: nothing in Gaia's code, recipes or helper
+# scripts is built for one named product. Names in code are fine where they
+# are what makes the thing work (a SoC's image format, a flash tool's chip);
+# what is held out of these layers is the products' own names, listed in
+# scripts/product-names (scripts/check.sh reads the same file). A product's
+# facts live in its descriptions and in examples/.
 if compgen -G "crates/*/*/src" > /dev/null; then
   step "no product names in code" bash -c '
     targets=(crates/*/*/src)
