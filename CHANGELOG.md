@@ -6,6 +6,10 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- **Fix:** a product named without a directory (`gaia lock product.toml`, run in the product's folder) had its checkout's absolute path in the `<image>.os.downloads` inputs digest, so its lock matched only in the folder it was made in, and only when named that way. The digest now holds the same relative paths however the product is named. `zero-3e-demo` and `luckfox-aura-bench` are locked again (that digest only).
+
+  **Upgrade step:** a lock made with a bare `product.toml` no longer matches (`locked for something else: <image>.os.downloads`): run `gaia lock` once. A lock made with `./product.toml` or a longer path is unchanged.
+
 - The ZERO 3E example board sets `usb_sign_of_life = true` in its `[bootloader]` (the board, not the RK35xx family): `zero-3e-demo`'s U-Boot now also puts its console on a USB CDC ACM gadget. `zero-3e-demo/gaia.lock` is locked again for it (`zero-3e-demo.os.downloads`). Untested on board.
 
 - Three firmware recipes a multi-board MCU product needs are now Gaia's own, so such a product carries no private recipes:

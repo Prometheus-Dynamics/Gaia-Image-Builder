@@ -3929,3 +3929,31 @@ fn extra_boot_files_wire_into_slot_boot_and_fail_closed_on_unsupported_recipes()
         "expected product shared.sig to override board: {shared_src}"
     );
 }
+
+/// The lock's digest over the OS's files holds their paths relative to the
+/// product, so it is the same however the product is named: by a path from
+/// the checkout, by `./product.toml`, or by `product.toml` alone, whose
+/// parent directory is the empty path.
+#[test]
+fn a_committed_lock_matches_however_the_product_is_named() {
+    let dir = project();
+    let product = dir.path().join("examples/products/zero-3e-demo");
+    for (cwd, name) in [
+        (dir.path(), "examples/products/zero-3e-demo/product.toml"),
+        (product.as_path(), "./product.toml"),
+        (product.as_path(), "product.toml"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(["lock", name, "--check"])
+            .current_dir(cwd)
+            .env("GAIA_STORE", dir.path().join("store"))
+            .output()
+            .expect("runs");
+        assert!(
+            out.status.success(),
+            "gaia lock {name} --check in {}: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

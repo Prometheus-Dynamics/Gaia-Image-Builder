@@ -9,7 +9,7 @@ commit = "679b9ead7620bbf193620d1ebf56f53c1764d37a"
 
 [source."luckfox-aura-bench.os.downloads"]
 kind = "downloads"
-inputs = "sha256:846421de2a26093b96eaef0f5991f9dfdc6c04ec639191d42f0e62b5f203e805"
+inputs = "sha256:762de095ac05ce7c8ae0cdeed9b3564858a1f88470f36412d48335f9e678c42d"
 files = [
   { path = "acl/acl-2.3.2.tar.xz", digest = "sha256:97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd", hashed = "hash-file", urls = ["https://download.savannah.nongnu.org/releases/acl/acl-2.3.2.tar.xz", "https://sources.buildroot.net/acl/acl-2.3.2.tar.xz", "https://sources.buildroot.net/acl-2.3.2.tar.xz"] },
   { path = "attr/attr-2.5.2.tar.xz", digest = "sha256:f2e97b0ab7ce293681ab701915766190d607a1dba7fae8a718138150b700a70b", hashed = "hash-file", urls = ["http://download.savannah.gnu.org/releases/attr/attr-2.5.2.tar.xz", "https://sources.buildroot.net/attr/attr-2.5.2.tar.xz", "https://sources.buildroot.net/attr-2.5.2.tar.xz"] },

@@ -50,9 +50,20 @@ impl RelPath {
 
 /// `path` relative to `dir`, with `..` for each directory of `dir` it is
 /// not under, so a digest over paths holds none of the checkout's own.
+/// An empty `dir` is the working directory: it is what the parent of a file
+/// named without a directory (`product.toml`) is.
 pub(crate) fn relative(path: &Path, dir: &Path) -> String {
-    let absolute =
-        |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let absolute = |p: &Path| {
+        // `std::path::absolute` refuses an empty path, and an empty `dir`
+        // left as it is shares nothing with `path`: every part of the
+        // checkout's own path would be in the result.
+        let p = if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        };
+        normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
+    };
     let (path, dir) = (absolute(path), absolute(dir));
     let (from, to): (Vec<_>, Vec<_>) = (dir.components().collect(), path.components().collect());
     let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();

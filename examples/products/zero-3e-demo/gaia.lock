@@ -39,7 +39,7 @@ commit = "679b9ead7620bbf193620d1ebf56f53c1764d37a"
 
 [source."zero-3e-demo.os.downloads"]
 kind = "downloads"
-inputs = "sha256:b9e4255aca9d566ee622af25f4b33d338b0f3c45d0ccc45a3764d02438c9fcc8"
+inputs = "sha256:5cff0004fb2cc42ac42ae47bf8984a09280b129f943bc8cbd1d133318ca7d060"
 files = [
   { path = "acl/acl-2.3.2.tar.xz", digest = "sha256:97203a72cae99ab89a067fe2210c1cbf052bc492b479eca7d226d9830883b0bd", hashed = "hash-file", urls = ["https://download.savannah.nongnu.org/releases/acl/acl-2.3.2.tar.xz", "https://sources.buildroot.net/acl/acl-2.3.2.tar.xz", "https://sources.buildroot.net/acl-2.3.2.tar.xz"] },
   { path = "attr/attr-2.5.2.tar.xz", digest = "sha256:f2e97b0ab7ce293681ab701915766190d607a1dba7fae8a718138150b700a70b", hashed = "hash-file", urls = ["http://download.savannah.gnu.org/releases/attr/attr-2.5.2.tar.xz", "https://sources.buildroot.net/attr/attr-2.5.2.tar.xz", "https://sources.buildroot.net/attr-2.5.2.tar.xz"] },
