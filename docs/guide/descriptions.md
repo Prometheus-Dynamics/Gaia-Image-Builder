@@ -127,7 +127,7 @@ Built by Gaia.
 | `sources` | its sources, by name (below); the lock pins each as `<component>.<source>` |
 | `build` | how it is built: `builder`, `source`, `settings`, `env`, `outputs` |
 | `prefetch` | the one step that may reach the network, its output locked by digest ([../make-builds.md](../make-builds.md)) |
-| `install` | files put into the image (below) |
+| `install` | files and directories put into the image (below) |
 | `fragments` | its parts of a file several owners share ([../assembled-files.md](../assembled-files.md)) |
 | `services` | services enabled in the image |
 | `users`, `groups` | accounts it needs in the image |
@@ -153,6 +153,21 @@ An `[[install]]` entry's `from` is a path in the build's output, or
 in a source, or `{ input = ... }`, a file the command line gives with
 `--input NAME=PATH`. `to` is an absolute path in the image; `mode`,
 `owner` and `group` are optional.
+
+`from` may be a directory. It is then placed whole at `to`, with
+everything in it, so a build whose file names change (a web UI's
+`assets/app-3f9a1c.js`) is installed without naming them:
+
+```toml
+[[install]]
+from = "dist-web"
+to = "/usr/share/ui"
+```
+
+`owner` and `group` are then those of every path in the directory, and
+`mode` is the directory's own: what is in it keeps the mode it has.
+Another entry may put a file into that directory; a path the directory
+already holds is an error.
 
 ```console
 $ gaia validate components/motd/component.toml

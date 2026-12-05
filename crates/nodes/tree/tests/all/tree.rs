@@ -994,3 +994,144 @@ fn two_layers_that_each_choose_a_directorys_mode_still_conflict() {
         "{text}"
     );
 }
+
+/// The mode a path of a stored tree has.
+fn stored_mode(f: &Fixture, tree: &Tree, path: &str) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(tree_path(f, tree).join(path))
+        .expect("there")
+        .permissions()
+        .mode()
+        & 0o7777
+}
+
+const SITE: [(&str, &str); 3] = [
+    ("dist-web/index.html", "<html></html>\n"),
+    ("dist-web/assets/app-3f9a1c.js", "app\n"),
+    ("notes", "not installed\n"),
+];
+
+/// An entry whose `from` is a directory places it whole: the names in it
+/// are not written anywhere. The entry's owner is the owner of every path
+/// in it, and what is beside it in the source stays out.
+#[test]
+fn a_directory_is_placed_whole_and_every_path_in_it_has_the_entrys_owner() {
+    let f = fixture();
+    let ui = place(&f, "ui", &SITE, &[("dist-web", "/usr/share/ui", None, 33)]);
+    let paths: Vec<&str> = ui.tree.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "usr/share/ui",
+            "usr/share/ui/assets",
+            "usr/share/ui/assets/app-3f9a1c.js",
+            "usr/share/ui/index.html",
+        ]
+    );
+    for entry in &ui.tree.entries {
+        assert_eq!((entry.uid, entry.gid), (33, 33), "{}", entry.path);
+        assert_eq!(
+            entry.mode,
+            stored_mode(&f, &ui.tree, &entry.path),
+            "{}: the mode it has",
+            entry.path
+        );
+    }
+    assert_eq!(
+        read_in(&f, &ui.tree, "usr/share/ui/assets/app-3f9a1c.js"),
+        "app\n"
+    );
+    assert!(!tree_path(&f, &ui.tree).join("notes").exists());
+
+    // The owner reaches the merged tree, on the files and the directories.
+    let (tree, _) = merge_layers(&f.store, &[base(&f), ui], &Ctx::new()).expect("merges");
+    for path in ["usr/share/ui", "usr/share/ui/assets/app-3f9a1c.js"] {
+        let entry = tree
+            .entries
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("{path} is in the merged tree"));
+        assert_eq!((entry.uid, entry.gid), (33, 33), "{path}");
+    }
+}
+
+/// A `mode` on a directory entry is the directory's own; a file in it keeps
+/// the mode it has.
+#[test]
+fn a_directory_entrys_mode_is_the_directorys_own() {
+    let f = fixture();
+    let ui = place(
+        &f,
+        "ui",
+        &SITE,
+        &[("dist-web", "/usr/share/ui", Some(0o750), 0)],
+    );
+    assert_eq!(mode_of(&ui.tree.entries, "usr/share/ui"), Some(0o750));
+    assert_eq!(stored_mode(&f, &ui.tree, "usr/share/ui"), 0o750);
+    let file = "usr/share/ui/index.html";
+    assert_eq!(
+        mode_of(&ui.tree.entries, file),
+        Some(stored_mode(&f, &ui.tree, file))
+    );
+    assert_ne!(mode_of(&ui.tree.entries, file), Some(0o750));
+}
+
+/// Another entry may put a file into a placed directory, before it or
+/// after it; a path the directory already holds is refused by name.
+#[test]
+fn a_file_is_laid_into_a_placed_directory_and_a_path_it_holds_is_refused() {
+    let f = fixture();
+    for entries in [
+        [
+            ("dist-web", "/usr/share/ui", None, 0),
+            ("notes", "/usr/share/ui/assets/notes", Some(0o600), 0),
+        ],
+        [
+            ("notes", "/usr/share/ui/assets/notes", Some(0o600), 0),
+            ("dist-web", "/usr/share/ui", None, 0),
+        ],
+    ] {
+        let ui = place(&f, "ui", &SITE, &entries);
+        assert_eq!(
+            read_in(&f, &ui.tree, "usr/share/ui/assets/notes"),
+            "not installed\n"
+        );
+        assert_eq!(
+            read_in(&f, &ui.tree, "usr/share/ui/assets/app-3f9a1c.js"),
+            "app\n"
+        );
+        assert_eq!(
+            mode_of(&ui.tree.entries, "usr/share/ui/assets/notes"),
+            Some(0o600)
+        );
+        assert_eq!(ui.tree.entries.len(), 5, "{:?}", ui.tree.entries);
+    }
+
+    let tree = stored(&f, "twice", &SITE);
+    let twice = [
+        ("dist-web", "/usr/share/ui"),
+        ("notes", "/usr/share/ui/index.html"),
+    ]
+    .map(|(from, to)| Placement {
+        from: from.into(),
+        to: to.into(),
+        mode: None,
+        uid: 0,
+        gid: 0,
+    });
+    let why = tree_place(
+        &f.store,
+        "ui",
+        tree,
+        &Placements {
+            entries: twice.to_vec(),
+        },
+        &Ctx::new(),
+    )
+    .expect_err("the same path twice");
+    assert!(
+        why.to_string()
+            .contains("ui: two entries put a file at /usr/share/ui/index.html"),
+        "{why}"
+    );
+}

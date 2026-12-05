@@ -397,7 +397,10 @@ other files change.
 ### `gaia.tree.place`
 
 Places a component's install entries from its tree at their paths in the
-image, with their modes and owners. It gives the component's layer.
+image, with their modes and owners. An entry that names a directory places
+it whole: every path in it has the entry's owner and group and keeps its
+own mode, and the entry's mode is the directory's. It gives the
+component's layer.
 
 - takes: `store`, `owner`, `from`, `placements`
 - gives: `layer`

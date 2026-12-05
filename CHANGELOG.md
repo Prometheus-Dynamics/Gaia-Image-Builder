@@ -6,6 +6,8 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 
 ## [Unreleased]
 
+- An `[[install]]` entry whose `from` is a directory installs it whole: `from = "dist-web"`, `to = "/usr/share/ui"` places every file of the build's `dist-web` under `/usr/share/ui`, so a build whose file names change with each source pin (a web UI's hashed assets) needs no entry per file. `owner` and `group` are those of every path in the directory (before, only of the directory itself: the files in it were root's), `mode` is the directory's own, and the files' extended attributes move with them. Another entry may put a file into the directory; a path it already holds is refused by name (`gaia.tree.place`).
+
 - **Fix:** a product named without a directory (`gaia lock product.toml`, run in the product's folder) had its checkout's absolute path in the `<image>.os.downloads` inputs digest, so its lock matched only in the folder it was made in, and only when named that way. The digest now holds the same relative paths however the product is named. `zero-3e-demo` and `luckfox-aura-bench` are locked again (that digest only).
 
   **Upgrade step:** a lock made with a bare `product.toml` no longer matches (`locked for something else: <image>.os.downloads`): run `gaia lock` once. A lock made with `./product.toml` or a longer path is unchanged.

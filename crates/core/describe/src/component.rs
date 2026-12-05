@@ -231,7 +231,9 @@ pub struct Build {
 /// Variables a build's `env` may not set: the builder's own paths.
 pub const BUILD_PATHS: [&str; 4] = ["SRC", "DEPS", "OUT", "PATH"];
 
-/// One file put into the image.
+/// One file put into the image, or one directory with everything in it.
+/// For a directory, `owner` and `group` are those of every path in it, and
+/// `mode` is the directory's own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
