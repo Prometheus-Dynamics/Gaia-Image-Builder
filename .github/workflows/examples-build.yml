@@ -13,10 +13,10 @@ name: Examples build
 # gaia.lock (which pins every file in it); the store is not: actions/cache
 # drops modes on restore (seed red 8179090e), and a step's tree holds them.
 #
-# luckfox-aura-bench is expected to stop at its bootloader, by name, until
-# its loader is built from source (examples/boards/luckfox-aura/README.md):
-# its job passes only when the build fails with exactly that message, so a
-# new way of failing is a red too.
+# A matrix entry may name `until` (a step other than the bootloader, for a
+# product with none: cm5-libcamera stops at its host plan) or `expect` (a
+# message the build must fail with, for a product known to stop there: a
+# new way of failing is a red too).
 
 on:
   push:
@@ -96,7 +96,7 @@ jobs:
           sudo rm -f $(grep -l packages.microsoft.com /etc/apt/sources.list.d/* 2>/dev/null)
           sudo apt-get -o Acquire::Retries=5 update -q
           sudo apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends \
-            build-essential bubblewrap bc cpio unzip rsync file
+            build-essential bubblewrap bc cpio unzip rsync file mtools
           # The step's sandbox is bubblewrap in an unprivileged user namespace,
           # which the runner's AppArmor refuses by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
