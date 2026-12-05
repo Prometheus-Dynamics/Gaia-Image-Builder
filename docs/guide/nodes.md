@@ -228,9 +228,12 @@ crates that `Cargo.lock` names. The key is that file's digest and
 cargo's version, so a source change that leaves `Cargo.lock` alone
 fetches nothing. A toolchain with the standard library's source has that
 library's own crates beside it; they are added to the tree, so a build
-with `build_std` finds them offline.
+with `build_std` finds them offline. A git dependency is taken from a
+clone on this machine named for its URL (`git_local`) when one has the
+commit, and from the URL otherwise
+([../git-sources.md](../git-sources.md)).
 
-- takes: `store`, `toolchain`, `source`
+- takes: `store`, `toolchain`, `source`, `git_local`
 - gives: `vendor`
 
 ### `gaia.kernel-module`

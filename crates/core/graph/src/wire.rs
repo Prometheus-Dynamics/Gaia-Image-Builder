@@ -1151,6 +1151,21 @@ fn component_build(
         if let Some(made) = toolchain {
             g.edge((made, "tree"), (fetch, "toolchain"));
         }
+        // The clones on this machine, by URL: a dependency's repository may
+        // be one of them, as a component's own git source may.
+        if g.has_input(fetch, "git_local") && g.git_local.values().any(|l| !l.is_empty()) {
+            let clones: BTreeMap<&String, Vec<String>> = g
+                .git_local
+                .iter()
+                .filter(|(_, paths)| !paths.is_empty())
+                .map(|(url, paths)| (url, paths.iter().map(|p| p.display().to_string()).collect()))
+                .collect();
+            g.set(
+                fetch,
+                "git_local",
+                Lit::Str(serde_json::to_string(&clones).unwrap_or_default()),
+            );
+        }
         let fetched = g.first_output(fetch).unwrap_or("vendor");
         g.edge((fetch, fetched), (node, "vendor"));
     }

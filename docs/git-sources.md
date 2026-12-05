@@ -50,6 +50,26 @@ repository), `$XDG_CONFIG_HOME/gaia/config.toml` or
   full commit as `ref` for a commit that only a local clone has: the lock
   then asks nothing, and the build finds the commit in the clone.
 
+## A Rust build's git dependencies
+
+A crate may depend on another repository by git, and `Cargo.lock` records
+the commit. A Rust build's vendor step fetches it with the toolchain's
+cargo, with no credentials: a repository its URL does not give that way (a
+private one) is given by a clone on this machine, named for the URL exactly
+as `Cargo.lock` writes it:
+
+```bash
+gaia build product.toml --git-local https://github.com/org/private-lib.git=/src/private-lib
+```
+
+- The step takes the commit from the first clone named for the URL that
+  has every commit `Cargo.lock` records for it, and from the URL when none
+  has. It uses this machine's git, without the user's configuration and
+  without a prompt.
+- The vendored tree is the crates at the commits `Cargo.lock` records,
+  wherever they came from. The clones are not in the step's key, and the
+  build after it is offline as always.
+
 ## A commit found nowhere
 
 The build fails naming the source (its step), the commit and each place it

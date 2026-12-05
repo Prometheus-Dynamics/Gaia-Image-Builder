@@ -1692,3 +1692,100 @@ fn a_toolchain_that_names_its_files_plans_one_sysroot_of_them() {
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(why.contains("fw.toolchain.file1"), "{why}");
 }
+
+/// A clone on this machine named for a URL (`--git-local URL=PATH`) reaches
+/// a Rust build's vendor step: a git dependency of the crate may be that
+/// repository, as a component's own git source may. With no clone named,
+/// the step is given none.
+#[test]
+fn the_clones_named_for_a_url_reach_a_rust_builds_vendor_step() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let write = crate::prefetch::write;
+    let triple = "riscv32imac-unknown-none-elf";
+    write(
+        &root.join("boards/mcu/board.toml"),
+        &format!(
+            "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\ntriple = \"{triple}\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n"
+        ),
+    );
+    std::fs::create_dir_all(root.join("components/fw/src")).expect("mkdir");
+    write(
+        &root.join("components/fw/component.toml"),
+        &format!(
+            "version = 1\nname = \"fw\"\n\n[sources.src]\npath = \"src\"\n\n[sources.root]\nimage = \"{IMAGE}\"\nplatform = \"host\"\n\n[sources.toolchain]\nrust = \"1.99.0\"\ntargets = [\"{triple}\"]\n\n[build]\nbuilder = \"rust\"\nsource = \"src\"\n[build.settings]\npackage = \"fw\"\n"
+        ),
+    );
+    write(
+        &root.join("product.toml"),
+        "version = 1\nname = \"mcu-clones\"\n[components]\nfw = \"components/fw/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"fw\"]\nrecipe = \"esp-flash\"\n\n[images.settings]\nchip = \"esp32c5\"\nflash_size = \"4mb\"\nmax_bytes = 4194304\n",
+    );
+    let lock_toolchain: String = gaia_describe::rust_pieces("1.99.0", &[triple.to_string()])
+        .into_iter()
+        .enumerate()
+        .map(|(n, piece)| {
+            format!(
+                "[source.\"fw.toolchain.{}\"]\nkind = \"download\"\nurl = \"{}\"\ndigest = \"sha256:{:064x}\"\n",
+                piece.suffix,
+                piece.url,
+                n + 1
+            )
+        })
+        .collect();
+    write(
+        &root.join("gaia.lock"),
+        &format!(
+            "version = 1\n\n[source.\"fw.root\"]\nkind = \"image\"\nreference = \"{IMAGE}\"\ndigest = \"{IMAGE_DIGEST}\"\n{lock_toolchain}"
+        ),
+    );
+    let clone = root.join("clones/dep");
+    std::fs::create_dir_all(&clone).expect("mkdir");
+    let url = "https://example.org/org/dep.git";
+    let vendor_consts = |extra: &[String]| -> serde_json::Value {
+        let mut args = vec![
+            "plan".to_string(),
+            "product.toml".to_string(),
+            "--json".to_string(),
+            "--recipes".to_string(),
+            recipes_dir.display().to_string(),
+        ];
+        for (tool, path) in TOOLS {
+            args.push("--tool".into());
+            args.push(format!("{tool}={path}"));
+        }
+        args.extend(extra.iter().cloned());
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(&args)
+            .current_dir(root)
+            .env("GAIA_STORE", root.join("store"))
+            .env("XDG_CONFIG_HOME", root.join("no-config"))
+            .output()
+            .expect("gaia plan");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).expect("plan JSON");
+        doc["graph"]["graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == "gaia.build.rust.vendor")
+            .expect("a vendor step")["consts"]
+            .clone()
+    };
+    assert!(vendor_consts(&[]).get("git_local").is_none());
+    let consts = vendor_consts(&[
+        "--git-local".to_string(),
+        format!("{url}={}", clone.display()),
+    ]);
+    let given: serde_json::Value =
+        serde_json::from_str(consts["git_local"]["value"].as_str().expect("text"))
+            .expect("a JSON object");
+    assert_eq!(
+        given,
+        serde_json::json!({ url: [clone.display().to_string()] })
+    );
+}

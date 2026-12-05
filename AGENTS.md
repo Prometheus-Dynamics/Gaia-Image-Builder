@@ -51,7 +51,8 @@ Read the docs named here before changing any of it; they are the reference, not 
 - A git source's commit may come from this machine: `git = "../clone"` (a path, relative to the
   declaring file), or a clone named for a remote URL with `--git-local URL=PATH` or the user
   config's `[git.local]`, asked before the remote. The lock records only the commit and the URL as
-  described ([`docs/git-sources.md`](docs/git-sources.md)).
+  described. A Rust build's vendor step takes a crate's git dependencies from the same clones,
+  which is how a private one is vendored ([`docs/git-sources.md`](docs/git-sources.md)).
 - A Rust build's toolchain is the component's `[sources.toolchain]`: an official release
   (`rust`, `targets`), or the release files of one that is not (`rust`, `files`), such as a
   chip vendor's. A target with no prebuilt standard library is built with `build_std`
