@@ -161,6 +161,12 @@ default = 0
 description = "Optional ELF static RAM budget in bytes (data + bss); 0 disables the check."
 sets = ["size.max_ram_bytes"]
 
+[parameters.ram_exclude]
+type = "string"
+default = ""
+description = "Optional comma/space-separated names of writable ELF sections left out of the static RAM count (exact or trailing * prefix wildcard): sections the linker script marks writable that take no RAM, such as a placeholder that reserves addresses or the stack (for example, .stack,.rotext_dummy)."
+sets = ["size.ram_exclude"]
+
 [parameters.top_symbols]
 type = "int"
 default = 15

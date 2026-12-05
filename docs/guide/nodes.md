@@ -1692,7 +1692,15 @@ Deterministic MCU/firmware packaging, signing, budget/repro analysis, fleet poli
 
 ### `gaia.size.elf`
 
-- takes: `store`, `tree`, `elf`, `target_triple`, `expected_float_abi`, `forbid_symbols`, `section_caps`, `max_flash_bytes`, `max_ram_bytes`, `top_symbols`
+A firmware ELF's flash and static RAM, by its sections' flags: static RAM
+is the writable sections (`data` with file bytes, `bss` without). Where a
+linker script marks writable a section that takes no RAM (a placeholder
+that reserves addresses, or the stack, which is the RAM left over),
+`ram_exclude` names it: comma or space separated section names, a name or
+a prefix ending in `*`. Such a section is left out of static RAM and of
+the `max_ram_bytes` check, and the report lists it as `ram_excluded`.
+
+- takes: `store`, `tree`, `elf`, `target_triple`, `expected_float_abi`, `forbid_symbols`, `section_caps`, `max_flash_bytes`, `max_ram_bytes`, `ram_exclude`, `top_symbols`
 - gives: `report`, `summary`
 
 ### `gaia.size.fleet-diff`

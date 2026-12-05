@@ -39,6 +39,7 @@ fn sample_report(
         bss_bytes: bss,
         flash_bytes: text + rodata + data,
         ram_bytes: data + bss,
+        ram_excluded: Vec::new(),
         sections,
         top_symbols,
         crates: Vec::new(),

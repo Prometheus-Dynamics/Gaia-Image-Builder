@@ -418,6 +418,7 @@ fn size_elf_node_enforces_budgets_caches_and_reproduces_across_stores() {
             sec_caps,
             max_flash,
             max_ram,
+            "",
             10,
             &Ctx::new(),
         )
@@ -574,6 +575,7 @@ fn forbid_symbols_checks_exact_prefix_and_stripped_elfs() {
         "",
         0,
         0,
+        "",
         0,
         &Ctx::new(),
     )
@@ -971,4 +973,98 @@ fn extracts_riscv_attributes_isa_and_float_abi() {
     elf[18..20].copy_from_slice(&EM_XTENSA.to_le_bytes());
     let rep_xt = gaia_size::elf::analyze("bin/xt", "00", &elf, 5).expect("xt");
     assert!(check_float_abi(&rep_xt, "single").is_err());
+}
+
+/// Writable sections named in `ram_exclude` are left out of static RAM: one
+/// with no file bytes is counted as nothing, one with file bytes as flash
+/// alone. A name that is no writable section changes nothing, and the node
+/// checks its RAM budget against the count that is left.
+#[test]
+fn sections_named_in_ram_exclude_are_left_out_of_static_ram() {
+    use gaia_size::elf::{analyze, analyze_excluding, parse_ram_exclude};
+    let bytes = build_synthetic_elf(false, false);
+    let plain = analyze("bin/fw", "deadbeef", &bytes, 3).expect("analyze");
+    assert_eq!((plain.data_bytes, plain.bss_bytes), (512, 8192));
+    assert!(plain.ram_excluded.is_empty());
+    assert!(
+        !serde_json::to_string(&plain)
+            .expect("json")
+            .contains("ram_excluded"),
+        "a report with nothing left out is as it was"
+    );
+
+    let patterns = parse_ram_exclude(".bss, .nothing*  .bss");
+    assert_eq!(patterns, [".bss", ".nothing*"]);
+    let report = analyze_excluding("bin/fw", "deadbeef", &bytes, 3, &patterns).expect("analyze");
+    assert_eq!((report.data_bytes, report.bss_bytes), (512, 0));
+    assert_eq!(report.ram_bytes, 512);
+    assert_eq!(report.flash_bytes, plain.flash_bytes);
+    assert_eq!(report.ram_excluded, [".bss"]);
+    assert!(
+        report
+            .sections
+            .iter()
+            .any(|s| s.name == ".bss" && s.category == SectionCategory::Other)
+    );
+    let rendered = gaia_size::render_text(&report);
+    assert!(rendered.contains("ram:    512 bytes"), "{rendered}");
+    assert!(rendered.contains("left out of ram: .bss"), "{rendered}");
+
+    // With file bytes: still in flash, by a prefix.
+    let report =
+        analyze_excluding("bin/fw", "deadbeef", &bytes, 3, &[".da*".into()]).expect("analyze");
+    assert_eq!((report.data_bytes, report.bss_bytes), (0, 8192));
+    assert_eq!(report.rodata_bytes, plain.rodata_bytes + 512);
+    assert_eq!(report.flash_bytes, plain.flash_bytes);
+    assert_eq!(report.ram_bytes, 8192);
+    assert_eq!(report.ram_excluded, [".data"]);
+
+    // Sections that were never static RAM: nothing changes.
+    let same = analyze_excluding(
+        "bin/fw",
+        "deadbeef",
+        &bytes,
+        3,
+        &[".text".into(), ".stack".into(), ".rodata".into()],
+    )
+    .expect("analyze");
+    assert_eq!(same, plain);
+
+    // The node: a RAM budget the whole count is over, and the count
+    // without .bss is under; the setting is in the key.
+    let work = tempfile::tempdir().expect("tempdir");
+    let store_path = work.path().join("store");
+    let store = Store::open(&store_path).expect("store");
+    let tree = put_tree(&store, &[("bin/app", &bytes)]);
+    let run = |ram_exclude: &str, max_ram: u64| {
+        size_elf(
+            &store_path.display().to_string(),
+            tree.clone(),
+            "",
+            "",
+            "",
+            "",
+            "",
+            0,
+            max_ram,
+            ram_exclude,
+            0,
+            &Ctx::new(),
+        )
+    };
+    let over = run("", 4096).expect_err("8704 bytes of static RAM");
+    assert!(
+        over.to_string().contains("static RAM usage is 8704 bytes"),
+        "{over}"
+    );
+    let (report, _) = run(".bss", 4096).expect("512 bytes of static RAM");
+    let parsed: ElfReport = serde_json::from_slice(
+        &std::fs::read(report.object.path_in(&store).expect("in store")).expect("read"),
+    )
+    .expect("json");
+    assert_eq!(parsed.ram_bytes, 512);
+    assert_eq!(parsed.ram_excluded, [".bss"]);
+    let (whole, _) = run("", 0).expect("no budget");
+    let (less, _) = run(".bss", 0).expect("no budget");
+    assert_ne!(whole.object, less.object);
 }

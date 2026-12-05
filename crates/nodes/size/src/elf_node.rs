@@ -7,8 +7,8 @@
 //! `elf-size.txt` (`summary`).
 
 use crate::elf::{
-    analyze, check_budget, check_float_abi, check_forbidden_symbols, check_section_caps,
-    check_target, parse_forbid_patterns, parse_section_caps, render_text,
+    analyze_excluding, check_budget, check_float_abi, check_forbidden_symbols, check_section_caps,
+    check_target, parse_forbid_patterns, parse_ram_exclude, parse_section_caps, render_text,
 };
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
@@ -97,6 +97,7 @@ pub fn resolve_elf(root: &Path, elf: &str) -> Result<(String, PathBuf), String> 
         section_caps,
         max_flash_bytes,
         max_ram_bytes,
+        ram_exclude,
         top_symbols
     ),
     outputs(report, summary)
@@ -112,6 +113,7 @@ pub fn size_elf(
     section_caps: &str,
     max_flash_bytes: u64,
     max_ram_bytes: u64,
+    ram_exclude: &str,
     top_symbols: u64,
     cx: &Ctx,
 ) -> Result<(Artifact, Artifact), StepError> {
@@ -128,6 +130,7 @@ pub fn size_elf(
     let float_abi = expected_float_abi.trim().to_ascii_lowercase();
     let forbidden = parse_forbid_patterns(forbid_symbols);
     let caps = parse_section_caps(section_caps).map_err(fail)?;
+    let out_of_ram = parse_ram_exclude(ram_exclude);
 
     let mut key = KeyBuilder::new(NAME, RECIPE_VERSION)
         .config("elf", &elf_rel)
@@ -143,6 +146,9 @@ pub fn size_elf(
     }
     if !forbidden.is_empty() {
         key = key.config("forbid_symbols", forbidden.join(","));
+    }
+    if !out_of_ram.is_empty() {
+        key = key.config("ram_exclude", out_of_ram.join(","));
     }
     if !caps.is_empty() {
         let canonical: Vec<String> = caps
@@ -160,7 +166,8 @@ pub fn size_elf(
         |work| {
             let bytes =
                 std::fs::read(&elf_path).map_err(|e| fail(format!("reading `{elf_rel}`: {e}")))?;
-            let report = analyze(&elf_rel, &digest.hex(), &bytes, top_n).map_err(fail)?;
+            let report = analyze_excluding(&elf_rel, &digest.hex(), &bytes, top_n, &out_of_ram)
+                .map_err(fail)?;
             check_target(&report, triple).map_err(fail)?;
             check_float_abi(&report, &float_abi).map_err(fail)?;
             check_forbidden_symbols(&elf_rel, &bytes, &forbidden).map_err(fail)?;

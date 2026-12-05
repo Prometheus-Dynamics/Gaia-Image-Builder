@@ -13,6 +13,14 @@
 //! - **`other`**: remaining `SHF_ALLOC` sections (such as non-writable `NOBITS`
 //!   stack/gap reservations); listed in `sections` without inflating flash or RAM.
 //!
+//! The flags do not always say what takes RAM. A linker script may mark as
+//! writable a section that reserves addresses and no memory (a placeholder
+//! that keeps two views of one flash mapping apart), or the stack, which is
+//! the RAM left over and not a static use of it. Such sections are named to
+//! [`analyze_excluding`] and left out of static RAM: a writable `NOBITS` one
+//! becomes `other`, and a writable one with file bytes becomes `rodata`
+//! (it is still in flash). The report lists them as `ram_excluded`.
+//!
 //! When an ELF has no section header table (`e_shnum == 0`), falls back to
 //! `PT_LOAD` program headers.
 
@@ -546,6 +554,10 @@ pub struct ElfReport {
     pub bss_bytes: u64,
     pub flash_bytes: u64,
     pub ram_bytes: u64,
+    /// The writable sections left out of static RAM by name, in address
+    /// order; absent when none was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ram_excluded: Vec<String>,
     pub sections: Vec<SectionSummary>,
     pub top_symbols: Vec<SymbolSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -750,6 +762,42 @@ pub fn analyze(
     bytes: &[u8],
     top_symbols: usize,
 ) -> Result<ElfReport, String> {
+    analyze_excluding(elf_rel, elf_sha256, bytes, top_symbols, &[])
+}
+
+/// The section name patterns of a `ram_exclude` setting: comma or space
+/// separated, each a name or a prefix ending in `*`; sorted, each once.
+pub fn parse_ram_exclude(spec: &str) -> Vec<String> {
+    let patterns: BTreeSet<String> = spec
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    patterns.into_iter().collect()
+}
+
+/// What a section named in `ram_exclude` is counted as, when it was counted
+/// as static RAM: nothing for one with no file bytes, flash alone for one
+/// with them.
+fn out_of_ram(category: SectionCategory) -> Option<SectionCategory> {
+    match category {
+        SectionCategory::Bss => Some(SectionCategory::Other),
+        SectionCategory::Data => Some(SectionCategory::Rodata),
+        _ => None,
+    }
+}
+
+/// [`analyze`], with the writable sections whose names match one of
+/// `ram_exclude` (a name, or a prefix ending in `*`) left out of static
+/// RAM. A pattern that matches no writable section changes nothing.
+pub fn analyze_excluding(
+    elf_rel: &str,
+    elf_sha256: &str,
+    bytes: &[u8],
+    top_symbols: usize,
+    ram_exclude: &[String],
+) -> Result<ElfReport, String> {
+    let named = |name: &str| ram_exclude.iter().any(|p| section_matches_pattern(name, p));
     let hdr = parse_header(elf_rel, bytes)?;
     let r = Reader {
         bytes,
@@ -757,7 +805,7 @@ pub fn analyze(
     };
 
     let (sections, symbols, crates, isa) = if hdr.shnum > 0 {
-        let (raw, names, categories, summaries) = parse_section_table(
+        let (raw, names, mut categories, summaries) = parse_section_table(
             &r,
             hdr.is64,
             hdr.shoff,
@@ -765,6 +813,15 @@ pub fn analyze(
             hdr.shnum,
             hdr.shstrndx,
         )?;
+        // A symbol follows its section, so the sections' own categories
+        // change before the symbols are read.
+        for (category, name) in categories.iter_mut().zip(&names) {
+            if named(name)
+                && let Some(out) = category.and_then(out_of_ram)
+            {
+                *category = Some(out);
+            }
+        }
         let isa = if hdr.machine == EM_RISCV {
             raw.iter()
                 .enumerate()
@@ -804,6 +861,25 @@ pub fn analyze(
         )
     };
     let float_abi = extract_float_abi(hdr.machine, hdr.flags);
+    let mut sections = sections;
+    let mut excluded: Vec<(u64, String)> = Vec::new();
+    for section in &mut sections {
+        if named(&section.name)
+            && let Some(out) = out_of_ram(section.category)
+        {
+            section.category = out;
+            excluded.push((section.addr, section.name.clone()));
+        }
+    }
+    if !excluded.is_empty() {
+        sections.sort_by(|a, b| {
+            a.category
+                .cmp(&b.category)
+                .then_with(|| a.addr.cmp(&b.addr))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        excluded.sort();
+    }
 
     let mut text_bytes = 0u64;
     let mut rodata_bytes = 0u64;
@@ -840,6 +916,7 @@ pub fn analyze(
         bss_bytes,
         flash_bytes,
         ram_bytes,
+        ram_excluded: excluded.into_iter().map(|(_, name)| name).collect(),
         sections,
         top_symbols: symbols,
         crates,
@@ -921,6 +998,13 @@ pub fn render_text(report: &ElfReport) -> String {
         "ram:    {} bytes (data {} + bss {})",
         report.ram_bytes, report.data_bytes, report.bss_bytes
     );
+    if !report.ram_excluded.is_empty() {
+        let _ = writeln!(
+            out,
+            "        left out of ram: {}",
+            report.ram_excluded.join(", ")
+        );
+    }
     if !report.sections.is_empty() {
         out.push_str("\nsections:\n");
         for s in &report.sections {
