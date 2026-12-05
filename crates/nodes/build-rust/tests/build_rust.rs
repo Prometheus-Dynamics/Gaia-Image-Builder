@@ -1045,3 +1045,144 @@ fn a_git_dependency_is_vendored_from_a_clone_on_this_machine() {
         "the clone's path is not in the tree: {config}"
     );
 }
+
+/// The most compilers that ran at once in a log of `start` and `end` lines.
+fn most_running(log: &str) -> usize {
+    let (mut running, mut most) = (0usize, 0usize);
+    for line in log.lines() {
+        if line.starts_with("start") {
+            running += 1;
+            most = most.max(running);
+        } else if line.starts_with("end") {
+            running = running.saturating_sub(1);
+        }
+    }
+    most
+}
+
+/// A workspace of six library crates that need nothing of each other, so a
+/// cargo left to itself compiles them all at once.
+fn six_crates(dir: &Path) {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    write(
+        &dir.join("Cargo.toml"),
+        &format!(
+            "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+            names.map(|n| format!("\"{n}\"")).join(", ")
+        ),
+    );
+    for name in names {
+        write(
+            &dir.join(name).join("Cargo.toml"),
+            &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        );
+        write(
+            &dir.join(name).join("src/lib.rs"),
+            "pub fn answer() -> u32 {\n    42\n}\n",
+        );
+    }
+}
+
+/// Builds the workspace at `source` with the release's cargo in a step of
+/// its own, every rustc started through a wrapper that writes its start
+/// and its end to `log`. With `pool`, the cargo is given it as a sandboxed
+/// build's is: the jobserver in `CARGO_MAKEFLAGS`, its first job held by
+/// the step.
+fn cargo_in_a_step(
+    store: &Path,
+    sysroot: &Path,
+    source: &Path,
+    wrapper: &Path,
+    log: &Path,
+    pool: Option<&std::sync::Arc<gaia_step::jobs::Pool>>,
+) {
+    use gaia_step::{KeyBuilder, Step, StepError, Tool};
+    let store = Store::open(store).expect("store");
+    let cx = Ctx::new();
+    let key = KeyBuilder::new("test.cargo", 1)
+        .config("source", source.display().to_string())
+        .finish();
+    Step::new(&store, &cx, "test.cargo", key)
+        .look_up_or_make(&[("out", Path::new("out"))], |work| {
+            let fail = |e: std::io::Error| StepError::body("test.cargo", e);
+            let dir = work.dir().to_path_buf();
+            std::fs::create_dir_all(dir.join("out")).map_err(fail)?;
+            let mut tool = Tool::new(sysroot.join("bin/cargo"))
+                .args(["build", "--offline", "--manifest-path"])
+                .arg(source.join("Cargo.toml"))
+                .env("PATH", format!("{}/bin:/usr/bin:/bin", sysroot.display()))
+                .env("HOME", dir.join("home"))
+                .env("CARGO_HOME", dir.join("cargo-home"))
+                .env("CARGO_TARGET_DIR", dir.join("target"))
+                .env("CARGO_TERM_COLOR", "never")
+                .env("RUSTC_WRAPPER", wrapper)
+                .env("JOBS_LOG", log);
+            if let Some(pool) = pool {
+                let client = pool.client().map_err(fail)?;
+                tool = tool.env("CARGO_MAKEFLAGS", client.makeflags()).jobs(client);
+            }
+            work.run(&tool)?;
+            Ok(())
+        })
+        .expect("cargo builds the workspace");
+}
+
+/// Two cargo builds at once take their jobs from one pool. Each has six
+/// crates it could compile at once; in a pool of three jobs the compilers
+/// running, over both, are never more than three, and more than one, so it
+/// is the pool they run by. A cargo with no pool is not held to it.
+#[test]
+fn two_cargos_share_one_pool_of_jobs() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(sysroot) = sysroot() else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wrapper = dir.path().join("rustc-wrapper");
+    write(
+        &wrapper,
+        "#!/bin/sh\necho start >> \"$JOBS_LOG\"\nsleep 0.2\n\"$@\"\nstatus=$?\necho end >> \"$JOBS_LOG\"\nexit $status\n",
+    );
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    for workspace in ["one", "two", "alone"] {
+        six_crates(&dir.path().join(workspace));
+    }
+    let store = dir.path().join("store");
+    let pool = std::sync::Arc::new(gaia_step::jobs::Pool::new(3).expect("a pool"));
+    let log = dir.path().join("pool.log");
+    std::thread::scope(|scope| {
+        for workspace in ["one", "two"] {
+            let (store, sysroot, wrapper, log, pool) = (&store, &sysroot, &wrapper, &log, &pool);
+            let source = dir.path().join(workspace);
+            scope.spawn(move || {
+                cargo_in_a_step(store, sysroot, &source, wrapper, log, Some(pool));
+            });
+        }
+    });
+    let lines = std::fs::read_to_string(&log).expect("the log");
+    let most = most_running(&lines);
+    let compiled = lines.lines().filter(|l| l.starts_with("end")).count();
+    println!(
+        "two cargos of six crates in a pool of three: {most} compilers at once, {compiled} run"
+    );
+    assert!(compiled >= 12, "every crate was compiled: {lines}");
+    assert!(most <= 3, "{most} compilers at once in a pool of three");
+    assert!(
+        most > 1,
+        "{most} compiler at once: the cargos did not take the pool"
+    );
+    assert_eq!(pool.free(), 3, "every job was given back");
+
+    // With no pool, a cargo runs as many as it has processors for.
+    let log = dir.path().join("alone.log");
+    cargo_in_a_step(
+        &store,
+        &sysroot,
+        &dir.path().join("alone"),
+        &wrapper,
+        &log,
+        None,
+    );
+    let most = most_running(&std::fs::read_to_string(&log).expect("the log"));
+    println!("one cargo of six crates with no pool: {most} compilers at once");
+}

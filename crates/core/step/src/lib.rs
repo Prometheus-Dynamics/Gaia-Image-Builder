@@ -23,6 +23,10 @@
 //!    with [`Work::detail`]). See [`step_records`]. It is a log: no step
 //!    reads it.
 //!
+//! 5. **Jobs.** A build's job count is one budget for all its steps
+//!    ([`jobs`]): a tool that compiles is given the process's pool
+//!    ([`Tool::jobs`]) and its step holds one job of it while it runs.
+//!
 //! What a step does not do: retry, time out, schedule or keep state.
 //! Retries and stopping are Daedalus step policy; the store is the only state.
 //!
@@ -41,6 +45,7 @@
 //! ```
 
 mod error;
+pub mod jobs;
 mod key;
 mod log;
 pub mod pins;

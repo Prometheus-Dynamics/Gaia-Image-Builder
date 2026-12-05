@@ -113,6 +113,8 @@ pub fn build_python(
             for d in [&built, &tmp, &dir.join("home")] {
                 std::fs::create_dir_all(d).map_err(fail)?;
             }
+            // One job of the build's pool, the step's own, while it builds.
+            work.hold_jobs(1)?;
             let pip = |args: &[&str]| {
                 Tool::new(python)
                     .args(["-m", "pip"])

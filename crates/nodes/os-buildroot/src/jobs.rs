@@ -1,33 +1,33 @@
-//! The make jobs of this process's Buildroot builds, shared through one GNU
-//! make jobserver.
+//! The make jobs of this process's Buildroot builds, taken from the
+//! process's job pool.
 //!
 //! Every Buildroot make is given the job count on its command line, so two
-//! builds at once would run twice the count. Instead, the builds of the
-//! process share one pool: a named fifo that GNU make 4.4 and later read with
-//! `--jobserver-auth=fifo:PATH` in `MAKEFLAGS`. A make takes a token from the
-//! pool for each job it runs beyond its own first, and Buildroot's package
-//! makes join the same pool, since Buildroot passes `MAKEFLAGS` down and does
-//! not add `-j` to a make whose flags already have one.
+//! builds at once would run twice the count, and a component's cargo beside
+//! them its own on top. Instead, the builds share the pool every step of
+//! the process shares (`gaia_step::jobs`): a fifo that GNU make 4.4 and
+//! later read with `--jobserver-auth=fifo:PATH` in `MAKEFLAGS`. A make
+//! takes a token from the pool for each job it runs beyond its own first,
+//! and Buildroot's package makes join the same pool, since Buildroot passes
+//! `MAKEFLAGS` down and does not add `-j` to a make whose flags already
+//! have one.
 //!
-//! The count. A make runs its first job without a token (its implicit slot),
-//! so the jobs in flight are at most the number of makes running plus the
-//! tokens taken. A build takes a [`Slot`] before its make runs, and at most
-//! [`BUILDS`] slots are given out, so at most that many makes run at once.
-//! The pool holds `jobs - builds` tokens, and the bound is `jobs`. The fifo
-//! holds fewer tokens when there are fewer job slots than builds (`jobs` below
-//! [`BUILDS`]): then each build takes `jobs` slots and no tokens.
+//! The count. A make runs its first job without asking for a token (its
+//! implicit slot), so a build takes that token itself, with its [`Slot`],
+//! before its make runs, and holds it until the build is done. The pool
+//! holds `jobs` tokens, so the jobs in flight, of these builds and of every
+//! other step that takes the pool, are at most `jobs`. At most [`BUILDS`]
+//! slots are given out, so at most that many Buildroot makes run at once.
 //!
-//! Without a fifo (a make older than 4.4, or one whose version cannot be read),
-//! there is one slot and no `MAKEFLAGS`: the builds take turns, each with the
-//! whole job count, as before.
+//! Without a fifo jobserver (a make older than 4.4, or one whose version
+//! cannot be read), there is one slot and no `MAKEFLAGS`: the builds take
+//! turns, each with the tokens free when its turn comes (all of them, when
+//! nothing else runs), held for the whole build and given as `-j`.
 //!
-//! The fifo is unlinked as soon as it is open. The pool keeps its descriptor,
-//! open across exec, so every process this one starts has it at the same
-//! number, and each make opens the same pipe through `/proc/self/fd/<n>`. The
-//! pipe lives as long as this process does and leaves no name behind. The
-//! name is the make's own, not this process's `/proc/<pid>/fd/<n>`: a make in
-//! the build's sandbox (bwrap, in its own user namespace) may not open
-//! another process's descriptors, and would fall back to one job.
+//! The make opens the fifo through its own `/proc/self/fd/<n>`
+//! (`gaia_step::jobs::Pool::fifo`): the pool's descriptor is open across
+//! exec, and the name is the make's own because a make in the build's
+//! sandbox (bwrap, in its own user namespace) may not open another
+//! process's descriptors, and would fall back to one job.
 //!
 //! Yielding. A build with slack (see `gaia_step::slack`) takes a yielding
 //! slot: its make reads a second fifo, with tokens of its own (as many as
@@ -42,7 +42,8 @@
 //! every job of the builds beside it (1024 : 15). In a cgroup shared with
 //! unrelated processes (a terminal's scope) the step orders Gaia's work
 //! against theirs too. A yielding make has its own first job like any
-//! other. Its jobs are beside the bound: they take only
+//! other, and takes no token of the main pool for it. Its jobs are beside
+//! the bound: they take only
 //! what the builds of the bound leave, so what is beyond it is processes
 //! waiting, not CPU taken from them. (Tokens are not lent from one fifo to
 //! the other: a make takes a token it gives back again at once, so tokens
@@ -68,6 +69,7 @@
 //! for long stretches is exhausted, and the builds wait on each other's
 //! tokens; a pool with tokens left is not what holds a build back.
 
+use gaia_step::jobs::{Held, Pool};
 use rustix::fs::{CWD, Mode, mkfifoat};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -136,10 +138,11 @@ static FIFOS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) struct Jobserver {
     /// The job count the pool was made for.
     jobs: usize,
-    /// `MAKEFLAGS` for each make of the pool; `None` without a fifo.
+    /// `MAKEFLAGS` for each make of the pool; `None` when the make reads
+    /// no fifo jobserver.
     makeflags: Option<String>,
-    /// The fifo's descriptor, read and written, held so the pipe lives.
-    _pipe: Option<File>,
+    /// The pool the tokens are of: the process's, which every step shares.
+    shared: Arc<Pool>,
     /// Slots not taken.
     free: Mutex<usize>,
     released: Condvar,
@@ -189,6 +192,10 @@ pub(crate) struct Slot<'a> {
     shares: Option<String>,
     /// The count when the slot was taken.
     beside_ns: u128,
+    /// The tokens of the pool the build holds: its make's first job, and
+    /// without a fifo jobserver every job the make is told. None for a
+    /// yielding build.
+    held: Option<Held>,
 }
 
 /// What yielding did over one yielding build: the main builds it yielded
@@ -271,7 +278,8 @@ pub(crate) fn pool(make: &str, jobs: usize) -> Result<&'static Jobserver, String
     let jobs = jobs.max(1);
     let pool = POOL.get_or_init(|| {
         let fifo = make_has_fifo_jobserver(make);
-        Jobserver::new(jobs, fifo).map_err(|error| format!("the make jobserver: {error}"))
+        let shared = gaia_step::jobs::set(u32::try_from(jobs).unwrap_or(u32::MAX))?;
+        Ok(Jobserver::of(shared, fifo))
     });
     match pool {
         Ok(pool) if pool.jobs == jobs => Ok(pool),
@@ -288,8 +296,9 @@ pub(crate) fn builds_for(jobs: usize) -> usize {
     jobs.clamp(1, BUILDS)
 }
 
-/// The tokens a pool of `jobs` jobs holds when `builds` builds run at once:
-/// each running make has one job without one.
+/// The tokens of a pool of `jobs` jobs left when `builds` builds run at
+/// once, each holding one for its make's first job: what a yielding fifo
+/// is sized by.
 pub(crate) fn tokens(jobs: usize, builds: usize) -> usize {
     jobs.saturating_sub(builds)
 }
@@ -317,28 +326,32 @@ pub(crate) fn make_has_fifo_jobserver(make: &str) -> bool {
 }
 
 impl Jobserver {
-    /// A pool of `jobs` job slots. With `fifo`, a fifo of `jobs - builds`
-    /// tokens; without it, one slot and no tokens (the turns of the old shape).
+    /// A pool of `jobs` jobs of its own, shared with no other step.
+    /// `fifo` says the make reads a fifo jobserver.
+    #[cfg(test)]
     pub(crate) fn new(jobs: usize, fifo: bool) -> io::Result<Self> {
-        let jobs = jobs.max(1);
+        let jobs = u32::try_from(jobs.max(1)).unwrap_or(u32::MAX);
+        Ok(Self::of(Arc::new(Pool::new(jobs)?), fifo))
+    }
+
+    /// The builds' side of `shared`. With `fifo` the makes read the pool
+    /// themselves and [`BUILDS`] of them run at once; without it one build
+    /// runs at a time, with the tokens it took.
+    pub(crate) fn of(shared: Arc<Pool>, fifo: bool) -> Self {
+        let jobs = shared.jobs() as usize;
         let builds = if fifo { builds_for(jobs) } else { 1 };
-        let (pipe, makeflags) = if fifo {
-            let (pipe, auth) = fifo_pipe(tokens(jobs, builds))?;
-            (Some(pipe), Some(format!("-j --jobserver-auth={auth}")))
-        } else {
-            (None, None)
-        };
-        Ok(Self {
+        let makeflags = fifo.then(|| format!("-j --jobserver-auth=fifo:{}", shared.fifo()));
+        Self {
             jobs,
             makeflags,
-            _pipe: pipe,
+            shared,
             free: Mutex::new(builds),
             released: Condvar::new(),
             yielding: Arc::new(OnceLock::new()),
             size: yield_size,
             count: Arc::new(Mutex::new(Count::default())),
             counting: OnceLock::new(),
-        })
+        }
     }
 
     /// This pool with its yielding fifo sized by `size` instead of
@@ -395,7 +408,18 @@ impl Jobserver {
             if *free > 0 {
                 *free -= 1;
                 drop(free);
-                return Ok(self.slot(yields, label));
+                let mut slot = self.slot(yields, label);
+                if !slot.yields {
+                    // The make's first job; without a fifo jobserver, every
+                    // job it is told, of those free now. A build cut short
+                    // while it waits gives its slot back as it is dropped.
+                    let mut held = self.shared.take(cancelled).ok_or(Refused::Cancelled)?;
+                    if self.makeflags.is_none() {
+                        held.more(u32::try_from(self.jobs).unwrap_or(u32::MAX));
+                    }
+                    slot.held = Some(held);
+                }
+                return Ok(slot);
             }
             free = self
                 .released
@@ -443,6 +467,7 @@ impl Jobserver {
             label: label.to_string(),
             shares,
             beside_ns,
+            held: None,
         }
     }
 
@@ -481,6 +506,16 @@ impl Slot<'_> {
         match (self.yields, self.pool.yielding.get()) {
             (true, Some(Ok(yielding))) => Some(&yielding.makeflags),
             _ => self.pool.makeflags.as_deref(),
+        }
+    }
+
+    /// The job count this slot's make is given on its command line: the
+    /// tokens the build holds, when the make reads no fifo jobserver.
+    /// `None` when it takes its jobs from the pool itself.
+    pub(crate) fn jobs(&self) -> Option<u32> {
+        match self.makeflags() {
+            Some(_) => None,
+            None => Some(self.held.as_ref().map_or(1, Held::count)),
         }
     }
 
@@ -662,13 +697,14 @@ impl Sampler {
 
 impl Jobserver {
     /// A sampler of this pool's free tokens every `every`; `None` without a
-    /// fifo or when its descriptor cannot be copied.
+    /// fifo jobserver or when its descriptor cannot be copied.
     fn sampler(&self, every: Duration) -> Option<Sampler> {
-        let pipe = self._pipe.as_ref()?.try_clone().ok()?;
+        self.makeflags.as_ref()?;
+        let pipe = self.shared.descriptor().ok()?;
         Some(Sampler::start(
             pipe,
             Arc::clone(&self.yielding),
-            tokens(self.jobs, builds_for(self.jobs)),
+            self.jobs,
             every,
         ))
     }
@@ -845,12 +881,7 @@ t%:
         let pool = Jobserver::new(8, true).expect("a pool");
         let sampler = pool.sampler(Duration::from_millis(10)).expect("a sampler");
         std::thread::sleep(Duration::from_millis(80));
-        let mut taker = pool
-            ._pipe
-            .as_ref()
-            .expect("a fifo")
-            .try_clone()
-            .expect("dup");
+        let mut taker = pool.shared.descriptor().expect("dup");
         let mut taken = [0_u8; 2];
         taker.read_exact(&mut taken).expect("two tokens");
         std::thread::sleep(Duration::from_millis(80));
@@ -861,10 +892,10 @@ t%:
             .iter()
             .map(|n| n.as_u64().expect("a count"))
             .collect();
-        assert_eq!(detail["tokens"], 5, "8 jobs less 3 builds");
-        assert_eq!(free.first(), Some(&5), "{free:?}");
-        assert_eq!(free.last(), Some(&3), "{free:?}");
-        assert!(free.iter().all(|n| *n == 5 || *n == 3), "{free:?}");
+        assert_eq!(detail["tokens"], 8, "the pool's 8 jobs");
+        assert_eq!(free.first(), Some(&8), "{free:?}");
+        assert_eq!(free.last(), Some(&6), "{free:?}");
+        assert!(free.iter().all(|n| *n == 8 || *n == 6), "{free:?}");
         assert!(free.len() >= 8, "about one sample per 10 ms: {free:?}");
         assert_eq!(detail["empty_s"], 0.0);
         assert!(
@@ -885,8 +916,9 @@ t%:
         assert!(!version_has_fifo(""));
     }
 
-    /// The count: `builds` makes each run one job without a token, so the
-    /// tokens are the job count less the builds.
+    /// The count: each of `builds` makes holds one token for its first
+    /// job, so the tokens left to go between them (and a yielding fifo's
+    /// size) are the job count less the builds.
     #[test]
     fn the_pool_holds_the_job_count_less_the_builds() {
         assert_eq!(builds_for(13), 3);
@@ -1052,7 +1084,7 @@ a% b%:
 
     /// The free tokens in each fifo of `pool`: main, yielding.
     fn free(pool: &Jobserver) -> (u64, u64) {
-        let main = pool._pipe.as_ref().expect("a fifo");
+        let main = &pool.shared.descriptor().expect("a fifo");
         let low = &pool
             .yielding
             .get()
@@ -1086,7 +1118,11 @@ a% b%:
                 .is_some_and(|flags| flags.starts_with("-j --jobserver-auth=fifo:"))
         );
         assert_eq!((main.nice(), low.nice()), (None, Some(yielding_niceness())));
-        assert_eq!(free(&pool), (10, 10), "13 jobs less 3 builds, in each");
+        assert_eq!(
+            free(&pool),
+            (12, 10),
+            "13 jobs less the main build's first; 13 less 3 builds"
+        );
         let mut taker = pool
             .yielding
             .get()
@@ -1113,7 +1149,7 @@ a% b%:
         let after = low.yielded().expect("a yielding slot").beside_token_s;
         assert!(after - done.beside_token_s < 0.4, "{after} after {done:?}");
         taker.write_all(&taken).expect("given back");
-        assert_eq!(free(&pool), (10, 10));
+        assert_eq!(free(&pool), (13, 10), "the main build gave its job back");
         // A pool without a fifo has no yielding slot.
         let turns = Jobserver::new(4, false).expect("no fifo");
         let slot = turns.admit_as(&|| false, true, "beside").expect("a slot");
@@ -1504,6 +1540,14 @@ a% b%:
         else {
             return;
         };
+        // A test run at a niceness with no room for the step below it (a
+        // build at the lowest priority) has nothing to measure: both
+        // burners would run at 19.
+        let own = rustix::process::getpriority_process(None).expect("own niceness");
+        if own + NICE_STEP > 19 {
+            eprintln!("skipped: at niceness {own} there is no room for a step of {NICE_STEP}");
+            return;
+        }
         let cpu = cpus.split(',').next().expect("a cpu");
         let window = Duration::from_secs(3);
         let (main, side) = burn_pair(cpu, NICE_STEP, window);

@@ -609,8 +609,14 @@ fn make_tool(host: &KernelModuleHost, places: &Places, compiler: &Compiler<'_>) 
         .arg("-C")
         .arg(kernel)
         .arg(format!("M={}", module.display()))
-        .arg(format!("ARCH={}", host.arch))
-        .arg(format!("-j{}", host.jobs));
+        .arg(format!("ARCH={}", host.arch));
+    // Its jobs: the build's pool when the process has one, as the kernel
+    // build beside it has; else the host's count.
+    let client = gaia_step::jobs::current().and_then(|pool| pool.client().ok());
+    tool = match client {
+        Some(client) => tool.env("MAKEFLAGS", client.makeflags()).jobs(client),
+        None => tool.arg(format!("-j{}", host.jobs)),
+    };
     for arg in compile_args(host, compiler) {
         tool = tool.arg(arg);
     }

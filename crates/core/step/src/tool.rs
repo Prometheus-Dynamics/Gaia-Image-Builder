@@ -47,6 +47,8 @@ pub struct Tool {
     repeated: Option<(usize, String)>,
     /// The niceness the tool runs at, when not the step's own.
     nice: Option<i32>,
+    /// The job pool the tool takes its jobs from, as it was given it.
+    jobs: Option<crate::jobs::Client>,
 }
 
 impl fmt::Debug for Tool {
@@ -73,6 +75,7 @@ impl Tool {
             refused: Vec::new(),
             repeated: None,
             nice: None,
+            jobs: None,
         }
     }
 
@@ -132,6 +135,22 @@ impl Tool {
     pub fn nice(mut self, nice: i32) -> Self {
         self.nice = Some(nice);
         self
+    }
+
+    /// Says the tool takes its jobs from a pool (see [`crate::jobs`]):
+    /// `client` is the pool as the tool was given it, by
+    /// [`crate::jobs::Client::makeflags`] in its environment. The tool
+    /// inherits the client's descriptors, which live as long as this
+    /// value, and the step that runs it holds one job of the pool, the
+    /// tool's first, while it runs.
+    pub fn jobs(mut self, client: crate::jobs::Client) -> Self {
+        self.jobs = Some(client);
+        self
+    }
+
+    /// The pool the tool takes its jobs from, if it was given one.
+    pub(crate) fn pool(&self) -> Option<&std::sync::Arc<crate::jobs::Pool>> {
+        self.jobs.as_ref().map(crate::jobs::Client::pool)
     }
 }
 

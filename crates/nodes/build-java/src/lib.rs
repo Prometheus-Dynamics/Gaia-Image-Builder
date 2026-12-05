@@ -96,6 +96,8 @@ pub fn build_java(
                 files(&libs_dir, |p| p.extension().is_some_and(|x| x == "jar")).map_err(fail)?;
             let classes = work.dir().join("classes");
             std::fs::create_dir_all(&classes).map_err(fail)?;
+            // One job of the build's pool, the step's own, while it builds.
+            work.hold_jobs(1)?;
             let env = |tool: Tool| {
                 tool.env("JAVA_HOME", jdk)
                     .env("LC_ALL", "C")

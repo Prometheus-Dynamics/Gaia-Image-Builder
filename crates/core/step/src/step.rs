@@ -159,6 +159,7 @@ impl<'a> Step<'a> {
             key: self.key,
             logs: &self.logs,
             report: Report::default(),
+            held: None,
         };
         let load_start = crate::log::load_now();
         let cpu_start = crate::log::thread_cpu_ns();
@@ -333,6 +334,8 @@ pub struct Work<'a> {
     key: StepKey,
     logs: &'a Path,
     report: Report,
+    /// The jobs the step holds until it ends (see [`Work::hold_jobs`]).
+    held: Option<crate::jobs::Held>,
 }
 
 impl std::fmt::Debug for Work<'_> {
@@ -371,7 +374,24 @@ impl Work<'_> {
     /// it prints goes to a run log of its own ([`ToolOutput::log`],
     /// [`StepError::log`]). Its CPU time is added to the step's record,
     /// whether it succeeds or not.
+    ///
+    /// A tool that takes its jobs from a pool ([`Tool::jobs`]) runs with
+    /// one job of it held for it, its first: taken here, waiting for one
+    /// to be free, and given back when the tool ends. Not when the step
+    /// holds jobs of its own already ([`Work::hold_jobs`]).
     pub fn run(&mut self, tool: &Tool) -> Result<ToolOutput, StepError> {
+        let _first =
+            match (tool.pool(), &self.held) {
+                (Some(pool), None) => {
+                    if self.report.jobs.is_none() {
+                        self.report.jobs = Some(pool.jobs());
+                    }
+                    Some(pool.take(&|| self.cx.cancelled()).ok_or_else(|| {
+                        StepError::new(self.name, ErrorKind::Cancelled, Vec::new())
+                    })?)
+                }
+                _ => None,
+            };
         tool::run(
             tool,
             self.cx,
@@ -395,6 +415,28 @@ impl Work<'_> {
     /// make, say.
     pub fn jobs(&mut self, jobs: u32) {
         self.report.jobs = Some(jobs);
+    }
+
+    /// Takes jobs of the process's pool (see [`crate::jobs`]) for a tool
+    /// that is told a count: one, waited for, and of the rest what is free
+    /// now, at most `most` in all. They are held until the step ends, and
+    /// the count is what the tool may run. `None` when the process has no
+    /// pool: the tool is then given what it would be given alone. A second
+    /// call gives the count the step already holds.
+    pub fn hold_jobs(&mut self, most: u32) -> Result<Option<u32>, StepError> {
+        if let Some(held) = &self.held {
+            return Ok(Some(held.count()));
+        }
+        let Some(pool) = crate::jobs::current() else {
+            return Ok(None);
+        };
+        let mut held = pool
+            .take(&|| self.cx.cancelled())
+            .ok_or_else(|| StepError::new(self.name, ErrorKind::Cancelled, Vec::new()))?;
+        held.more(most.max(1));
+        let count = held.count();
+        self.held = Some(held);
+        Ok(Some(count))
     }
 
     /// Whether this step yields the shared job pool to the steps on the

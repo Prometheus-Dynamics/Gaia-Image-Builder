@@ -1517,17 +1517,18 @@ pub fn make_arguments(
     vars: &[String],
     goals: &[&str],
 ) -> Vec<String> {
-    arguments(host, out, vars, goals, false)
+    arguments(host, out, vars, goals, Some(host.jobs))
 }
 
-/// The arguments of [`make_arguments`]; with `shared`, no job count, since
-/// the jobserver's `MAKEFLAGS` carries it.
+/// The arguments of [`make_arguments`], with `jobs` as the make's own job
+/// count; with none, no job count, since the jobserver's `MAKEFLAGS`
+/// carries it.
 fn arguments(
     host: &BuildrootHost,
     out: &Path,
     vars: &[String],
     goals: &[&str],
-    shared: bool,
+    jobs: Option<u32>,
 ) -> Vec<String> {
     let mut args = Vec::new();
     if !host.cpus.is_empty() {
@@ -1535,8 +1536,10 @@ fn arguments(
     }
     args.push(host.make.clone());
     args.push("--no-print-directory".into());
-    if !shared {
-        args.push(format!("-j{}", host.jobs));
+    // Its own job count; none for a make that takes its jobs from the
+    // build's pool.
+    if let Some(jobs) = jobs {
+        args.push(format!("-j{jobs}"));
     }
     // What Buildroot gives the builds that take a job count of their own
     // (`cmake --build -j`, Go's `-p`, waf's `-j`) instead of the jobserver.
@@ -1584,7 +1587,7 @@ pub(crate) fn make_tool(
     slot: &jobs::Slot<'_>,
 ) -> Tool {
     let seen = place::seen(host, out);
-    let words = arguments(host, &seen, vars, goals, slot.makeflags().is_some());
+    let words = arguments(host, &seen, vars, goals, slot.jobs());
     let mut words = place::wrapped(host, out, words).into_iter();
     let program = words.next().unwrap_or_default();
     let mut tool = Tool::new(program)
@@ -2133,7 +2136,7 @@ mod bound_tests {
         assert!(!debug.contains("-j13"), "{debug}");
         let plain = make_arguments(&host(13, ""), Path::new("/out"), &[], &["world"]);
         assert!(plain.contains(&"-j13".to_string()));
-        let shared = arguments(&host(13, ""), Path::new("/out"), &[], &["world"], true);
+        let shared = arguments(&host(13, ""), Path::new("/out"), &[], &["world"], None);
         assert!(
             !shared.iter().any(|arg| arg.starts_with("-j")),
             "{shared:?}"

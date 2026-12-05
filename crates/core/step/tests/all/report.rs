@@ -206,3 +206,71 @@ fn a_niced_tool_and_its_children_run_at_that_niceness() {
     assert_eq!(niced, ["19", "19"]);
     assert_eq!(plain, [own.to_string(), own.to_string()]);
 }
+
+/// A step whose tool is told a count holds that many jobs of the process's
+/// pool until it ends: its first, and of the rest what is free. A tool of
+/// the pool run by a step that holds jobs takes no more for itself; run by
+/// a step that holds none, it has its first job held while it runs, and
+/// the step's record has the pool's count.
+#[test]
+fn a_step_holds_jobs_of_the_processes_pool() {
+    // The pool of this test's process. Under nextest each test is a process
+    // of its own; where the tests of this binary share one, no other test
+    // gives a tool a pool.
+    let pool = gaia_step::jobs::set(4).expect("a pool");
+    let why = gaia_step::jobs::set(5).expect_err("another count");
+    assert!(why.contains("one process has one job count"), "{why}");
+    assert_eq!(gaia_step::jobs::current().map(|p| p.jobs()), Some(4));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path().join("store")).expect("store");
+    let cx = Ctx::new();
+    let of_pool = || {
+        let client = pool.client().expect("a client");
+        Tool::new("/bin/sh")
+            .arg("-c")
+            .arg("true")
+            .env("PATH", "/usr/bin:/bin")
+            .env("CARGO_MAKEFLAGS", client.makeflags())
+            .jobs(client)
+    };
+    let fail = |e: std::io::Error| StepError::body("test.jobs", e);
+    let key = KeyBuilder::new("test.jobs", 1)
+        .config("holds", "3")
+        .finish();
+    Step::new(&store, &cx, "test.jobs", key)
+        .look_up_or_make(&[("out", Path::new("out"))], |work| {
+            assert_eq!(work.hold_jobs(3)?, Some(3));
+            assert_eq!(pool.free(), 1);
+            assert_eq!(work.hold_jobs(9)?, Some(3), "what it holds already");
+            work.run(&of_pool())?;
+            assert_eq!(pool.free(), 1, "the tool ran on the step's jobs");
+            std::fs::write(work.dir().join("out"), "x").map_err(fail)
+        })
+        .expect("made");
+    assert_eq!(pool.free(), 4, "given back when the step ended");
+
+    // More asked for than the pool has: all of it, and no wait.
+    let key = KeyBuilder::new("test.jobs", 1)
+        .config("holds", "all")
+        .finish();
+    Step::new(&store, &cx, "test.jobs", key)
+        .look_up_or_make(&[("out", Path::new("out"))], |work| {
+            assert_eq!(work.hold_jobs(u32::MAX)?, Some(4));
+            std::fs::write(work.dir().join("out"), "x").map_err(fail)
+        })
+        .expect("made");
+
+    let key = KeyBuilder::new("test.jobs", 1)
+        .config("holds", "none")
+        .finish();
+    Step::new(&store, &cx, "test.jobs", key)
+        .look_up_or_make(&[("out", Path::new("out"))], |work| {
+            work.run(&of_pool())?;
+            assert_eq!(pool.free(), 4, "the tool's first job was given back");
+            std::fs::write(work.dir().join("out"), "x").map_err(fail)
+        })
+        .expect("made");
+    let records = gaia_step::step_records(&gaia_step::logs_dir(&store));
+    assert_eq!(records.last().expect("a record").report.jobs, Some(4));
+}

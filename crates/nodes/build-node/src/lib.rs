@@ -94,6 +94,8 @@ pub fn build_node(
         ],
         |work| {
             let fail = |e: std::io::Error| StepError::body(NAME, e);
+            // One job of the build's pool, the step's own, while it builds.
+            work.hold_jobs(1)?;
             let app = work.dir().join("bundle");
             let npm_cache = work.dir().join("cache");
             let home = work.dir().join("home");

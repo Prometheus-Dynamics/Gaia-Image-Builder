@@ -160,6 +160,12 @@ pub fn build_go(
             if let Some(arm) = &goarm {
                 tool = tool.env("GOARM", arm);
             }
+            // Go's compiler takes a count, not a jobserver: the jobs of
+            // the build's pool this step could take, held until it ends.
+            if let Some(jobs) = work.hold_jobs(u32::MAX)? {
+                work.jobs(jobs);
+                tool = tool.env("GOMAXPROCS", jobs.to_string());
+            }
             work.run(&tool)?;
             // Go marks its module cache read-only.
             for d in [&cache, &modcache, &dir.join("gopath")] {

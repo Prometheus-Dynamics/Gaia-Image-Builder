@@ -111,11 +111,16 @@ pub(crate) fn build_one(options: &args::Project) -> Result<Run, Stop> {
         .map_err(Stop::usage)?;
     }
 
-    let jobs = options.jobs.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(1)
-    });
+    // The build's whole budget: as many steps at once, and one pool of as
+    // many jobs for the tools those steps run (`gaia_step::jobs`), so five
+    // components built at once run the count between them, not each.
+    let budget = crate::project::make_jobs(
+        options.jobs,
+        std::env::var("GAIA_JOBS").ok().as_deref(),
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+    );
+    gaia_step::jobs::set(budget).map_err(Stop::usage)?;
+    let jobs = budget as usize;
     let start_ns = now_ns();
     // The record exists from the start, with this process and no outcome, so
     // a build that dies leaves a record that says so.
@@ -146,7 +151,6 @@ pub(crate) fn build_one(options: &args::Project) -> Result<Run, Stop> {
 
     let pid = std::process::id();
     // A step without a job count of its own was given the build's budget.
-    let budget = u32::try_from(jobs).unwrap_or(u32::MAX);
     let records: Vec<gaia_step::StepRecord> = step_records(&logs_dir(&store))
         .into_iter()
         .filter(|r| r.pid == pid && r.start_ns >= start_ns)

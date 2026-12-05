@@ -133,8 +133,15 @@ pub fn build_command(
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(&pairs, |work| {
         let out = work.dir().join("out");
         std::fs::create_dir(&out).map_err(|e| fail(format!("out: {e}")))?;
+        // A command told a job count runs with the jobs of the build's
+        // pool its step could take, at most that count.
+        let mut sandbox = sandbox.clone();
+        if command.jobs > 0
+            && let Some(held) = work.hold_jobs(command.jobs)?
+        {
+            sandbox = sandbox.told(held);
+        }
         let tool = sandbox
-            .clone()
             .output(&out, "/out")
             .tool(&command.program)
             .map_err(|e| fail(format!("the image: {e}")))?

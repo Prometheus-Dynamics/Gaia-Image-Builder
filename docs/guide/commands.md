@@ -108,8 +108,14 @@ gaia: --setting kiosk.level=3: product.toml has no image `kiosk`; its images are
 
 `gaia build` also takes:
 
-- `--jobs N`, how many processor threads the build uses in all (by
-  default, those this process may run on).
+- `--jobs N`, the build's whole job budget (by default `GAIA_JOBS`, else
+  the processors this process may run on). At most N steps run at once,
+  and the compilers those steps start share one pool of N jobs: each
+  cargo, each Buildroot or kernel-module make and what they start takes
+  its jobs from the pool, so five components built at once run N
+  compilers between them, not N each. A make in a `make` or `command`
+  build runs its one job, as it always has; a cargo it starts takes the
+  pool. A Go build is told the jobs free when it starts.
 - `--until STEP`, which builds what a step needs and that step, and
   stops: `files::tar` here is the recipe's `tar` stage of the image
   `files`.

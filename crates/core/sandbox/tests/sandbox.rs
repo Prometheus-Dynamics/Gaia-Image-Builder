@@ -345,3 +345,126 @@ fn a_stopped_sandboxed_tool_ends_with_everything_it_started() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+/// The most recipes that ran at once in a log of `start` and `end` lines.
+fn most_running(log: &str) -> usize {
+    let (mut running, mut most) = (0usize, 0usize);
+    for line in log.lines() {
+        if line.starts_with("start") {
+            running += 1;
+            most = most.max(running);
+        } else if line.starts_with("end") {
+            running = running.saturating_sub(1);
+        }
+    }
+    most
+}
+
+/// The tools of several steps share one pool of jobs. Four steps at once,
+/// each a make of eight recipes that takes its jobs from the pool it was
+/// given in its sandbox, run three recipes between them when the pool has
+/// three jobs, never eight each; and more than one, so the pool is what
+/// they run by. A step's tool without the pool's name in `MAKEFLAGS` runs
+/// its one job, as it did before there was a pool.
+#[test]
+fn the_tools_of_several_steps_share_one_pool_of_jobs() {
+    if !available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("input");
+    let log = dir.path().join("log");
+    for made in [&input, &log] {
+        std::fs::create_dir(made).expect("mkdir");
+    }
+    std::fs::write(
+        input.join("Makefile"),
+        "all: t1 t2 t3 t4 t5 t6 t7 t8\nt%:\n\t@echo start $@ >> /out/log/log; sleep 0.3; echo end $@ >> /out/log/log\n",
+    )
+    .expect("the Makefile");
+    let pool = std::sync::Arc::new(gaia_step::jobs::Pool::new(3).expect("a pool"));
+    let base = sandbox(dir.path())
+        .input(&input, "/in")
+        .bind(&log, "/out/log")
+        .pool(std::sync::Arc::clone(&pool));
+    let store = dir.path().join("store");
+    std::thread::scope(|scope| {
+        for step in 0..4 {
+            let (base, store) = (base.clone(), store.clone());
+            scope.spawn(move || {
+                // The pool's jobserver, given to the make as a make gives
+                // it to a make it starts.
+                let script = format!(
+                    ": step {step}; MAKEFLAGS=\"$CARGO_MAKEFLAGS\" make --no-print-directory -f /in/Makefile"
+                );
+                let (output, _) = run(&store, base, &script).expect("the make runs");
+                assert!(
+                    !output.stderr_tail.iter().any(|l| l.contains("jobserver")),
+                    "{:?}",
+                    output.stderr_tail
+                );
+            });
+        }
+    });
+    let lines = std::fs::read_to_string(log.join("log")).expect("the log");
+    assert_eq!(
+        lines.lines().count(),
+        4 * 8 * 2,
+        "every recipe ran: {lines}"
+    );
+    let most = most_running(&lines);
+    println!("four makes of eight recipes in a pool of three: {most} at once");
+    assert!(most <= 3, "{most} recipes at once in a pool of three");
+    assert!(
+        most > 1,
+        "{most} recipe at once: the makes did not take the pool"
+    );
+    assert_eq!(pool.free(), 3, "every job was given back");
+
+    // A make that is not told of the pool runs one recipe at a time.
+    std::fs::remove_file(log.join("log")).expect("rm");
+    run(&store, base, "make --no-print-directory -f /in/Makefile").expect("the make runs");
+    let lines = std::fs::read_to_string(log.join("log")).expect("the log");
+    assert_eq!(most_running(&lines), 1, "{lines}");
+    assert_eq!(pool.free(), 3);
+}
+
+/// Which pool a tool is given is not in the step's key, and with a job
+/// limit the tool is told a count and given no pool.
+#[test]
+fn the_pool_is_not_in_the_key_and_a_limit_is_a_count() {
+    if !available() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = std::sync::Arc::new(gaia_step::jobs::Pool::new(3).expect("a pool"));
+    let base = sandbox(dir.path());
+    let key = |sandbox: Sandbox| sandbox.key(KeyBuilder::new("k", 1)).finish();
+    assert_eq!(key(base.clone()), key(base.clone().pool(pool.clone())));
+    let limits = Limits {
+        cpus: None,
+        jobs: Some(4),
+    };
+    let script = "echo \"${MAKEFLAGS:-none} ${GAIA_JOBS:-none} ${CARGO_MAKEFLAGS:-none}\"";
+    let (output, _) = run(
+        &dir.path().join("store"),
+        base.clone().pool(pool.clone()).limits(limits.clone()),
+        script,
+    )
+    .expect("runs");
+    assert_eq!(output.stdout_tail, ["-j4 4 none"]);
+    // Told fewer for this run: the jobs its step holds. The key is the
+    // limit's.
+    let told = base
+        .clone()
+        .pool(pool.clone())
+        .limits(limits.clone())
+        .told(2);
+    assert_eq!(key(told.clone()), key(base.clone().limits(limits)));
+    let (output, _) = run(&dir.path().join("store2"), told, script).expect("runs");
+    assert_eq!(output.stdout_tail, ["-j2 2 none"]);
+    // With the pool and no limit: the jobserver, for a cargo.
+    let (output, _) = run(&dir.path().join("store3"), base.pool(pool), script).expect("runs");
+    let line = output.stdout_tail.join("");
+    assert!(line.starts_with("none none -j --jobserver-fds="), "{line}");
+}

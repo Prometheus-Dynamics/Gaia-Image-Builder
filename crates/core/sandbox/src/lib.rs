@@ -37,7 +37,10 @@ pub struct Limits {
     /// A CPU list (`6-31`, `0,2,4`) and the `taskset` program that applies
     /// it.
     pub cpus: Option<(String, PathBuf)>,
-    /// How many jobs a build tool runs at once.
+    /// How many jobs a build tool runs at once, when the step says so: a
+    /// count the tool is told (`GAIA_JOBS`, `MAKEFLAGS=-jN`), in the key.
+    /// Without one the tool takes its jobs from the build's pool (see
+    /// [`Sandbox::tool`]).
     pub jobs: Option<u32>,
 }
 
@@ -54,6 +57,11 @@ pub struct Sandbox {
     env: Vec<(String, String)>,
     cwd: Option<String>,
     limits: Limits,
+    /// The job pool the tool is given, when not the process's.
+    pool: Option<std::sync::Arc<gaia_step::jobs::Pool>>,
+    /// The job count the tool is told for this run, when it is fewer than
+    /// the limit's.
+    told: Option<u32>,
 }
 
 impl Sandbox {
@@ -71,6 +79,8 @@ impl Sandbox {
             env: Vec::new(),
             cwd: None,
             limits: Limits::default(),
+            pool: None,
+            told: None,
         }
     }
 
@@ -128,6 +138,22 @@ impl Sandbox {
         self
     }
 
+    /// Gives the tool `pool` for its jobs in place of the process's
+    /// (`gaia_step::jobs::current`). Which pool is not in the key: it
+    /// changes how fast the tool runs, never what it makes.
+    pub fn pool(mut self, pool: std::sync::Arc<gaia_step::jobs::Pool>) -> Self {
+        self.pool = Some(pool);
+        self
+    }
+
+    /// Tells the tool `jobs` jobs for this run where the limits say more:
+    /// the jobs its step holds of the build's pool
+    /// (`gaia_step::Work::hold_jobs`). The key keeps the limit's count.
+    pub fn told(mut self, jobs: u32) -> Self {
+        self.told = Some(jobs);
+        self
+    }
+
     /// Adds what the sandbox changes about a run to a step's key: the
     /// network switch, the mount points, the environment and the limits.
     pub fn key(&self, key: KeyBuilder) -> KeyBuilder {
@@ -161,6 +187,17 @@ impl Sandbox {
 
     /// The tool that runs `program` (a path inside) in the sandbox. Add the
     /// program's arguments to it with [`Tool::arg`].
+    ///
+    /// Its jobs. With a job limit the tool is told that count. Without
+    /// one, and with a job pool (the process's, or [`Sandbox::pool`]'s), it
+    /// is given the pool, and the step that runs it holds its first job
+    /// ([`Tool::jobs`]): `CARGO_MAKEFLAGS` names the pool's jobserver. A
+    /// cargo reads that, wherever in the tool's processes it runs, and
+    /// gives it on to the rustc, cc and make it starts. A make does not:
+    /// a make the tool is, or starts, runs its one job, as it does
+    /// without a pool, so a Makefile is never run in parallel that was not
+    /// before. With neither limit nor pool, the tool runs as it would
+    /// alone.
     pub fn tool(&self, program: &str) -> std::io::Result<Tool> {
         let mut args: Vec<OsString> = Vec::new();
         let mut push = |parts: &[&dyn AsRef<std::ffi::OsStr>]| {
@@ -242,9 +279,15 @@ impl Sandbox {
         }
         push(&[&"--remount-ro", &"/"]);
         let mut env = self.env.clone();
+        let mut client = None;
         if let Some(jobs) = self.limits.jobs {
+            let jobs = self.told.map_or(jobs, |told| told.clamp(1, jobs));
             env.push(("GAIA_JOBS".into(), jobs.to_string()));
             env.push(("MAKEFLAGS".into(), format!("-j{jobs}")));
+        } else if let Some(pool) = self.pool.clone().or_else(gaia_step::jobs::current) {
+            let given = pool.client()?;
+            env.push(("CARGO_MAKEFLAGS".into(), given.makeflags()));
+            client = Some(given);
         }
         for (name, value) in &env {
             push(&[&"--setenv", name, value]);
@@ -262,6 +305,10 @@ impl Sandbox {
                 .arg(&self.bwrap),
             None => Tool::new(&self.bwrap),
         };
-        Ok(tool.args(args))
+        let tool = tool.args(args);
+        Ok(match client {
+            Some(client) => tool.jobs(client),
+            None => tool,
+        })
     }
 }
