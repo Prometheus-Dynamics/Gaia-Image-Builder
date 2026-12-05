@@ -12,9 +12,12 @@ image's, in HeliOS, not rows here.
 2. [x] A web UI's static files as a component: an `[[install]]` entry that names a directory
    installs it whole (6917e8a6); the build itself is `builder = "make"` with a `[prefetch]`,
    which needed nothing new.
-3. [ ] B2 env check on a real build: the old-refused/new-passes node test landed in `1db105c4`
-   (`crates/nodes/disk/tests/all/disk.rs`) and `gaia.os.buildroot` exports
-   `bootloader/u-boot.config`; one real U-Boot build run (RK35xx) through the disk step remains.
+3. [x] B2 env check on a real build: `zero-3e-demo`'s U-Boot built from source (RK3566, the
+   rk35xx fragment) carries `ENV_IS_IN_MMC`, two 64K copies, `PARTITION_TYPE_GUID` and
+   `ENV_MMC_USE_DT`; through the disk step on the ZERO 3E layout it is accepted, and with the
+   fallback turned back on it is refused naming both raw offsets (over the loader at 0x8000 and
+   over the partition table). `a_real_rk35xx_u_boot_keeps_its_environment_in_its_partition`
+   reruns it on any built U-Boot (`GAIA_UBOOT_BUILD`). Untested on board.
 4. [ ] G4 Cubie A7A, A7S and A7Z: blocked on the device files (HeliOS `devices/families/sun60i`):
    the A7S kernel is 43,538,944 B over the 33,554,432 B bay (needs the `UBOOT_FORMAT_CUSTOM`
    lines in the fragment), and an A7A/A7Z Makefile hunk fails at fuzz 0.
@@ -48,6 +51,7 @@ product needs `fastboot boot`: an RK35xx flasher would).
   `gaia.build.rust`, for `no_std` builds.
 - [x] `mcu-firmware`, `mcu-firmware-prebuilt`: `.bin`, `.hex` and `.uf2` with no external tool.
 - [x] OTA: `ota-bundle*` recipes, `esp-flash-ota-prebuilt` (fdff9ef4) and `esp-flash-ota` for a source build, delta and verify-chain nodes.
+- [x] `esp-flash-ota-web` (37a67651): the web UI in a flash partition of its own (`gaia.web-partition`), the product's partition table, the OTA bundle over the firmware slot alone, and a report of firmware, UI and total against the flash.
 - [x] Fleets: `firmware-fleet` (with the flash manifest, fdff9ef4), `-signed`, `-ci`, `-release`,
   `-full`; `cargo-sbom`; `clip-bundle` (fdff9ef4); `firmware-composed-device`,
   `firmware-mcu-factory-ota`.

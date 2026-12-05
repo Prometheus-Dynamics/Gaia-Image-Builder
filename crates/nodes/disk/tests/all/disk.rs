@@ -680,3 +680,70 @@ fn a_disk_where_u_boot_would_save_its_environment_over_the_table_is_refused() {
     );
     run(&fixed).expect("the fallback is off, and both copies fit the partition");
 }
+
+/// A real U-Boot build's environment through the disk step: with
+/// `GAIA_UBOOT_BUILD` naming a built bootloader output (its `u-boot.config`
+/// and `u-boot-rockchip.bin`, as `gaia.os.buildroot` gives them for an
+/// RK35xx board), the ZERO 3E example board's layout (the loader at 32K
+/// outside the table, the 128K `uboot-env` partition at 16M, then the
+/// partitions) is accepted, and the same config with the raw-offset fallback
+/// turned back on (`CONFIG_ENV_MMC_USE_DT` taken out) is refused. Without the
+/// variable this test does nothing.
+#[test]
+fn a_real_rk35xx_u_boot_keeps_its_environment_in_its_partition() {
+    let Some(built) = std::env::var_os("GAIA_UBOOT_BUILD").map(PathBuf::from) else {
+        return;
+    };
+    let config = std::fs::read_to_string(built.join("u-boot.config")).expect("u-boot.config");
+    let loader = std::fs::read(built.join("u-boot-rockchip.bin")).expect("u-boot-rockchip.bin");
+    assert!(
+        config.contains("\nCONFIG_ENV_IS_IN_MMC=y\n"),
+        "the env is on MMC, so it is checked"
+    );
+    assert!(
+        config.contains("\nCONFIG_ENV_MMC_USE_DT=y\n"),
+        "the board's fragment is in"
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store_dir = dir.path().join("store");
+    let store = Store::open(&store_dir).expect("store");
+    let root = store_dir.display().to_string();
+    let mut env = partition(
+        "uboot-env",
+        "raw",
+        "3DE21764-95BD-54BD-A5C3-4ABE786F38A8",
+        Some(128 * 1024),
+        None,
+    );
+    env.offset = Some(Size(16 * MIB));
+    let parts = [
+        env,
+        partition("boot", "boot", GPT_EFI, Some(4 * MIB), None),
+        partition("data", "data", GPT_LINUX, Some(4 * MIB), None),
+    ];
+    let blobs = [blob(
+        "u-boot",
+        32 * 1024,
+        put(&store, dir.path(), "u-boot-rockchip.bin", &loader),
+    )];
+    let run = |config: &str| {
+        gaia_disk::disk_image_checked(
+            &root,
+            "zero-3e",
+            &table(TableScheme::Gpt, None),
+            &parts,
+            &blobs,
+            Some(config),
+            &Ctx::new(),
+        )
+    };
+    let image = run(&config).expect("the built U-Boot saves only inside uboot-env");
+    let bytes = bytes_of(&store, &image);
+    assert_eq!(&bytes[32 * 1024..32 * 1024 + loader.len()], &loader[..]);
+    let fallback = config.replace("\nCONFIG_ENV_MMC_USE_DT=y\n", "\n");
+    let refused = run(&fallback)
+        .expect_err("the raw fallback lands on the disk")
+        .to_string();
+    assert!(refused.contains("CONFIG_ENV_OFFSET"), "{refused}");
+    println!("refused with the fallback on: {refused}");
+}
