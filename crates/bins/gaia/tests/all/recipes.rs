@@ -1103,3 +1103,343 @@ max_bytes = 16777216
     assert_eq!(m16["chip"], "esp32s3");
     assert_eq!(m16["image"]["size_bytes"], img_16mb_a.len());
 }
+
+/// `esp-flash-ota-prebuilt` is `esp-flash-prebuilt` and more: every stage,
+/// edge, input, output, constant and setting of `esp-flash-prebuilt` is in
+/// it, so a change to the one that misses the other fails here. Only
+/// `target_triple` differs: the OTA manifest records it, so it has no default.
+#[test]
+fn esp_flash_ota_prebuilt_is_esp_flash_prebuilt_and_more() {
+    let recipes = Recipes::load_dir(repo().join("recipes")).expect("the recipes load");
+    let plain = &recipes.by_name["esp-flash-prebuilt"];
+    let ota = &recipes.by_name["esp-flash-ota-prebuilt"];
+    for (stage, node) in &plain.stages {
+        assert_eq!(ota.stages.get(stage), Some(node), "stage {stage}");
+    }
+    for connect in &plain.connects {
+        assert!(ota.connects.contains(connect), "{connect:?}");
+    }
+    for (input, ports) in &plain.inputs {
+        let have = ota.inputs.get(input).expect(input);
+        for port in ports {
+            assert!(have.contains(port), "input {input}: {port}");
+        }
+    }
+    for (output, port) in &plain.outputs {
+        assert_eq!(ota.outputs.get(output), Some(port), "output {output}");
+    }
+    for (port, value) in &plain.consts {
+        assert_eq!(ota.consts.get(port), Some(value), "const {port}");
+    }
+    for (name, parameter) in &plain.parameters {
+        let have = ota.parameters.get(name).expect(name);
+        assert_eq!(have.kind, parameter.kind, "parameter {name}");
+        if name != "target_triple" {
+            assert_eq!(have.default, parameter.default, "parameter {name}");
+        }
+        for port in &parameter.sets {
+            assert!(have.sets.contains(port), "parameter {name}: {port}");
+        }
+    }
+    assert!(ota.parameters["target_triple"].default.is_none());
+    for output in ["ota_bundle", "ota_manifest", "ota_verify"] {
+        assert!(ota.outputs.contains_key(output), "output {output}");
+    }
+}
+
+/// The path `gaia build` printed for `port`.
+fn printed_path(stdout: &str, port: &str) -> PathBuf {
+    let line = stdout
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(port))
+        .unwrap_or_else(|| panic!("no {port} line in stdout:\n{stdout}"));
+    PathBuf::from(
+        line.split_whitespace()
+            .nth(1)
+            .expect("a path after the port"),
+    )
+}
+
+/// Two boards built with `esp-flash-ota-prebuilt` and gathered by
+/// `firmware-fleet`: each board gets its merged image and a verified OTA
+/// bundle of that image, the fleet gets a flash manifest carrying the
+/// product's `flash_hints`, and two fresh stores make the same bytes.
+#[test]
+fn esp_flash_ota_prebuilt_feeds_a_fleet_with_a_flash_manifest() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    let stub = root.join("espflash");
+    write_valid_espflash_stub(&stub);
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board");
+    for (component, fill) in [("app-a", 0x13u8), ("app-b", 0x37u8)] {
+        std::fs::create_dir_all(root.join(format!("components/{component}/elf"))).expect("mkdir");
+        std::fs::write(
+            root.join(format!("components/{component}/elf/app")),
+            minimal_elf32(243, 0x4080_0000, [fill; 16]),
+        )
+        .expect("elf");
+        std::fs::write(
+            root.join(format!("components/{component}/component.toml")),
+            format!("version = 1\nname = \"{component}\"\n[sources.elf]\npath = \"elf\"\n"),
+        )
+        .expect("component");
+    }
+    std::fs::write(
+        root.join("product.toml"),
+        r#"version = 1
+name = "ota-fleet"
+
+[components]
+app-a = "components/app-a/component.toml"
+app-b = "components/app-b/component.toml"
+
+[[images]]
+name = "node_a"
+board = "boards/mcu/board.toml"
+components = ["app-a"]
+recipe = "esp-flash-ota-prebuilt"
+
+[images.settings]
+board = "node-a"
+chip = "esp32c5"
+target_triple = "riscv32imac-unknown-none-elf"
+firmware_version = "0.1.0"
+chunk_size = 64
+flash_size = "4mb"
+max_bytes = 4194304
+
+[[images]]
+name = "node_b"
+board = "boards/mcu/board.toml"
+components = ["app-b"]
+recipe = "esp-flash-ota-prebuilt"
+
+[images.settings]
+board = "node-b"
+chip = "esp32c5"
+target_triple = "riscv32imac-unknown-none-elf"
+firmware_version = "0.1.0"
+chunk_size = 64
+flash_size = "4mb"
+max_bytes = 4194304
+
+[[images]]
+name = "fleet"
+board = "boards/mcu/board.toml"
+recipe = "firmware-fleet"
+
+[images.settings]
+flash_hints = '''
+{
+  "*": { "usb_match": [{ "vid": "0x303a", "pid": "0x1001" }] },
+  "node_b": { "baud": 460800 }
+}
+'''
+"#,
+    )
+    .expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build_in = |store: &Path| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+                "--tool",
+                &format!("espflash={}", stub.display()),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .output()
+            .expect("gaia build");
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let a = build_in(&root.join("a/store"));
+    let b = build_in(&root.join("b/store"));
+    let read = |stdout: &str, port: &str| std::fs::read(printed_path(stdout, port)).expect(port);
+
+    // Each board: the merged image, and an OTA bundle of exactly that image.
+    for (image, board) in [("node_a", "node-a"), ("node_b", "node-b")] {
+        let merged = read(&a, &format!("{image}.image"));
+        assert_eq!(merged[0], 0xE9);
+        assert_eq!(merged, read(&b, &format!("{image}.image")));
+        let manifest_bytes = read(&a, &format!("{image}.ota_manifest"));
+        assert_eq!(manifest_bytes, read(&b, &format!("{image}.ota_manifest")));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).expect("ota manifest");
+        assert_eq!(manifest["format"], "gaia.ota-bundle");
+        assert_eq!(manifest["board"], board);
+        assert_eq!(manifest["target_triple"], "riscv32imac-unknown-none-elf");
+        assert_eq!(manifest["firmware_version"], "0.1.0");
+        assert_eq!(manifest["chunk_size"], 64);
+        assert_eq!(manifest["total_bytes"], merged.len());
+        assert_eq!(manifest["chunk_count"], merged.len().div_ceil(64));
+        let bundle = printed_path(&a, &format!("{image}.ota_bundle"));
+        let image_file = manifest["image_file"].as_str().expect("image_file");
+        assert_eq!(
+            std::fs::read(bundle.join(image_file)).expect("bundled image"),
+            merged
+        );
+        let verify: serde_json::Value =
+            serde_json::from_slice(&read(&a, &format!("{image}.ota_verify"))).expect("ota verify");
+        assert_eq!(verify["format"], "gaia.ota-bundle-verify");
+        assert_eq!(verify["verified"], true);
+        assert_eq!(verify["board"], board);
+    }
+    assert_ne!(read(&a, "node_a.image"), read(&a, "node_b.image"));
+
+    // The fleet: both boards in the flash manifest, with the hints, verified
+    // against the release tree that carries it.
+    let flash_bytes = read(&a, "fleet.flash_manifest");
+    assert_eq!(flash_bytes, read(&b, "fleet.flash_manifest"));
+    let flash: serde_json::Value = serde_json::from_slice(&flash_bytes).expect("flash manifest");
+    assert_eq!(flash["format"], "gaia.flash-manifest");
+    assert_eq!(flash["product"], "ota-fleet");
+    assert_eq!(flash["image_count"], 2);
+    let entries = flash["images"].as_array().expect("images");
+    let entry = |name: &str| {
+        entries
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {flash}"))
+    };
+    for name in ["node_a", "node_b"] {
+        let e = entry(name);
+        assert_eq!(e["usb_match"][0]["vid"], "0x303a", "{e}");
+        assert_eq!(e["usb_match"][0]["pid"], "0x1001", "{e}");
+        assert_eq!(
+            e["size_bytes"],
+            read(&a, &format!("{name}.image")).len(),
+            "{e}"
+        );
+    }
+    assert_eq!(entry("node_b")["baud"], 460800);
+    assert!(entry("node_a").get("baud").is_none());
+    let flash_verify: serde_json::Value =
+        serde_json::from_slice(&read(&a, "fleet.flash_verify")).expect("flash verify");
+    assert_eq!(flash_verify["format"], "gaia.flash-manifest-verify");
+    assert_eq!(flash_verify["verified"], true);
+    assert_eq!(flash_verify["image_count"], 2);
+    let release = printed_path(&a, "fleet.release");
+    assert_eq!(
+        std::fs::read(release.join("flash-manifest.json")).expect("release flash manifest"),
+        flash_bytes
+    );
+    assert_eq!(read(&a, "fleet.sha256sums"), read(&b, "fleet.sha256sums"));
+}
+
+/// `clip-bundle` packs a recorded frame stream from a component's source
+/// tree into a bundle with its manifest and verifies it; two fresh stores
+/// make the same bytes, and frames that do not fit the stated geometry stop
+/// the build.
+#[test]
+fn clip_bundle_packs_and_verifies_a_frame_stream() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\n",
+    )
+    .expect("board");
+    // Three 8x4 frames of one byte a pixel.
+    let frames: Vec<u8> = (0..96u8).collect();
+    std::fs::create_dir_all(root.join("components/clips/files/wall")).expect("mkdir");
+    std::fs::write(root.join("components/clips/files/wall/frames.bin"), &frames).expect("frames");
+    std::fs::write(
+        root.join("components/clips/component.toml"),
+        "version = 1\nname = \"clips\"\n[sources.clips]\npath = \"files\"\n",
+    )
+    .expect("component");
+    let product = |width: u32| {
+        format!(
+            "version = 1\nname = \"clip-demo\"\n[components]\nclips = \"components/clips/component.toml\"\n\n[[images]]\nname = \"clip\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"clips\"]\nrecipe = \"clip-bundle\"\n\n[images.settings]\nclip_path = \"wall/frames.bin\"\nclip_name = \"wall\"\nclip_width = {width}\nclip_height = 4\nclip_fourcc = \"R8\"\nclip_frame_count = 3\nclip_fps_x10 = 600\n"
+        )
+    };
+    std::fs::write(root.join("product.toml"), product(8)).expect("product");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+
+    let build_in = |store: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args([
+                "build",
+                "product.toml",
+                "--recipes",
+                &recipes_dir.display().to_string(),
+            ])
+            .current_dir(root)
+            .env("GAIA_STORE", store)
+            .env("PATH", "")
+            .output()
+            .expect("gaia build")
+    };
+    let built = |store: &Path| -> String {
+        let out = build_in(store);
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let a = built(&root.join("a/store"));
+    let b = built(&root.join("b/store"));
+
+    let manifest_bytes = std::fs::read(printed_path(&a, "clip.manifest")).expect("manifest");
+    assert_eq!(
+        manifest_bytes,
+        std::fs::read(printed_path(&b, "clip.manifest")).expect("manifest b")
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).expect("manifest");
+    assert_eq!(manifest["format"], "gaia.clip-bundle");
+    assert_eq!(manifest["name"], "wall");
+    assert_eq!(manifest["width"], 8);
+    assert_eq!(manifest["height"], 4);
+    assert_eq!(manifest["fourcc"], "R8");
+    assert_eq!(manifest["frame_count"], 3);
+    assert_eq!(manifest["fps_x10"], 600);
+    assert_eq!(manifest["frame_bytes"], 32);
+    assert_eq!(manifest["total_bytes"], 96);
+    assert_eq!(manifest["frames"].as_array().expect("frames").len(), 3);
+    let bundle = printed_path(&a, "clip.bundle");
+    let data_file = manifest["data_file"].as_str().expect("data_file");
+    assert_eq!(
+        std::fs::read(bundle.join(data_file)).expect("frames"),
+        frames
+    );
+    let verify: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(printed_path(&a, "clip.verify")).expect("verify"))
+            .expect("verify json");
+    assert_eq!(verify["format"], "gaia.clip-bundle-verify");
+    assert_eq!(verify["verified"], true);
+    assert_eq!(verify["name"], "wall");
+
+    // The same frames stated as 16 wide: 32 bytes a frame where 64 are needed.
+    std::fs::write(root.join("product.toml"), product(16)).expect("product");
+    let out = build_in(&root.join("c/store"));
+    assert!(!out.status.success(), "a wrong geometry must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("requires 64 bytes/frame, got 32"),
+        "{stderr}"
+    );
+}

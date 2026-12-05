@@ -1,13 +1,17 @@
 # Aggregates prior firmware images in a multi-board product into one
 # deterministic fleet manifest (`fleet-manifest.json`), Markdown summary
 # (`fleet-summary.md`), bundle integrity and budget check
-# (`bundle-verify.json`), content-addressed release tree (`release/`), and
-# standalone `SHA256SUMS` artifact ready for `gaia.sign`.
+# (`bundle-verify.json`), a flash manifest for whatever writes the images to
+# the boards (`flash-manifest.json`: each image's offset, size and digests,
+# with the product's `flash_hints`), content-addressed release tree
+# (`release/`, which carries the flash manifest and is verified against it),
+# and standalone `SHA256SUMS` artifact ready for `gaia.sign`.
 #
 # Place this image after the board firmware images (`esp-flash`,
-# `esp-flash-prebuilt`, `mcu-firmware`, or `mcu-firmware-prebuilt`) in
-# `product.toml`; `fleet.manifest` and `fleet.image` fan in every prior image
-# that emits both `manifest` and `image`, in declaration order.
+# `esp-flash-prebuilt`, `esp-flash-ota-prebuilt`, `mcu-firmware`, or
+# `mcu-firmware-prebuilt`) in `product.toml`; `fleet.manifest` and `fleet.image`
+# fan in every prior image that emits both `manifest` and `image`, in
+# declaration order.
 version = 1
 name = "firmware-fleet"
 description = "Aggregates prior firmware images' manifests and packed images into a verified fleet manifest, Markdown summary, and content-addressed release tree with SHA256SUMS."
@@ -15,11 +19,17 @@ description = "Aggregates prior firmware images' manifests and packed images int
 [stages]
 bundle = "gaia.report.firmware-bundle"
 verify = "gaia.check.firmware-bundle"
+flash_manifest = "gaia.firmware.flash-manifest"
 release = "gaia.report.firmware-release"
+flash_verify = "gaia.check.flash-manifest"
 
 [[connects]]
 from = "bundle.bundle"
 to = "verify.bundle"
+
+[[connects]]
+from = "bundle.bundle"
+to = "flash_manifest.bundle"
 
 [[connects]]
 from = "bundle.bundle"
@@ -33,17 +43,31 @@ to = "release.summary"
 from = "verify.report"
 to = "release.verify"
 
+[[connects]]
+from = "flash_manifest.manifest"
+to = "release.flash_manifest"
+
+[[connects]]
+from = "release.release"
+to = "flash_verify.tree"
+
+[[connects]]
+from = "flash_manifest.manifest"
+to = "flash_verify.manifest"
+
 [inputs]
 "fleet.manifest" = ["bundle.manifests"]
-"fleet.image" = ["verify.images", "release.images"]
+"fleet.image" = ["verify.images", "flash_manifest.images", "release.images"]
 "fleet.sbom" = ["release.sbom"]
-"fleet-names" = ["bundle.names", "verify.names", "release.names"]
+"fleet-names" = ["bundle.names", "verify.names", "flash_manifest.names", "release.names"]
 "fleet-product" = ["bundle.product"]
 
 [outputs]
 bundle = "bundle.bundle"
 summary = "bundle.summary"
 verify = "verify.report"
+flash_manifest = "flash_manifest.manifest"
+flash_verify = "flash_verify.report"
 release = "release.release"
 sha256sums = "release.sha256sums"
 
@@ -58,3 +82,9 @@ type = "int"
 default = 0
 description = "Optional fleet-wide static RAM ceiling in bytes across all images; 0 disables the check."
 sets = ["verify.max_total_ram_bytes"]
+
+[parameters.flash_hints]
+type = "string"
+default = ""
+description = "Optional JSON map of per-image (or `*` default) flash-manifest.json hints (flash_offset_hex, baud, usb_match, image_format, flash_size, flash_mode, flash_freq)."
+sets = ["flash_manifest.hints"]
