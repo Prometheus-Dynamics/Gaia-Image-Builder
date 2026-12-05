@@ -7,7 +7,8 @@ image's, in HeliOS, not rows here.
 
 ## Open, in working order
 
-1. [ ] Daedalus pin: move to the rev the coordinator sends (round 2), as a change of its own.
+1. [x] Daedalus pin: at `826cbeca` (was `fda2541a`). No source change was needed: Gaia uses
+   neither the heatmap that moved to `daedalus-client` nor anything else that changed.
 2. [ ] A component that builds a web UI's static files from a pinned git commit (a node/npm
    build for HeliOS's Atlas `dist-web` component): add what the `node` builder lacks as a
    general recipe once HeliOS names what it needs.
