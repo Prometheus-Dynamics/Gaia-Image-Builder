@@ -37,7 +37,7 @@ pub use board::{
 };
 pub use common::{
     ExtraBootFile, FileRef, ImagePlatform, Mode, RUST_DIST, RelPath, RustPiece, SizeText, Source,
-    Subdir, local_git, merge_extra_boot_files, rust_host_triple, rust_pieces,
+    Subdir, local_git, merge_extra_boot_files, rust_host_triple, rust_pieces, rust_source_pieces,
 };
 pub use component::{
     BUILD_PATHS, Build, Component, Fragment, Generate, GenerateImage, GenerateTool, Group,

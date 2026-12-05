@@ -735,8 +735,12 @@ fn rust_shape(
     let tools = named("tools")?;
     // The toolchain is a release and its stds, not one lock entry.
     let toolchain = match component.sources.get("toolchain") {
-        Some(gaia_describe::Source::Rust { version, targets }) => {
-            format!("{version} {}", targets.join(","))
+        Some(gaia_describe::Source::Rust {
+            version,
+            targets,
+            files,
+        }) => {
+            format!("{version} {} {}", targets.join(","), files.join(","))
         }
         _ => return None,
     };
@@ -1173,7 +1177,12 @@ fn rust_toolchain(
 ) -> Result<u32, Error> {
     let file = &component.file;
     let host = gaia_describe::rust_host_triple();
-    let Some(Source::Rust { version, targets }) = component.sources.get("toolchain") else {
+    let Some(Source::Rust {
+        version,
+        targets,
+        files,
+    }) = component.sources.get("toolchain")
+    else {
         // A build for the build machine (a generator's tool) needs no
         // target's std: the machine's own is always pinned, and naming its
         // triple would tie the description to one kind of build machine.
@@ -1192,6 +1201,37 @@ fn rust_toolchain(
             ),
         ));
     };
+    // A toolchain that names its own release files: every one unpacked and
+    // laid into one sysroot. Which stds are among them is theirs to say; a
+    // target with none is built with the build's `build_std`.
+    if !files.is_empty() {
+        let made = g.add(
+            "gaia.build.rust.sysroot",
+            step("toolchain"),
+            file,
+            "sources.toolchain",
+        )?;
+        for (n, piece) in gaia_describe::rust_source_pieces(version, targets, files)
+            .into_iter()
+            .enumerate()
+        {
+            let lock_name = format!("{}.toolchain.{}", component.name, piece.suffix);
+            let download = Source::Download { url: piece.url };
+            let from = source_node(g, file, "toolchain", &lock_name, &download, lock, board)?;
+            let unpack = g.add(
+                "gaia.source.archive",
+                step(&format!("toolchain.{}.unpacked", piece.suffix)),
+                file,
+                "sources.toolchain",
+            )?;
+            let out = g.first_output(from).unwrap_or("file");
+            g.edge((from, out), (unpack, "archive"));
+            g.set(unpack, "strip", Lit::Int(1));
+            let unpacked = g.first_output(unpack).unwrap_or("tree");
+            g.edge((unpack, unpacked), (made, &format!("releases{n}")));
+        }
+        return Ok(made);
+    }
     if triple != host && !targets.iter().any(|t| t == triple) {
         return Err(Error::at(
             file,

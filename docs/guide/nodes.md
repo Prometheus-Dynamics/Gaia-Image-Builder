@@ -202,6 +202,16 @@ gives.
 - takes: `store`, `group`, `package`
 - gives: `tree`, `artifacts`
 
+### `gaia.build.rust.sysroot`
+
+Lays the release files a toolchain source names itself (`files`), each
+unpacked, into one sysroot tree: every component each file lists, as the
+Rust installer would install them. A file two of them give must be the
+same bytes.
+
+- takes: `store`, `releases0…`
+- gives: `tree`
+
 ### `gaia.build.rust.toolchain`
 
 Lays the component files of an official Rust release into one sysroot
@@ -216,7 +226,9 @@ own files are left out.
 Runs `cargo vendor --locked` on the host, with the network, for the
 crates that `Cargo.lock` names. The key is that file's digest and
 cargo's version, so a source change that leaves `Cargo.lock` alone
-fetches nothing.
+fetches nothing. A toolchain with the standard library's source has that
+library's own crates beside it; they are added to the tree, so a build
+with `build_std` finds them offline.
 
 - takes: `store`, `toolchain`, `source`
 - gives: `vendor`

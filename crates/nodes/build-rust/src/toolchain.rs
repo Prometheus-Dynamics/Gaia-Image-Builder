@@ -14,6 +14,7 @@
 //! its key: a different release, or another target's std, is another build.
 
 use daedalus::prelude::*;
+use daedalus_cpu_author::FanIn;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_types::Tree;
 use std::path::Path;
@@ -59,6 +60,58 @@ pub fn build_rust_toolchain(
         dirs.push((*name, store.path(&object)));
     }
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
+        &[("out", Path::new("out"))],
+        |work| {
+            let out = work.dir().join("out");
+            std::fs::create_dir_all(&out).map_err(|e| fail(format!("{}: {e}", out.display())))?;
+            for (name, dir) in &dirs {
+                lay_out(dir, &out).map_err(|why| fail(format!("{name}: {why}")))?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(Tree {
+        object: made.outputs["out"].into(),
+        entries: Vec::new(),
+    })
+}
+
+const SYSROOT: &str = "gaia.build.rust.sysroot";
+
+/// The sysroot of a toolchain whose release files the description names
+/// itself (`[sources.toolchain]` with `files`): each of `releases` is one of
+/// them unpacked, in the Rust installer's form, and every component each
+/// lists is laid into one tree. A file two of them both give must be the
+/// same bytes.
+#[node(id = "gaia.build.rust.sysroot", inputs(store, releases), outputs(tree))]
+pub fn build_rust_sysroot(
+    store: &str,
+    releases: FanIn<'_, Tree>,
+    cx: &Ctx,
+) -> Result<Tree, StepError> {
+    let releases: Vec<Tree> = releases.iter().map(|tree| (*tree).clone()).collect();
+    sysroot_of(store, &releases, cx)
+}
+
+/// One sysroot of the unpacked release files `releases`, in their order.
+pub fn sysroot_of(store: &str, releases: &[Tree], cx: &Ctx) -> Result<Tree, StepError> {
+    let store = Store::open(store).map_err(StepError::store(SYSROOT))?;
+    let fail = |why: String| StepError::body(SYSROOT, why);
+    let mut key = KeyBuilder::new(SYSROOT, RECIPE_VERSION);
+    let mut dirs = Vec::new();
+    for (n, tree) in releases.iter().enumerate() {
+        let name = format!("release {n}");
+        let object = tree
+            .object
+            .object_ref()
+            .ok_or_else(|| fail(format!("{name} is not in the store")))?;
+        key = key.input(&name, object.digest);
+        dirs.push((name, store.path(&object)));
+    }
+    if dirs.is_empty() {
+        return Err(fail("no release file is given".into()));
+    }
+    let made = Step::new(&store, cx, SYSROOT, key.finish()).look_up_or_make(
         &[("out", Path::new("out"))],
         |work| {
             let out = work.dir().join("out");
@@ -183,6 +236,65 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// A toolchain that names its own files: one file with several
+    /// components (the compiler, cargo and the host's std together) and the
+    /// standard library's source make one sysroot, made once.
+    #[test]
+    fn named_release_files_make_one_sysroot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store_text = dir.path().join("store").display().to_string();
+        let store = Store::open(&store_text).expect("store");
+        let combined = dir.path().join("combined");
+        release(
+            &combined,
+            &[
+                ("rustc", &[("bin/rustc", "rustc")]),
+                ("cargo", &[("bin/cargo", "cargo")]),
+                (
+                    "rust-std-x86_64-unknown-linux-gnu",
+                    &[(
+                        "lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd.rlib",
+                        "std",
+                    )],
+                ),
+            ],
+        );
+        let src = dir.path().join("src");
+        release(
+            &src,
+            &[(
+                "rust-src",
+                &[("lib/rustlib/src/rust/library/core/src/lib.rs", "core")],
+            )],
+        );
+        let tree = |path: &Path| Tree {
+            object: store.put_tree(path).expect("put").into(),
+            entries: Vec::new(),
+        };
+        let releases = [tree(&combined), tree(&src)];
+        let made = sysroot_of(&store_text, &releases, &Ctx::new()).expect("a sysroot");
+        let at = made.object.path_in(&store).expect("stored");
+        assert_eq!(
+            files(&at),
+            [
+                "bin/cargo",
+                "bin/rustc",
+                "lib/rustlib/src/rust/library/core/src/lib.rs",
+                "lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd.rlib",
+            ]
+        );
+        // The same files again: the same sysroot. Without the source: another.
+        let again = sysroot_of(&store_text, &releases, &Ctx::new()).expect("again");
+        assert_eq!(again.object, made.object);
+        let less = sysroot_of(&store_text, &releases[..1], &Ctx::new()).expect("one file");
+        assert_ne!(less.object, made.object);
+        let why = sysroot_of(&store_text, &[], &Ctx::new()).expect_err("no file");
+        assert!(
+            why.to_string().contains("no release file is given"),
+            "{why}"
+        );
     }
 
     #[test]

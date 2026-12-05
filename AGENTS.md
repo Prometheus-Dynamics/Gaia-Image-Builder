@@ -52,6 +52,10 @@ Read the docs named here before changing any of it; they are the reference, not 
   declaring file), or a clone named for a remote URL with `--git-local URL=PATH` or the user
   config's `[git.local]`, asked before the remote. The lock records only the commit and the URL as
   described ([`docs/git-sources.md`](docs/git-sources.md)).
+- A Rust build's toolchain is the component's `[sources.toolchain]`: an official release
+  (`rust`, `targets`), or the release files of one that is not (`rust`, `files`), such as a
+  chip vendor's. A target with no prebuilt standard library is built with `build_std`
+  ([`docs/guide/descriptions.md`](docs/guide/descriptions.md)).
 - MCU firmware is an image like any other: a board with `os = "none"`, a component that is a
   firmware ELF (built by the `rust` builder or taken prebuilt from a source tree), and a firmware
   recipe (`esp-flash*`, `mcu-firmware*`, `ota-bundle*`). A `firmware-fleet*` image gathers the

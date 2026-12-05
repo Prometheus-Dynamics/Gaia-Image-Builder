@@ -9,9 +9,9 @@ image's, in HeliOS, not rows here.
 
 1. [x] Daedalus pin: at `826cbeca` (was `fda2541a`). No source change was needed: Gaia uses
    neither the heatmap that moved to `daedalus-client` nor anything else that changed.
-2. [ ] A component that builds a web UI's static files from a pinned git commit (a node/npm
-   build for HeliOS's Atlas `dist-web` component): add what the `node` builder lacks as a
-   general recipe once HeliOS names what it needs.
+2. [x] A web UI's static files as a component: an `[[install]]` entry that names a directory
+   installs it whole (6917e8a6); the build itself is `builder = "make"` with a `[prefetch]`,
+   which needed nothing new.
 3. [ ] B2 env check on a real build: the old-refused/new-passes node test landed in `1db105c4`
    (`crates/nodes/disk/tests/all/disk.rs`) and `gaia.os.buildroot` exports
    `bootloader/u-boot.config`; one real U-Boot build run (RK35xx) through the disk step remains.

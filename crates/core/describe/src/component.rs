@@ -824,8 +824,17 @@ impl Component {
                     dockerfile, digest, ..
                 } => format!("dockerfile\0{}\0{digest}", rel(dockerfile)),
                 Source::Path { path } => format!("path\0{}", rel(path)),
-                Source::Rust { version, targets } => {
+                // An official release is described as it always was; named
+                // files are added only when there are any.
+                Source::Rust {
+                    version,
+                    targets,
+                    files,
+                } if files.is_empty() => {
                     format!("rust\0{version}\0{}", targets.join(","))
+                }
+                Source::Rust { version, files, .. } => {
+                    format!("rust\0{version}\0files\0{}", files.join("\0"))
                 }
             };
             text.push_str(&format!("source\0{name}\0{described}\n"));

@@ -12,6 +12,12 @@
 //! `.cargo-config.toml`: the source replacement cargo prints, with the
 //! tree's place inside the build sandbox. `gaia.build.rust` uses that file,
 //! so git dependencies are replaced as well as crates.io's.
+//!
+//! A toolchain that has the standard library's source (`rust-src`) has the
+//! crates that library itself needs beside it, `library/vendor`. They are
+//! added to the tree, so a build with `build_std` finds them offline: cargo
+//! resolves the library's own workspace through the same source
+//! replacement. The key then takes the library's `Cargo.lock` as well.
 
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store, Stream, Tool};
@@ -26,6 +32,14 @@ const NAME: &str = "gaia.build.rust.vendor";
 pub(crate) const CONFIG: &str = ".cargo-config.toml";
 /// What the directory's place is written as before it is known.
 const PLACE: &str = "@vendor@";
+/// In a sysroot with the standard library's source: the crates that library
+/// needs, one directory each as `cargo vendor --versioned-dirs` names them,
+/// and the lock file that pins them.
+const STD_CRATES: &str = "lib/rustlib/src/rust/library/vendor";
+const STD_LOCK: &str = "lib/rustlib/src/rust/library/Cargo.lock";
+/// The source replacement `cargo vendor` prints, for a tree it printed none
+/// for (a workspace with no dependencies) that has the library's crates.
+const REPLACEMENT: &str = "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"@vendor@\"\n";
 
 /// The crates `source`'s `Cargo.lock` names, fetched by the cargo of
 /// `toolchain` (a stored sysroot: `gaia.build.rust.toolchain`'s).
@@ -64,10 +78,19 @@ pub fn vendor(store: &str, toolchain: Tree, source: Tree, cx: &Ctx) -> Result<Tr
         .output()
         .map_err(|e| fail(format!("cargo -V: {e}")))?;
     let lock_digest = file_digest(&lock).map_err(|e| fail(format!("Cargo.lock: {e}")))?;
-    let key = KeyBuilder::new(NAME, 1)
+    let mut key = KeyBuilder::new(NAME, 1)
         .config("cargo", String::from_utf8_lossy(&version.stdout).trim())
-        .input("Cargo.lock", lock_digest)
-        .finish();
+        .input("Cargo.lock", lock_digest);
+    // The standard library's crates, when the toolchain has them: a
+    // toolchain without them has the key it had.
+    let std_crates = toolchain.join(STD_CRATES);
+    let std_crates = std_crates.is_dir().then_some(std_crates);
+    if std_crates.is_some() {
+        let std_lock = file_digest(&toolchain.join(STD_LOCK))
+            .map_err(|e| fail(format!("the standard library's Cargo.lock: {e}")))?;
+        key = key.input("the standard library's Cargo.lock", std_lock);
+    }
+    let key = key.finish();
     let made = Step::new(&store, cx, NAME, key).look_up_or_make(
         &[("vendor", Path::new("vendor"))],
         |work| {
@@ -98,7 +121,13 @@ pub fn vendor(store: &str, toolchain: Tree, source: Tree, cx: &Ctx) -> Result<Tr
             // A workspace with no dependencies vendors nothing.
             std::fs::create_dir_all(&out).map_err(|e| fail(e.to_string()))?;
             let printed = printed.lock().map(|text| text.clone()).unwrap_or_default();
-            let config = config_for(&printed, &out);
+            let mut config = config_for(&printed, &out);
+            if let Some(std_crates) = &std_crates {
+                add_crates(std_crates, &out).map_err(fail)?;
+                if config.trim().is_empty() {
+                    config = REPLACEMENT.to_string();
+                }
+            }
             std::fs::write(out.join(CONFIG), config).map_err(|e| fail(e.to_string()))?;
             std::fs::remove_dir_all(&home).map_err(|e| fail(e.to_string()))
         },
@@ -107,6 +136,40 @@ pub fn vendor(store: &str, toolchain: Tree, source: Tree, cx: &Ctx) -> Result<Tr
         object: made.outputs["vendor"].into(),
         entries: Vec::new(),
     })
+}
+
+/// Adds each crate directory of `from` to the vendored tree `out`. One
+/// `out` already has under the same name is the same crate at the same
+/// version (the name is `<crate>-<version>`), and is left as it is.
+fn add_crates(from: &Path, out: &Path) -> Result<(), String> {
+    let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let mut entries: Vec<_> = std::fs::read_dir(from)
+        .map_err(|e| io(from, e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| io(from, e))?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let (src, dst) = (entry.path(), out.join(entry.file_name()));
+        if src.is_dir() && !dst.exists() {
+            copy_dir(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    std::fs::create_dir_all(to).map_err(|e| io(to, e))?;
+    for entry in std::fs::read_dir(from).map_err(|e| io(from, e))? {
+        let entry = entry.map_err(|e| io(from, e))?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type().map_err(|e| io(&src, e))?.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else {
+            gaia_store::copy_file(&src, &dst).map_err(|e| io(&src, e))?;
+        }
+    }
+    Ok(())
 }
 
 /// What `cargo vendor` printed, with the directory it wrote to as `@vendor@`.
@@ -137,5 +200,32 @@ mod tests {
         assert!(used.contains("directory = \"/vendor\""), "{used}");
         assert!(used.contains("[source.crates-io]"));
         assert_eq!(config_in(Path::new("/nonexistent"), "/vendor"), None);
+    }
+
+    /// The standard library's crates are added beside the source's own; one
+    /// the source already vendored at that version is kept as it is.
+    #[test]
+    fn the_standard_librarys_crates_are_added_and_one_already_there_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        write("std/cfg-if-1.0.4/Cargo.toml", "std's");
+        write("std/hashbrown-0.16.1/src/lib.rs", "hashbrown");
+        write("std/hashbrown-0.16.1/.cargo-checksum.json", "{}");
+        write("out/cfg-if-1.0.4/Cargo.toml", "the source's");
+        write("out/.cargo-config.toml", "config");
+        add_crates(&dir.path().join("std"), &dir.path().join("out")).expect("added");
+        let read = |path: &str| std::fs::read_to_string(dir.path().join(path)).expect(path);
+        assert_eq!(read("out/cfg-if-1.0.4/Cargo.toml"), "the source's");
+        assert_eq!(read("out/hashbrown-0.16.1/src/lib.rs"), "hashbrown");
+        assert_eq!(read("out/hashbrown-0.16.1/.cargo-checksum.json"), "{}");
+        let used = config_in(dir.path(), "/vendor");
+        assert_eq!(used, None);
+        std::fs::write(dir.path().join(CONFIG), REPLACEMENT).expect("write");
+        let used = config_in(dir.path(), "/vendor").expect("a config");
+        assert!(used.contains("directory = \"/vendor\""), "{used}");
     }
 }

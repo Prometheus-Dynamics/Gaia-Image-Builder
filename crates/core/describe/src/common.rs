@@ -220,6 +220,13 @@ impl Subdir {
 /// [`RustPiece`]), each pinned in the lock by its digest. A Rust build takes
 /// its toolchain from the component's source named `toolchain`, never from
 /// the build machine.
+///
+/// A toolchain that is not an official release (a vendor's, such as
+/// Espressif's for its Xtensa chips) names its release files itself,
+/// `files = ["https://.../rust-1.97.0.0-{host}.tar.xz", ...]`: each in the
+/// Rust installer's form, as the official ones are, and `{host}` the build
+/// machine's triple. They are then the whole toolchain: `targets` is not
+/// given, and `rust` is the release's name as its publisher writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SourceText")]
 pub enum Source {
@@ -258,6 +265,9 @@ pub enum Source {
         version: String,
         /// Sorted, no repeats.
         targets: Vec<String>,
+        /// The release files of a toolchain that is not an official
+        /// release, as written; empty for an official one.
+        files: Vec<String>,
     },
 }
 
@@ -299,6 +309,66 @@ pub fn rust_pieces(version: &str, targets: &[String]) -> Vec<RustPiece> {
         pieces.push(piece(format!("std.{triple}"), "rust-std", triple));
     }
     pieces
+}
+
+/// The release files of a rust source: the official ones of `version` with
+/// the std of each of `targets`, or `files` when the source names its own
+/// (`{host}` in a URL is the build machine's triple). The lock names each
+/// `<source>.<suffix>`: for named files, `file0`, `file1`, in their order.
+pub fn rust_source_pieces(version: &str, targets: &[String], files: &[String]) -> Vec<RustPiece> {
+    if files.is_empty() {
+        return rust_pieces(version, targets);
+    }
+    let host = rust_host_triple();
+    files
+        .iter()
+        .enumerate()
+        .map(|(n, url)| RustPiece {
+            suffix: format!("file{n}"),
+            url: url.replace(RUST_HOST_TOKEN, &host),
+        })
+        .collect()
+}
+
+/// In a rust source's `files`: the build machine's triple.
+pub const RUST_HOST_TOKEN: &str = "{host}";
+
+/// A release's name when the source names its own files: numbers with dots
+/// between them, three or more (`1.97.0.0`).
+fn rust_release_name(text: &str) -> Result<(), String> {
+    let parts: Vec<&str> = text.split('.').collect();
+    let numbers = parts.len() >= 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if numbers {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{text}` is not a release's name: write its numbers, `1.97.0.0`"
+        ))
+    }
+}
+
+/// One of a rust source's `files`: an http(s) URL of a tar archive, with no
+/// `{...}` in it but `{host}`.
+fn rust_file(url: &str) -> Result<(), String> {
+    let plain = url.replace(RUST_HOST_TOKEN, "");
+    let scheme = url.starts_with("https://") || url.starts_with("http://");
+    let archive = [".tar.xz", ".tar.gz", ".tar.zst", ".tar.bz2", ".tar"]
+        .iter()
+        .any(|end| url.ends_with(end));
+    if !scheme || plain.contains(['{', '}']) || plain.contains(char::is_whitespace) {
+        return Err(format!(
+            "`{url}` is not a release file's URL: http(s), and `{{host}}` where the build machine's triple is"
+        ));
+    }
+    if !archive {
+        return Err(format!(
+            "`{url}` is not a tar archive: a release file is one, as the Rust installer packs it"
+        ));
+    }
+    Ok(())
 }
 
 /// A Rust version as the releases name it: three numbers, `1.99.0`.
@@ -360,6 +430,7 @@ struct SourceText {
     objects: Option<bool>,
     rust: Option<String>,
     targets: Option<Vec<String>>,
+    files: Option<Vec<String>>,
 }
 
 /// An `image` as written: a reference, or a Dockerfile to build.
@@ -420,7 +491,29 @@ impl TryFrom<SourceText> for Source {
                 return Err("only one of `git`, `download`, `image`, `path` and `rust`".into());
             }
             if has_ref || has_platform || has_subdir || has_objects {
-                return Err("a rust source has only `rust` and `targets`".into());
+                return Err(
+                    "a rust source has only `rust` and `targets`, or `rust` and `files`".into(),
+                );
+            }
+            if let Some(files) = text.files {
+                if has_targets {
+                    return Err("a rust source with `files` takes no `targets`: the files are the whole toolchain, and a target with no std among them is built with the build's `build_std`".into());
+                }
+                if files.is_empty() {
+                    return Err("`files` names no release file".into());
+                }
+                rust_release_name(&version)?;
+                for (n, url) in files.iter().enumerate() {
+                    rust_file(url)?;
+                    if files[..n].contains(url) {
+                        return Err(format!("`files` names {url} twice"));
+                    }
+                }
+                return Ok(Self::Rust {
+                    version,
+                    targets: Vec::new(),
+                    files,
+                });
             }
             rust_version(&version)?;
             let mut targets = text.targets.ok_or(
@@ -431,10 +524,17 @@ impl TryFrom<SourceText> for Source {
             }
             targets.sort();
             targets.dedup();
-            return Ok(Self::Rust { version, targets });
+            return Ok(Self::Rust {
+                version,
+                targets,
+                files: Vec::new(),
+            });
         }
         if has_targets {
             return Err("only a rust source has `targets`".into());
+        }
+        if text.files.is_some() {
+            return Err("only a rust source has `files`".into());
         }
         let source = match (text.git, text.download, text.image, text.path) {
             (Some(url), None, None, None) => Self::Git {
@@ -486,7 +586,11 @@ impl Source {
     /// `<name>.<piece>` (`orion.toolchain.std.aarch64-unknown-linux-musl`).
     pub fn wants(&self, name: &str) -> Vec<(String, Want)> {
         match self {
-            Self::Rust { version, targets } => rust_pieces(version, targets)
+            Self::Rust {
+                version,
+                targets,
+                files,
+            } => rust_source_pieces(version, targets, files)
                 .into_iter()
                 .map(|piece| {
                     (

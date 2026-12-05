@@ -144,9 +144,32 @@ A source is one of:
 | `download` | a file at a URL |
 | `image`, `platform` | a container image, by reference ([../dockerfile-images.md](../dockerfile-images.md)) |
 | `rust`, `targets` | an official Rust release, with the standard library of each target |
+| `rust`, `files` | a Rust toolchain that is not an official release, by its release files (below) |
 
 `gaia lock` resolves each to what it is now (a digest, a commit) and
 pins it ([lock.md](lock.md)).
+
+A vendor's Rust (Espressif's, for its Xtensa chips, which the official
+releases have no compiler for) is a `toolchain` source that names its
+release files, each a tar archive in the Rust installer's form:
+
+```toml
+[sources.toolchain]
+rust = "1.97.0.0"
+files = [
+  "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-1.97.0.0-{host}.tar.xz",
+  "https://github.com/esp-rs/rust-build/releases/download/v1.97.0.0/rust-src-1.97.0.0.tar.xz",
+]
+```
+
+`{host}` is the build machine's triple. The files are the whole
+toolchain, laid into one sysroot, and the lock pins each as
+`<component>.toolchain.file0`, `file1`, in their order. `targets` is not
+written: a target none of the files has a standard library for is built
+with the build's `build_std = "core,alloc"`, which needs the file with the
+library's source (`rust-src`). A linker the toolchain does not bring is a
+`[sources.tools]` download, on the build's `PATH`, with the build's
+`linker = "none"` to leave the target's own linker name.
 
 An `[[install]]` entry's `from` is a path in the build's output, or
 `{ file = ... }` beside the component file, or `{ source = ..., path = ... }`

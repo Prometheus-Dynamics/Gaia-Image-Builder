@@ -1593,3 +1593,102 @@ max_bytes = 4194304
         serde_json::from_slice(&read("built.ota_verify")).expect("ota verify");
     assert_eq!(verify["verified"], true);
 }
+
+/// A toolchain that is not an official release names its own release files
+/// (a vendor's Rust for a target the official one has not, with the standard
+/// library's source for `build_std`): the lock holds each file, and the plan
+/// unpacks each and lays them into one sysroot the build takes. Nothing
+/// official is asked for.
+#[test]
+fn a_toolchain_that_names_its_files_plans_one_sysroot_of_them() {
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let write = crate::prefetch::write;
+
+    let triple = "xtensa-esp32s3-none-elf";
+    write(
+        &root.join("boards/mcu/board.toml"),
+        &format!(
+            "version = 1\nname = \"mcu\"\n[target]\narch = \"xtensa\"\nos = \"none\"\ntriple = \"{triple}\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n"
+        ),
+    );
+    let base = "https://example.org/rust/v1.97.0.0";
+    std::fs::create_dir_all(root.join("components/fw/src")).expect("mkdir");
+    write(
+        &root.join("components/fw/component.toml"),
+        &format!(
+            "version = 1\nname = \"fw\"\n\n[sources.src]\npath = \"src\"\n\n[sources.root]\nimage = \"{IMAGE}\"\nplatform = \"host\"\n\n[sources.toolchain]\nrust = \"1.97.0.0\"\nfiles = [\"{base}/rust-1.97.0.0-{{host}}.tar.xz\", \"{base}/rust-src-1.97.0.0.tar.xz\"]\n\n[build]\nbuilder = \"rust\"\nsource = \"src\"\n[build.settings]\npackage = \"fw\"\nlinker = \"none\"\nicf = \"none\"\nstrip = \"none\"\nbuild_std = \"core,alloc\"\nignore_rust_version = true\n"
+        ),
+    );
+    write(
+        &root.join("product.toml"),
+        "version = 1\nname = \"mcu-vendor-rust\"\n[components]\nfw = \"components/fw/component.toml\"\n\n[[images]]\nname = \"fw\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"fw\"]\nrecipe = \"esp-flash\"\n\n[images.settings]\nchip = \"esp32s3\"\nflash_size = \"16mb\"\nmax_bytes = 4194304\n",
+    );
+    let host = gaia_describe::rust_host_triple();
+    let lock = |files: &[&str]| {
+        let entries: String = files
+            .iter()
+            .enumerate()
+            .map(|(n, url)| {
+                format!(
+                    "[source.\"fw.toolchain.file{n}\"]\nkind = \"download\"\nurl = \"{url}\"\ndigest = \"sha256:{:064x}\"\n",
+                    n + 1
+                )
+            })
+            .collect();
+        write(
+            &root.join("gaia.lock"),
+            &format!(
+                "version = 1\n\n[source.\"fw.root\"]\nkind = \"image\"\nreference = \"{IMAGE}\"\ndigest = \"{IMAGE_DIGEST}\"\n{entries}"
+            ),
+        );
+    };
+    let plan = || {
+        let mut args = vec![
+            "plan".to_string(),
+            "product.toml".to_string(),
+            "--recipes".to_string(),
+            recipes_dir.display().to_string(),
+        ];
+        for (tool, path) in TOOLS {
+            args.push("--tool".into());
+            args.push(format!("{tool}={path}"));
+        }
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(&args)
+            .current_dir(root)
+            .env("GAIA_STORE", root.join("store"))
+            .output()
+            .expect("gaia plan")
+    };
+
+    // The lock holds the files as written, `{host}` as this machine's triple.
+    let combined = format!("{base}/rust-1.97.0.0-{host}.tar.xz");
+    let source = format!("{base}/rust-src-1.97.0.0.tar.xz");
+    lock(&[&combined, &source]);
+    let out = plan();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for line in [
+        "fw.toolchain.file0.unpacked.tree -> fw.toolchain.releases0",
+        "fw.toolchain.file1.unpacked.tree -> fw.toolchain.releases1",
+        "fw.toolchain.tree -> fw.build.toolchain",
+    ] {
+        assert!(text.contains(line), "no `{line}` in:\n{text}");
+    }
+    assert!(text.contains("gaia.build.rust.sysroot"), "{text}");
+    assert!(!text.contains("gaia.build.rust.toolchain"), "{text}");
+    assert!(!text.contains("static.rust-lang.org"), "{text}");
+
+    // A lock without the second file: refused, by the file's name.
+    lock(&[&combined]);
+    let out = plan();
+    assert!(!out.status.success());
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("fw.toolchain.file1"), "{why}");
+}

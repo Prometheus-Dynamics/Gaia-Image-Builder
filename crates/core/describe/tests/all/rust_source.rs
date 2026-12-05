@@ -28,6 +28,7 @@ fn a_release_wants_rustc_cargo_and_the_std_of_each_target_and_the_host() {
                 "aarch64-unknown-linux-musl".into(),
                 "riscv64gc-unknown-linux-musl".into()
             ],
+            files: Vec::new(),
         }
     );
     let host = rust_host_triple();
@@ -161,4 +162,82 @@ fn a_rust_source_is_only_a_components_toolchain() {
     );
     let error = gaia_describe::Product::read(&path).expect_err("a product's");
     assert_eq!(error.key, "sources.toolchain", "{error}");
+}
+
+/// A toolchain that is not an official release names its own files: they
+/// are what the lock holds, in their order, with `{host}` as this machine's
+/// triple, and nothing official is asked for.
+#[test]
+fn a_source_that_names_its_files_wants_those_files() {
+    let base = "https://example.org/rust/v1.97.0.0";
+    let component = read(&format!(
+        "rust = \"1.97.0.0\"\nfiles = [\"{base}/rust-1.97.0.0-{{host}}.tar.xz\", \"{base}/rust-src-1.97.0.0.tar.xz\"]\n"
+    ))
+    .expect("reads");
+    let host = rust_host_triple();
+    let wants: Vec<(String, String)> = component.sources["toolchain"]
+        .wants("c.toolchain")
+        .into_iter()
+        .map(|(name, want)| match want {
+            Want::Download { url } => (name, url),
+            other => panic!("{name}: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        wants,
+        [
+            (
+                "c.toolchain.file0".to_string(),
+                format!("{base}/rust-1.97.0.0-{host}.tar.xz")
+            ),
+            (
+                "c.toolchain.file1".to_string(),
+                format!("{base}/rust-src-1.97.0.0.tar.xz")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_source_that_names_its_files_is_checked_at_its_key() {
+    let file = "https://example.org/rust-1.97.0.0-{host}.tar.xz";
+    for (text, why) in [
+        (
+            format!("rust = \"1.97.0.0\"\nfiles = [\"{file}\"]\ntargets = []\n"),
+            "takes no `targets`",
+        ),
+        (
+            "rust = \"1.97.0.0\"\nfiles = []\n".to_string(),
+            "names no release file",
+        ),
+        (
+            format!("rust = \"esp\"\nfiles = [\"{file}\"]\n"),
+            "is not a release's name",
+        ),
+        (
+            "rust = \"1.97.0.0\"\nfiles = [\"ftp://example.org/rust.tar.xz\"]\n".to_string(),
+            "is not a release file's URL",
+        ),
+        (
+            "rust = \"1.97.0.0\"\nfiles = [\"https://example.org/rust-{target}.tar.xz\"]\n"
+                .to_string(),
+            "is not a release file's URL",
+        ),
+        (
+            "rust = \"1.97.0.0\"\nfiles = [\"https://example.org/rust.zip\"]\n".to_string(),
+            "is not a tar archive",
+        ),
+        (
+            format!("rust = \"1.97.0.0\"\nfiles = [\"{file}\", \"{file}\"]\n"),
+            "twice",
+        ),
+        (
+            "git = \"https://example.org/a.git\"\nref = \"main\"\nfiles = []\n".to_string(),
+            "only a rust source has `files`",
+        ),
+    ] {
+        let error = read(&text).expect_err(why).to_string();
+        assert!(error.contains("sources.toolchain"), "{error}");
+        assert!(error.contains(why), "{text}: {error}");
+    }
 }

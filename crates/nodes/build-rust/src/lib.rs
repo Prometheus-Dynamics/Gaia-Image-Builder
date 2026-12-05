@@ -33,7 +33,7 @@ mod toolchain;
 mod vendor;
 pub mod warm;
 
-pub use toolchain::lay_out;
+pub use toolchain::{lay_out, sysroot_of};
 pub use vendor::vendor;
 
 use daedalus::prelude::*;
@@ -757,11 +757,12 @@ fn collect(profile: &Path, out: &Path) -> Result<(), StepError> {
 }
 
 /// The node, for a registry.
-pub const NODES: [&NodeRecord; 4] = [
+pub const NODES: [&NodeRecord; 5] = [
     &BUILD_RUST_NODE,
     &vendor::VENDOR_NODE,
     &split::BUILD_RUST_PART_NODE,
     &toolchain::BUILD_RUST_TOOLCHAIN_NODE,
+    &toolchain::BUILD_RUST_SYSROOT_NODE,
 ];
 
 #[cfg(test)]
