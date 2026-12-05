@@ -91,6 +91,7 @@ mod sbom;
 mod sbom_diff;
 mod soak_summary;
 mod web_bundle;
+mod web_partition;
 
 pub use bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, FirmwareBundle, FleetImageEntry, FleetTotals, bundle_manifests,
@@ -627,6 +628,11 @@ pub use web_bundle::{
     strong_etag_from_sha256, validate_web_bundle_manifest, verify_web_bundle_bytes,
     verify_web_bundle_dir,
 };
+pub use web_partition::{
+    WEB_PARTITION_ENTRY_LEN, WEB_PARTITION_GZIP, WEB_PARTITION_HEADER_LEN, WEB_PARTITION_IMMUTABLE,
+    WEB_PARTITION_MAGIC, WEB_PARTITION_NO_FALLBACK, WebPartitionEntry, firmware_web_partition,
+    read_web_partition, render_web_partition,
+};
 
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -660,7 +666,7 @@ pub fn report_build(
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 122] = [
+pub const NODES: [&NodeRecord; 123] = [
     &REPORT_BUILD_NODE,
     &firmware::REPORT_FIRMWARE_NODE,
     &firmware_sbom::FIRMWARE_SBOM_NODE,
@@ -783,6 +789,7 @@ pub const NODES: [&NodeRecord; 122] = [
     &soak_summary::FIRMWARE_SOAK_SUMMARY_NODE,
     &web_bundle::FIRMWARE_WEB_BUNDLE_NODE,
     &web_bundle::CHECK_WEB_BUNDLE_NODE,
+    &web_partition::FIRMWARE_WEB_PARTITION_NODE,
 ];
 
 /// [`report_build`] on a slice of layers, for a caller that has them in hand.

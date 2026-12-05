@@ -10,6 +10,7 @@ pub mod boot_health_pack;
 pub mod convert;
 pub mod elf_repro;
 pub mod esp_merged;
+pub mod flash_fill;
 pub mod flash_image_compose;
 pub mod image_compose;
 pub mod image_inspect;
@@ -156,13 +157,14 @@ const UF2_FILE: &str = "firmware.uf2";
 const SREC_FILE: &str = "firmware.srec";
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 29] = [
+pub const NODES: [&NodeRecord; 30] = [
     &FIRMWARE_ELF_IMAGE_NODE,
     &verify::CHECK_FIRMWARE_IMAGE_NODE,
     &boot_health_pack::FIRMWARE_BOOT_HEALTH_PACK_NODE,
     &boot_health_pack::CHECK_BOOT_HEALTH_PACK_NODE,
     &elf_repro::CHECK_ELF_REPRO_NODE,
     &esp_merged::CHECK_ESP_MERGED_NODE,
+    &flash_fill::FIRMWARE_FLASH_FILL_NODE,
     &flash_image_compose::FIRMWARE_FLASH_IMAGE_COMPOSE_NODE,
     &flash_image_compose::CHECK_FLASH_IMAGE_COMPOSE_NODE,
     &image_compose::FIRMWARE_IMAGE_COMPOSE_NODE,

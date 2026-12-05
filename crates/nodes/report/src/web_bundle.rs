@@ -30,7 +30,7 @@ use std::path::{Component, Path};
 
 const MAKE_NAME: &str = "gaia.firmware.web-bundle";
 const CHECK_NAME: &str = "gaia.check.web-bundle";
-const RECIPE_VERSION: u32 = 4;
+const RECIPE_VERSION: u32 = 5;
 const BUNDLE_DIR: &str = "web-bundle";
 const ASSETS_FILE: &str = "assets.bin";
 const MANIFEST_FILE: &str = "web-bundle.json";
@@ -59,9 +59,10 @@ pub fn is_immutable_route(route: &str) -> bool {
 pub struct WebBundleOptions {
     /// Maximum packed `assets.bin` size in bytes (`0` disables the budget cap).
     pub max_total_bytes: u64,
-    /// When `true`, if both `<file>` and `<file>.gz` exist, pack only `<file>.gz`
-    /// under route `/<file>` with `content_encoding = Some("gzip")` and skip raw
-    /// `<file>` and redundant `<file>.br` twins.
+    /// When `true`, every `<file>.gz` is packed under route `/<file>` with
+    /// `content_encoding = Some("gzip")`, whether the raw `<file>` is beside
+    /// it (then skipped) or not (a tree compressed per file); redundant
+    /// `<file>.br` twins are skipped.
     pub prefer_gzip: bool,
     /// Optional SPA fallback route (`None` or `Some("")` auto-selects `"/index.html"`
     /// when present; `Some("none")` disables; explicit `Some("/...")` requires
@@ -516,8 +517,12 @@ pub fn build_web_bundle_with_options(
 
     for rel in &files {
         if opts.prefer_gzip {
+            // `<file>.gz` is `<file>` sent gzip-encoded, whether or not the
+            // raw file is beside it: a tree compressed per file has the
+            // `.gz` alone.
             if let Some(base) = rel.strip_suffix(".gz")
-                && file_set.contains(base)
+                && !base.is_empty()
+                && !base.ends_with('/')
             {
                 selected.push((format!("/{base}"), rel.clone(), Some("gzip")));
                 continue;

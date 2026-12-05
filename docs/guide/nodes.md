@@ -1282,8 +1282,24 @@ Deterministic MCU/firmware packaging, signing, budget/repro analysis, fleet poli
 
 ### `gaia.firmware.espflash`
 
-- takes: `store`, `espflash`, `tree`, `elf`, `chip`, `flash_size`, `flash_mode`, `flash_freq`, `xtal_freq`, `min_chip_rev`, `skip_padding`, `ignore_app_descriptor`, `bootloader`, `partition_table`, `partition_table_offset`, `max_bytes`
+`table` is a partition table another step made (`gaia.firmware.partition-plan`'s
+`bin` or `csv`), in place of `partition_table`, a path in the tree.
+
+- takes: `store`, `espflash`, `tree`, `elf`, `chip`, `flash_size`, `flash_mode`, `flash_freq`, `xtal_freq`, `min_chip_rev`, `skip_padding`, `ignore_app_descriptor`, `bootloader`, `partition_table`, `table`, `partition_table_offset`, `max_bytes`
 - gives: `image`
+
+### `gaia.firmware.flash-fill`
+
+Writes data payloads (`data_names`, in order with `data_payloads`) into
+their partitions of a merged image espflash packed with the plan's table,
+refusing one larger than its partition or over bytes the image holds, and
+cuts out the firmware's slot (`app`, what an OTA update writes). `report`
+(`gaia.flash-fill` v1) and `summary` give the firmware, each payload, the
+bytes before them, the bytes used, the layout's end and the image against
+the flash.
+
+- takes: `store`, `image`, `plan`, `app_partition`, `data_names`, `flash_size_bytes`, `data_payloads0…`
+- gives: `image`, `app`, `report`, `summary`
 
 ### `gaia.firmware.flash-image-compose`
 
@@ -1409,6 +1425,18 @@ Deterministic MCU/firmware packaging, signing, budget/repro analysis, fleet poli
 
 - takes: `store`, `assets`, `subdir`, `max_total_bytes`, `prefer_gzip`, `spa_fallback`
 - gives: `bundle`, `assets_bin`, `manifest`, `index_rs`
+
+### `gaia.firmware.web-partition`
+
+A checked web bundle as a flash partition's contents
+(`gaia.web-partition` v1): a 64-byte header (`GAIAWEB1`, the entry count,
+the body's length and SHA-256, the SPA fallback's index), then a table of
+32-byte entries sorted by route (route, MIME type, data offset and length,
+CRC-32C, gzip and immutable flags), the strings, and the files. A firmware
+serves from it without being built with it.
+
+- takes: `store`, `bundle`
+- gives: `image`
 
 ### `gaia.report.bench-compare`
 

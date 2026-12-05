@@ -400,6 +400,7 @@ fn tool_version(espflash: &str) -> Result<String, String> {
         ignore_app_descriptor,
         bootloader,
         partition_table,
+        table,
         partition_table_offset,
         max_bytes
     ),
@@ -421,6 +422,7 @@ pub fn firmware_espflash(
     ignore_app_descriptor: bool,
     bootloader: &str,
     partition_table: &str,
+    table: Option<&Artifact>,
     partition_table_offset: &str,
     max_bytes: u64,
     cx: &Ctx,
@@ -447,8 +449,22 @@ pub fn firmware_espflash(
     let (elf_rel, elf_path) = resolve_elf(&tree_dir, elf).map_err(fail)?;
     let bootloader_file =
         resolve_optional_file(&tree_dir, "bootloader", bootloader).map_err(fail)?;
-    let partition_table_file =
+    let mut partition_table_file =
         resolve_optional_file(&tree_dir, "partition_table", partition_table).map_err(fail)?;
+    // A table made by another step (`gaia.firmware.partition-plan`'s `bin`
+    // or `csv`): espflash reads either form from its path.
+    if let Some(table) = table {
+        if partition_table_file.is_some() {
+            return Err(fail(
+                "both `partition_table` (a path in the tree) and `table` (an artifact) name a partition table: give one".into(),
+            ));
+        }
+        let object = table
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("the `table` artifact is not in the store".into()))?;
+        partition_table_file = Some(("@table".to_string(), store.path(&object)));
+    }
 
     let version = tool_version(espflash).map_err(fail)?;
     let elf_digest = file_digest(&elf_path).map_err(|e| fail(format!("elf `{elf_rel}`: {e}")))?;
