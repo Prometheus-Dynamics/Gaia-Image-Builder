@@ -7,8 +7,7 @@ image's, in HeliOS, not rows here.
 
 ## Open, in working order
 
-1. [x] Daedalus pin: at `826cbeca` (was `fda2541a`). No source change was needed: Gaia uses
-   neither the heatmap that moved to `daedalus-client` nor anything else that changed.
+1. [x] Daedalus pin: at `520c49b7` (was `826cbeca`). No source change was needed.
 2. [x] A web UI's static files as a component: an `[[install]]` entry that names a directory
    installs it whole (6917e8a6); the build itself is `builder = "make"` with a `[prefetch]`,
    which needed nothing new.
