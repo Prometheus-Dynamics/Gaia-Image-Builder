@@ -795,6 +795,40 @@ fn a_build_takes_a_setting_of_its_image_into_its_env() {
     assert_eq!(plan(&["--setting", "a.level=8"]), "APP_VERSION=8");
 }
 
+/// A Rust build takes a git source's locked commit under a name of its own:
+/// `@source-rev:<source>@` in its `env` is the lock's 40 hex digits, in the
+/// build step's `env` input (so its key), beside `GAIA_SOURCE_REV_<NAME>`.
+#[test]
+fn a_rust_build_takes_its_sources_locked_commit_by_a_name_of_its_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    product(dir.path());
+    let component = dir.path().join("components/hello/component.toml");
+    let text = std::fs::read_to_string(&component).expect("read");
+    std::fs::write(
+        &component,
+        format!("{text}[build.env]\nLEMNOS_SOURCE_REV = \"@source-rev:src@\"\n"),
+    )
+    .expect("write");
+    let out = gaia(dir.path(), &["plan", "product.toml", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let env = constant(&json, "hello.build", "env");
+    let lines: Vec<&str> = env.as_str().expect("an env").lines().collect();
+    assert_eq!(COMMIT.len(), 40);
+    assert!(
+        lines.contains(&format!("LEMNOS_SOURCE_REV={COMMIT}").as_str()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&format!("GAIA_SOURCE_REV_SRC={COMMIT}").as_str()),
+        "{lines:?}"
+    );
+}
+
 /// `keep_setid` reaches every EROFS stage of the image's recipe, as one
 /// string of paths; a recipe with none, and a path that is not one, are
 /// refused by key.

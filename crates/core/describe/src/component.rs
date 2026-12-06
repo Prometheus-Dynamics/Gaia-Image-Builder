@@ -413,7 +413,7 @@ impl Component {
                 &build.source,
                 component.sources.keys(),
             )?;
-            check_build(path, "build", build)?;
+            check_build(path, "build", build, &component.sources)?;
             if build.network {
                 return Err(Error::new(
                     path,
@@ -845,8 +845,28 @@ impl Component {
 }
 
 /// A build's `env` names and `outputs` paths, at `table` (`build`,
-/// `prefetch`).
-fn check_build(path: &Path, table: &str, build: &Build) -> Result<(), Error> {
+/// `prefetch`), and each `@source-rev:<source>@` in its variables naming
+/// one of the component's git sources.
+fn check_build(
+    path: &Path,
+    table: &str,
+    build: &Build,
+    sources: &BTreeMap<String, Source>,
+) -> Result<(), Error> {
+    let mut texts: Vec<(String, String)> = build
+        .env
+        .iter()
+        .map(|(name, value)| (format!("{table}.env.{name}"), value.clone()))
+        .collect();
+    if let Some(value) = build.settings.get("env") {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string);
+        texts.push((format!("{table}.settings.env"), text));
+    }
+    for (key, text) in &texts {
+        check_source_revs(text, sources).map_err(|why| Error::new(path, key, why))?;
+    }
     for name in build.env.keys() {
         if BUILD_PATHS.contains(&name.as_str()) {
             return Err(Error::new(
@@ -889,6 +909,40 @@ fn check_build(path: &Path, table: &str, build: &Build) -> Result<(), Error> {
     Ok(())
 }
 
+/// The token in a build's variables that is a git source's locked commit.
+const SOURCE_REV_TOKEN: &str = "@source-rev:";
+
+/// Each `@source-rev:<source>@` in `text` names a git source of `sources`.
+fn check_source_revs(text: &str, sources: &BTreeMap<String, Source>) -> Result<(), String> {
+    let mut rest = text;
+    while let Some(at) = rest.find(SOURCE_REV_TOKEN) {
+        let after = &rest[at + SOURCE_REV_TOKEN.len()..];
+        let Some(end) = after.find('@') else {
+            return Err(format!(
+                "`{SOURCE_REV_TOKEN}` has no closing `@`: write {SOURCE_REV_TOKEN}<source>@"
+            ));
+        };
+        let name = &after[..end];
+        match sources.get(name) {
+            Some(Source::Git { .. }) => {}
+            Some(_) => {
+                return Err(format!(
+                    "{SOURCE_REV_TOKEN}{name}@: {name} is not a git source, so it has no commit"
+                ));
+            }
+            None => {
+                let known: Vec<&str> = sources.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "{SOURCE_REV_TOKEN}{name}@: no source {name}; the sources are {}",
+                    known.join(", ")
+                ));
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(())
+}
+
 /// A prefetch: a make build that reaches the network, for a component with
 /// a make build of its own, which takes its output at `/deps/prefetch`.
 fn check_prefetch(path: &Path, component: &Component, prefetch: &Build) -> Result<(), Error> {
@@ -898,7 +952,7 @@ fn check_prefetch(path: &Path, component: &Component, prefetch: &Build) -> Resul
         &prefetch.source,
         component.sources.keys(),
     )?;
-    check_build(path, "prefetch", prefetch)?;
+    check_build(path, "prefetch", prefetch, &component.sources)?;
     if prefetch.builder != "make" {
         return Err(Error::new(
             path,

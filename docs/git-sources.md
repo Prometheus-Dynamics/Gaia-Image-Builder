@@ -105,7 +105,8 @@ commit, the 40 hex digits the lock records, in its environment:
 
   A Rust build takes the token in `env` and in `settings.env` alike.
 - A token naming no source, or one that is not git, is refused at
-  `build.env.<KEY>` (`prefetch.env.<KEY>` in a prefetch). So is an `env`
+  `build.env.<KEY>` (`prefetch.env.<KEY>` in a prefetch), by
+  `gaia validate` of the component and by the plan. So is an `env`
   that sets `GAIA_SOURCE_REV_*` itself: Gaia sets those from the lock.
 - The variables are inputs of the build step, so they are in its key: a
   new commit in the lock is a new build.

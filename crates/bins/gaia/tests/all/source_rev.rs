@@ -86,6 +86,15 @@ fn a_token_that_names_no_git_source_or_gaias_own_name_is_refused() {
         ),
     ] {
         with_env(dir, &commit, env);
+        // `gaia validate` refuses a token that names no git source; Gaia's
+        // own names are refused when planned.
+        let out = gaia(dir, &["validate", "components/app/component.toml"]);
+        if env.contains("@source-rev:") {
+            let err = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(!out.status.success(), "{env}: validate refused");
+            assert!(err.contains(key) && err.contains(says), "{env}: {err}");
+            continue;
+        }
         ok(&gaia(dir, &["lock", "product.toml"]));
         let out = gaia(dir, &["plan", "product.toml"]);
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
