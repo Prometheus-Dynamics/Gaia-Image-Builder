@@ -44,7 +44,7 @@ mod param;
 
 pub use error::Error;
 pub use file::{Connect, Parameter, Recipe, Recipes, Sources, closest};
-pub use param::ParamType;
+pub use param::{FileValue, ParamType, file_value};
 
 use daedalus::layers::graph::GroupDoc;
 

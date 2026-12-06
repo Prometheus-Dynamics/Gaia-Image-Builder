@@ -58,8 +58,28 @@ sets = ["gzip.level"]
 | `parameters` | values a product sets: `type`, `default`, `description`, `sets` |
 | `consts` | fixed values on stage inputs, `"stage.input" = value` |
 
-A parameter's `type` is `bool`, `int`, `float`, `string` or `strings` (a
-list of strings). One with no `default` must be given by the product.
+A parameter's `type` is `bool`, `int`, `float`, `string`, `strings` (a
+list of strings) or `file`. One with no `default` must be given by the
+product.
+
+A `file` parameter is a file the image names, fed to the stage inputs it
+sets as an artifact: a partition table or a bootloader that lives in a
+source rather than in a build's output. The image gives it as
+`{ source = "<source>", path = "<path>" }`, a file in one of the product's
+sources or in a source of a component of the image (`<component>.<source>`),
+or as `{ file = "<path>" }`, beside the product:
+
+```toml
+[images.settings]
+partition_table_file = { source = "esp32-c5-lcd-147.src", path = "partitions-ab.csv" }
+```
+
+The step it feeds keys on the file's content, so a changed file is a new
+build. A path is relative and stays inside its source; `gaia validate`
+refuses one that leaves it, a source the image does not have, and a file
+that a directory on this machine does not hold. A `file` parameter has no
+default: left unset, the inputs it sets stay unconnected, which they must
+allow.
 One written with `sets = []` sets no stage: it is a value the
 descriptions read with `@setting:<name>@`, such as a package's version
 ([descriptions.md](descriptions.md)).

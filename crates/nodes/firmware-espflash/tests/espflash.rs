@@ -136,6 +136,7 @@ fn stub_caches_keys_on_tool_version_and_is_reproducible_across_stores() {
             true,
             false,
             "boot.bin",
+            None,
             "partitions.csv",
             None,
             "0x8000",
@@ -197,6 +198,7 @@ fn stub_refuses_image_over_max_bytes() {
         true,
         false,
         "",
+        None,
         "",
         None,
         "",
@@ -287,6 +289,7 @@ fn real_espflash_is_byte_reproducible_across_fresh_stores() {
             true,
             true,
             "",
+            None,
             "",
             None,
             "",
@@ -308,4 +311,70 @@ fn real_espflash_is_byte_reproducible_across_fresh_stores() {
     );
     let bytes = std::fs::read(art_a.object.path_in(&store_a).expect("in store")).expect("read");
     assert!(bytes.len() > 1024, "expected merged bootloader+table+app");
+}
+
+/// A bootloader given as an artifact (a file of a source) reaches espflash
+/// as `--bootloader`, and its content is in the key: another bootloader is
+/// another image. Given with `bootloader` (a path in the tree) as well, it
+/// is refused.
+#[test]
+fn a_bootloader_artifact_reaches_espflash_and_keys_on_its_content() {
+    use gaia_types::Artifact;
+    let work = tempfile::tempdir().expect("tempdir");
+    let stub = write_stub(work.path(), "espflash", "espflash 4.7.0", 0);
+    let store_path = work.path().join("store");
+    let store = Store::open(&store_path).expect("store");
+    let tree = put_tree(&store, &[("bin/app", b"ELF"), ("boot.bin", b"TREE-BOOT")]);
+    let bootloader = |bytes: &[u8]| {
+        let file = work.path().join("bootloader.bin");
+        std::fs::write(&file, bytes).expect("write");
+        Artifact {
+            kind: ArtifactKind::parse("bin"),
+            object: store.put_file(&file).expect("put").into(),
+        }
+    };
+    let pack = |tree_boot: &str, bin: Option<&Artifact>| {
+        firmware_espflash(
+            &store_path.display().to_string(),
+            &stub.display().to_string(),
+            tree.clone(),
+            "bin/app",
+            "esp32c5",
+            "4mb",
+            "",
+            "",
+            "",
+            "",
+            true,
+            false,
+            tree_boot,
+            bin,
+            "",
+            None,
+            "",
+            0,
+            &Ctx::new(),
+        )
+    };
+    let read = |art: &gaia_types::Artifact| {
+        std::fs::read(art.object.path_in(&store).expect("in store")).expect("read")
+    };
+    let one = bootloader(b"SOURCE-BOOT-1");
+    let first = pack("", Some(&one)).expect("packs");
+    let text = String::from_utf8_lossy(&read(&first)).into_owned();
+    assert!(text.contains("BOOT:SOURCE-BOOT-1"), "{text}");
+    let two = bootloader(b"SOURCE-BOOT-2");
+    let second = pack("", Some(&two)).expect("packs");
+    assert_ne!(
+        first.object, second.object,
+        "another bootloader, another image"
+    );
+    assert!(String::from_utf8_lossy(&read(&second)).contains("BOOT:SOURCE-BOOT-2"));
+
+    let err = pack("boot.bin", Some(&one)).expect_err("both refused");
+    assert!(
+        err.to_string()
+            .contains("both `bootloader` (a path in the tree) and `bootloader_bin` (an artifact)"),
+        "{err}"
+    );
 }

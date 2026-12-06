@@ -59,6 +59,7 @@ fn value(kind: ParamType) -> &'static str {
         ParamType::Float => "1.0",
         ParamType::String => "\"test\"",
         ParamType::Strings => "[]",
+        ParamType::File => "{ file = \"test\" }",
     }
 }
 
@@ -124,7 +125,8 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
     };
     let mut settings = String::new();
     for (key, param) in &recipe.parameters {
-        if param.default.is_none() {
+        // A file is optional: unset, its ports are left unconnected.
+        if param.default.is_none() && param.kind != ParamType::File {
             settings.push_str(&format!("{key} = {}\n", value(param.kind)));
         }
     }
@@ -1102,6 +1104,174 @@ max_bytes = 16777216
     assert_eq!(m4["image"]["size_bytes"], img_4mb_a.len());
     assert_eq!(m16["chip"], "esp32s3");
     assert_eq!(m16["image"]["size_bytes"], img_16mb_a.len());
+}
+
+/// The partition table entries (name, type, subtype, offset, size) in the
+/// binary table at the start of `table`, up to its end marker.
+fn table_entries(table: &[u8]) -> Vec<(String, u8, u8, u32, u32)> {
+    table
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .take_while(|entry| entry[..2] == [0xaa, 0x50])
+        .map(|entry| {
+            let word = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().expect("4"));
+            let name = String::from_utf8_lossy(&entry[12..28])
+                .trim_end_matches('\0')
+                .to_string();
+            (name, entry[2], entry[3], word(4), word(8))
+        })
+        .collect()
+}
+
+/// A partition table from a source of the product, by
+/// `partition_table_file` (`{ source, path }`): real espflash
+/// writes that table at 0x8000 of the merged image, and a changed table is
+/// a changed step key and image. `gaia validate` refuses a file the source
+/// does not have and a path that leaves it.
+#[test]
+fn a_partition_table_from_a_source_is_the_merged_images_table() {
+    let found = Command::new("sh")
+        .args(["-c", "command -v espflash"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty());
+    if found.is_none() {
+        eprintln!("SKIPPED: espflash not installed on PATH");
+        return;
+    }
+    let recipes_dir = repo().join("recipes");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let elf = minimal_elf32(
+        243,
+        0x4080_0000,
+        [
+            0x13, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x13, 0x00,
+            0x00, 0x00,
+        ],
+    );
+    std::fs::create_dir_all(root.join("boards/mcu")).expect("mkdir");
+    std::fs::write(
+        root.join("boards/mcu/board.toml"),
+        "version = 1\nname = \"mcu\"\n[target]\narch = \"riscv32\"\nos = \"none\"\n[flash]\nmedium = \"spi-nor\"\nmethods = [\"espflash\"]\n",
+    )
+    .expect("board");
+    std::fs::create_dir_all(root.join("components/app/elf")).expect("mkdir");
+    std::fs::create_dir_all(root.join("boards")).expect("mkdir");
+    std::fs::write(root.join("components/app/elf/app"), &elf).expect("elf");
+    std::fs::write(
+        root.join("components/app/component.toml"),
+        "version = 1\nname = \"app\"\n[sources.elf]\npath = \"elf\"\n",
+    )
+    .expect("component");
+    let csv = root.join("boards/partitions-ab.csv");
+    let write_csv = |slot: u32| {
+        std::fs::write(
+            &csv,
+            format!(
+                "# Name, Type, SubType, Offset, Size, Flags\nnvs, data, nvs, 0x9000, 0x6000,\notadata, data, ota, 0xf000, 0x2000,\nota_0, app, ota_0, 0x20000, {slot:#x},\nota_1, app, ota_1, {:#x}, {slot:#x},\n",
+                0x20000 + slot
+            ),
+        )
+        .expect("csv")
+    };
+    write_csv(0x100000);
+    let product = |file: &str| {
+        std::fs::write(
+            root.join("product.toml"),
+            format!(
+                "version = 1\nname = \"ab\"\n[sources.boards]\npath = \"boards\"\n[components]\napp = \"components/app/component.toml\"\n[[images]]\nname = \"mcu\"\nboard = \"boards/mcu/board.toml\"\ncomponents = [\"app\"]\nrecipe = \"esp-flash-prebuilt\"\n[images.settings]\nchip = \"esp32c5\"\nflash_size = \"4mb\"\nskip_padding = true\nignore_app_descriptor = true\nmax_bytes = 4194304\nelf = \"app\"\npartition_table_file = {file}\n"
+            ),
+        )
+        .expect("product")
+    };
+    product("{ source = \"boards\", path = \"partitions-ab.csv\" }");
+    std::fs::write(root.join("gaia.lock"), "version = 1\n").expect("lock");
+    let gaia = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(args)
+            .args(["--recipes", &recipes_dir.display().to_string()])
+            .current_dir(root)
+            .env("GAIA_STORE", root.join("store"))
+            .output()
+            .expect("gaia")
+    };
+    let ok = gaia(&["validate", "product.toml"]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let build = || -> (Vec<u8>, String) {
+        let out = gaia(&["build", "product.toml"]);
+        assert!(
+            out.status.success(),
+            "gaia build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let line = stdout
+            .lines()
+            .find(|l| l.split_whitespace().next() == Some("mcu.image"))
+            .unwrap_or_else(|| panic!("no mcu.image in:\n{stdout}"));
+        let path = line.split_whitespace().nth(1).expect("a path");
+        let shown = Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(["show", "mcu.image"])
+            .current_dir(root)
+            .env("GAIA_STORE", root.join("store"))
+            .output()
+            .expect("gaia show");
+        let key = String::from_utf8_lossy(&shown.stdout)
+            .lines()
+            .find_map(|l| l.split_once(", key ").map(|(_, key)| key.to_string()))
+            .expect("a key");
+        (std::fs::read(path).expect("image"), key)
+    };
+    let (first, first_key) = build();
+    let want = |slot: u32| {
+        vec![
+            ("nvs".to_string(), 1, 2, 0x9000, 0x6000),
+            ("otadata".to_string(), 1, 0, 0xf000, 0x2000),
+            ("ota_0".to_string(), 0, 0x10, 0x20000, slot),
+            ("ota_1".to_string(), 0, 0x11, 0x20000 + slot, slot),
+        ]
+    };
+    assert_eq!(table_entries(&first[0x8000..0x9000]), want(0x100000));
+
+    write_csv(0xe0000);
+    let (second, second_key) = build();
+    assert_eq!(table_entries(&second[0x8000..0x9000]), want(0xe0000));
+    assert_ne!(first_key, second_key, "a changed table kept the key");
+
+    for (file, says) in [
+        (
+            "{ source = \"boards\", path = \"missing.csv\" }",
+            "images[0].settings.partition_table_file.path: the source boards",
+        ),
+        (
+            "{ source = \"boards\", path = \"../components/app/elf/app\" }",
+            "`../components/app/elf/app` leaves the place it is in",
+        ),
+        (
+            "{ source = \"app.nope\", path = \"partitions-ab.csv\" }",
+            "app has no source `nope`; its sources are elf",
+        ),
+        (
+            "{ source = \"nope\", path = \"partitions-ab.csv\" }",
+            "no source `nope`: name one of the product's, or `<component>.<source>` of a component of the image mcu; they are boards, app.elf",
+        ),
+    ] {
+        product(file);
+        let out = gaia(&["validate", "product.toml"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{file} was not refused");
+        assert!(err.contains(says), "{file}: {err}");
+    }
 }
 
 /// `esp-flash-ota-prebuilt` is `esp-flash-prebuilt` and more: every stage,

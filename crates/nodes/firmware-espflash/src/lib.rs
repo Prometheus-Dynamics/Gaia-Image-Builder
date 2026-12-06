@@ -399,6 +399,7 @@ fn tool_version(espflash: &str) -> Result<String, String> {
         skip_padding,
         ignore_app_descriptor,
         bootloader,
+        bootloader_bin,
         partition_table,
         table,
         partition_table_offset,
@@ -421,6 +422,7 @@ pub fn firmware_espflash(
     skip_padding: bool,
     ignore_app_descriptor: bool,
     bootloader: &str,
+    bootloader_bin: Option<&Artifact>,
     partition_table: &str,
     table: Option<&Artifact>,
     partition_table_offset: &str,
@@ -447,8 +449,21 @@ pub fn firmware_espflash(
         .path_in(&store)
         .ok_or_else(|| fail("input tree is not in the store".into()))?;
     let (elf_rel, elf_path) = resolve_elf(&tree_dir, elf).map_err(fail)?;
-    let bootloader_file =
+    let mut bootloader_file =
         resolve_optional_file(&tree_dir, "bootloader", bootloader).map_err(fail)?;
+    // A bootloader from elsewhere than the tree (a file of a source).
+    if let Some(bin) = bootloader_bin {
+        if bootloader_file.is_some() {
+            return Err(fail(
+                "both `bootloader` (a path in the tree) and `bootloader_bin` (an artifact) name a bootloader: give one".into(),
+            ));
+        }
+        let object = bin
+            .object
+            .object_ref()
+            .ok_or_else(|| fail("the `bootloader_bin` artifact is not in the store".into()))?;
+        bootloader_file = Some(("@bootloader".to_string(), store.path(&object)));
+    }
     let mut partition_table_file =
         resolve_optional_file(&tree_dir, "partition_table", partition_table).map_err(fail)?;
     // A table made by another step (`gaia.firmware.partition-plan`'s `bin`

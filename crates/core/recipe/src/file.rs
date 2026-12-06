@@ -164,6 +164,12 @@ impl Recipe {
                 port(format!("{key}.sets"), target)?;
             }
             if let Some(default) = &p.default {
+                if p.kind == ParamType::File {
+                    return Err(self.error(
+                        format!("{key}.default"),
+                        "a file parameter has no default: unset, the ports it sets are left unconnected",
+                    ));
+                }
                 p.kind
                     .lit(default)
                     .map_err(|e| self.error(format!("{key}.default"), e))?;
@@ -223,7 +229,7 @@ pub(crate) fn check_settings(
     for (name, value) in values {
         recipe.parameters[name]
             .kind
-            .lit(value)
+            .check(value)
             .map_err(|e| param_error(name, e))?;
     }
     Ok(())
@@ -242,6 +248,10 @@ pub(crate) fn group(recipe: &Recipe, values: &toml::Table, from: &Path) -> Resul
         });
     }
     for (name, p) in &recipe.parameters {
+        // A file is not a constant: the graph feeds it to its ports.
+        if p.kind == ParamType::File {
+            continue;
+        }
         let lit = match (values.get(name), &p.default) {
             (Some(value), _) => p.kind.lit(value).map_err(|e| param_error(name, e))?,
             (None, Some(default)) => p

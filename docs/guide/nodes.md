@@ -409,6 +409,15 @@ other files change.
 - takes: `store`, `tree`, `path`
 - gives: `tree`
 
+### `gaia.tree.pick-file`
+
+Gives one file of a tree as an artifact of its own, its kind the file's
+extension: a partition table or a bootloader from a source, for a step
+that takes a file. That step keys on the file's content.
+
+- takes: `store`, `tree`, `path`
+- gives: `artifact`
+
 ### `gaia.tree.place`
 
 Places a component's install entries from its tree at their paths in the
@@ -1283,9 +1292,11 @@ Deterministic MCU/firmware packaging, signing, budget/repro analysis, fleet poli
 ### `gaia.firmware.espflash`
 
 `table` is a partition table another step made (`gaia.firmware.partition-plan`'s
-`bin` or `csv`), in place of `partition_table`, a path in the tree.
+`bin` or `csv`, or a file of a source by `gaia.tree.pick-file`), in place of
+`partition_table`, a path in the tree. `bootloader_bin` is a bootloader the
+same way, in place of `bootloader`. Each is keyed on its content.
 
-- takes: `store`, `espflash`, `tree`, `elf`, `chip`, `flash_size`, `flash_mode`, `flash_freq`, `xtal_freq`, `min_chip_rev`, `skip_padding`, `ignore_app_descriptor`, `bootloader`, `partition_table`, `table`, `partition_table_offset`, `max_bytes`
+- takes: `store`, `espflash`, `tree`, `elf`, `chip`, `flash_size`, `flash_mode`, `flash_freq`, `xtal_freq`, `min_chip_rev`, `skip_padding`, `ignore_app_descriptor`, `bootloader`, `bootloader_bin`, `partition_table`, `table`, `partition_table_offset`, `max_bytes`
 - gives: `image`
 
 ### `gaia.firmware.flash-fill`

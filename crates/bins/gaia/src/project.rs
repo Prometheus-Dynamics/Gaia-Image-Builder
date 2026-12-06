@@ -399,6 +399,9 @@ pub fn check_recipes(product: &Path, flag: Option<&Path>) -> Result<(), Stop> {
             product.display()
         )));
     }
+    // A file setting names a source the image has and a file it holds.
+    let loaded = gaia_describe::Product::load(product).map_err(Stop::usage)?;
+    gaia_graph::check_files(&loaded, &recipes).map_err(|e| Stop::usage(e.to_string()))?;
     Ok(())
 }
 

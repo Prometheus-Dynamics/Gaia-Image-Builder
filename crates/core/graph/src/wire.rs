@@ -1478,6 +1478,12 @@ fn image_setting(
     let Some(parameter) = recipe.parameters.get(name) else {
         return Ok(None);
     };
+    if parameter.kind == gaia_recipe::ParamType::File {
+        return Err(format!(
+            "{SETTING_TOKEN}{name}@: recipe {}'s `{name}` is a file, which a step takes, not text",
+            recipe.name
+        ));
+    }
     let Some(value) = image.settings.get(name).or(parameter.default.as_ref()) else {
         return Err(format!(
             "{SETTING_TOKEN}{name}@: the image {} sets no `{name}` and its recipe {} has no default for it",
@@ -1907,6 +1913,223 @@ struct ImageIn<'a> {
     os: Option<OsNodes>,
 }
 
+/// Where a `file` parameter's file is: a source's tree and the path in it,
+/// or a file beside the product.
+enum FileFrom<'a> {
+    Source {
+        file: &'a Path,
+        spec: &'a Source,
+        own: String,
+        lock_name: String,
+        path: String,
+    },
+    Beside {
+        full: PathBuf,
+        base: String,
+    },
+}
+
+/// The file a `file` parameter of `image` names. A source is a component's
+/// of the image (`<component>.<source>`), else one of the product's; a
+/// directory on this machine, and a file beside the product, are read now,
+/// so a file they do not have is refused before anything is built. The
+/// error is at a key under the setting (`.source`, `.path`, `.file`).
+fn resolve_file<'a>(
+    loaded: &'a Loaded,
+    image: &ImageSpec,
+    value: gaia_recipe::FileValue,
+) -> Result<FileFrom<'a>, (&'static str, String)> {
+    let product_file = &loaded.product.file;
+    match value {
+        gaia_recipe::FileValue::InSource { source, path } => {
+            let members = || {
+                image
+                    .components
+                    .iter()
+                    .chain(&image.data)
+                    .filter_map(|name| loaded.components.get(name))
+            };
+            let component = source.split_once('.').and_then(|(component, own)| {
+                members().find(|c| c.name == component).map(|c| (c, own))
+            });
+            let (file, spec, own, lock_name) = match component {
+                Some((c, own)) => {
+                    let Some(spec) = c.sources.get(own) else {
+                        let known: Vec<&str> = c.sources.keys().map(String::as_str).collect();
+                        return Err((
+                            ".source",
+                            format!(
+                                "{} has no source `{own}`; its sources are {}",
+                                c.name,
+                                known.join(", ")
+                            ),
+                        ));
+                    };
+                    (c.file.as_path(), spec, own.to_string(), source.clone())
+                }
+                None => {
+                    let Some(spec) = loaded.product.sources.get(&source) else {
+                        let mut known: Vec<String> =
+                            loaded.product.sources.keys().cloned().collect();
+                        for c in members() {
+                            known.extend(c.sources.keys().map(|s| format!("{}.{s}", c.name)));
+                        }
+                        return Err((
+                            ".source",
+                            format!(
+                                "no source `{source}`: name one of the product's, or `<component>.<source>` of a component of the image {}; they are {}",
+                                image.name,
+                                known.join(", ")
+                            ),
+                        ));
+                    };
+                    (
+                        product_file.as_path(),
+                        spec,
+                        source.clone(),
+                        format!("{}.{source}", loaded.product.name),
+                    )
+                }
+            };
+            if let Source::Path { path: dir, .. } = spec
+                && !dir.path().join(&path).is_file()
+            {
+                return Err((
+                    ".path",
+                    format!(
+                        "the source {source} ({}) has no file {path}",
+                        dir.path().display()
+                    ),
+                ));
+            }
+            Ok(FileFrom::Source {
+                file,
+                spec,
+                own,
+                lock_name,
+                path,
+            })
+        }
+        gaia_recipe::FileValue::Beside { file } => {
+            let full = product_file.parent().unwrap_or(Path::new(".")).join(&file);
+            if !full.is_file() {
+                return Err((".file", format!("no file {}", full.display())));
+            }
+            let base = file.rsplit('/').next().unwrap_or(&file).to_string();
+            Ok(FileFrom::Beside { full, base })
+        }
+    }
+}
+
+/// `gaia validate`'s check of every `file` setting of the product's images:
+/// the source it names is there, and a file it can read now is.
+pub(crate) fn check_files(loaded: &Loaded, recipes: &Recipes) -> Result<(), Error> {
+    let product_file = &loaded.product.file;
+    for (i, image) in loaded.product.images.iter().enumerate() {
+        let Ok(recipe) = recipes.get(&image.recipe, product_file) else {
+            continue;
+        };
+        for (name, parameter) in &recipe.parameters {
+            if parameter.kind != gaia_recipe::ParamType::File {
+                continue;
+            }
+            let Some(value) = image.settings.get(name) else {
+                continue;
+            };
+            let key = format!("images[{i}].settings.{name}");
+            let value =
+                gaia_recipe::file_value(value).map_err(|e| Error::at(product_file, &key, e))?;
+            resolve_file(loaded, image, value)
+                .map_err(|(sub, e)| Error::at(product_file, format!("{key}{sub}"), e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The recipe's `file` parameters: each file the image names, from a source
+/// or beside the product, taken alone and fed as an artifact to the ports
+/// it sets (keyed on its content). One the image leaves unset leaves its
+/// ports unconnected, which they must allow.
+fn image_files(
+    g: &mut Graph<'_>,
+    at: &ImageIn<'_>,
+    recipe: &gaia_recipe::Recipe,
+    stages: &BTreeMap<String, u32>,
+) -> Result<(), Error> {
+    let (i, image, product_file) = (at.index, at.image, at.product_file);
+    for (name, parameter) in &recipe.parameters {
+        if parameter.kind != gaia_recipe::ParamType::File {
+            continue;
+        }
+        let key = format!("images[{i}].settings.{name}");
+        let ports: Vec<(u32, &str, &str)> = parameter
+            .sets
+            .iter()
+            .filter_map(|target| target.split_once('.'))
+            .filter_map(|(stage, port)| stages.get(stage).map(|&node| (node, stage, port)))
+            .collect();
+        let Some(value) = image.settings.get(name) else {
+            for (node, stage, port) in ports {
+                let optional = g
+                    .inputs(node)
+                    .iter()
+                    .any(|decl| decl.name == port && decl.optional);
+                if !optional {
+                    return Err(Error::at(
+                        product_file,
+                        &key,
+                        format!(
+                            "recipe {}'s `{stage}.{port}` needs a file: set {name} = {{ source = ..., path = ... }}",
+                            recipe.name
+                        ),
+                    ));
+                }
+            }
+            continue;
+        };
+        let file_value =
+            gaia_recipe::file_value(value).map_err(|e| Error::at(product_file, &key, e))?;
+        let found = resolve_file(at.loaded, image, file_value)
+            .map_err(|(sub, e)| Error::at(product_file, format!("{key}{sub}"), e))?;
+        let (from, path) = match found {
+            FileFrom::Source {
+                file,
+                spec,
+                own,
+                lock_name,
+                path,
+            } => (
+                source_node(g, file, &own, &lock_name, spec, at.lock, at.board)?,
+                path,
+            ),
+            FileFrom::Beside { full, base } => {
+                let node = g.add(
+                    "gaia.source.input",
+                    format!("{}::{name}.input", image.name),
+                    product_file,
+                    &key,
+                )?;
+                g.set(node, "path", Lit::Str(full.display().to_string()));
+                g.set(node, "name", Lit::Str(base.clone()));
+                (node, base)
+            }
+        };
+        let take = g.add(
+            "gaia.tree.pick-file",
+            format!("{}::{name}", image.name),
+            product_file,
+            &key,
+        )?;
+        g.set(take, "path", Lit::Str(path));
+        let out = g.first_output(from).unwrap_or("tree");
+        g.edge((from, out), (take, "tree"));
+        for (node, _, port) in ports {
+            g.edge((take, "artifact"), (node, port));
+        }
+    }
+    Ok(())
+}
+
 /// The image's recipe, inline, its outputs to the host.
 fn image_recipe(
     g: &mut Graph<'_>,
@@ -1937,6 +2160,7 @@ fn image_recipe(
         )?;
         stages.insert(stage.clone(), node);
     }
+    image_files(g, at, recipe, &stages)?;
     // The runtime libraries are removed from an OS's root; with no OS there
     // is no such root, and a list would name nothing.
     if at.os.is_none() {

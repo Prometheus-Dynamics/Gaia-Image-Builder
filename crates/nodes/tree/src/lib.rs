@@ -78,7 +78,7 @@ pub use merge::{merge_layers, tree_merge};
 pub use overlay::{
     compiler as overlay_compiler, devicetree_overlay, version_of as overlay_version_of,
 };
-pub use pick::tree_pick;
+pub use pick::{tree_pick, tree_pick_file};
 pub use place::tree_place;
 pub use role::tree_role;
 pub use select::tree_select;
@@ -91,7 +91,7 @@ use gaia_store::Digest;
 use gaia_types::Tree;
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 20] = [
+pub const NODES: [&NodeRecord; 21] = [
     &artifact::TREE_ARTIFACT_NODE,
     &generate_image::GENERATE_IMAGE_NODE,
     &generate_image::GENERATE_TREE_NODE,
@@ -101,6 +101,7 @@ pub const NODES: [&NodeRecord; 20] = [
     &cmdline::CMDLINE_NODE,
     &overlay::DEVICETREE_OVERLAY_NODE,
     &pick::TREE_PICK_NODE,
+    &pick::TREE_PICK_FILE_NODE,
     &under::TREE_UNDER_NODE,
     &place::TREE_PLACE_NODE,
     &file::TREE_FILE_NODE,

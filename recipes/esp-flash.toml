@@ -109,11 +109,21 @@ default = ""
 description = "Relative path inside the tree to a custom 2nd-stage bootloader .bin; empty uses espflash's built-in bootloader."
 sets = ["pack.bootloader"]
 
+[parameters.bootloader_file]
+type = "file"
+description = "A custom 2nd-stage bootloader .bin from a source, `{ source = \"<component>.<source>\", path = \"...\" }` (or one of the product's sources), or beside the product, `{ file = \"...\" }`; keyed on its content. In place of `bootloader`."
+sets = ["pack.bootloader_bin"]
+
 [parameters.partition_table]
 type = "string"
 default = ""
 description = "Relative path inside the tree to a partition table CSV; empty uses espflash's default partition table."
 sets = ["pack.partition_table"]
+
+[parameters.partition_table_file]
+type = "file"
+description = "The partition table (CSV or binary) from a source, `{ source = \"<component>.<source>\", path = \"...\" }` (or one of the product's sources), or beside the product, `{ file = \"...\" }`; keyed on its content. In place of `partition_table`."
+sets = ["pack.table"]
 
 [parameters.partition_table_offset]
 type = "string"

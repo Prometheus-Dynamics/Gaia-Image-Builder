@@ -349,6 +349,16 @@ impl HostInput {
     }
 }
 
+/// `gaia validate`'s check of the product's `file` settings: each names a
+/// source the image has, and a file that a directory on this machine, or
+/// the product's own directory, holds.
+pub fn check_files(
+    loaded: &gaia_describe::Loaded,
+    recipes: &gaia_recipe::Recipes,
+) -> Result<(), Error> {
+    wire::check_files(loaded, recipes)
+}
+
 /// Builds the graph for `loaded`, pinned by `lock`, with `recipes`, from
 /// the nodes in `registry`.
 pub fn build(

@@ -14,6 +14,12 @@ pub enum ParamType {
     String,
     /// A list of strings.
     Strings,
+    /// A file: `{ source = "<source>", path = "<path>" }`, a file in a
+    /// source of the product or of a component of the image, or
+    /// `{ file = "<path>" }`, beside the product. It feeds the stage ports it
+    /// sets as an artifact, keyed on its content; unset, those ports are left
+    /// unconnected.
+    File,
 }
 
 impl fmt::Display for ParamType {
@@ -24,6 +30,7 @@ impl fmt::Display for ParamType {
             Self::Float => "a float",
             Self::String => "a string",
             Self::Strings => "a list of strings",
+            Self::File => "a file ({ source = ..., path = ... } or { file = ... })",
         })
     }
 }
@@ -44,6 +51,15 @@ impl ParamType {
                     .map(|item| toml::Value::String(item.into()))
                     .collect(),
             )),
+            Self::File => None,
+        }
+    }
+
+    /// Why `value` is not one of this type, or `Ok` when it is.
+    pub fn check(self, value: &toml::Value) -> Result<(), String> {
+        match self {
+            Self::File => file_value(value).map(|_| ()),
+            _ => self.lit(value).map(|_| ()),
         }
     }
 
@@ -63,9 +79,75 @@ impl ParamType {
                 })
                 .collect::<Result<_, _>>()
                 .map(Lit::List),
+            (Self::File, _) => {
+                Err("a file is fed to its ports as an artifact, not a constant".into())
+            }
             (_, other) => Err(format!("wants {self}, got {}", describe(other))),
         }
     }
+}
+
+/// A `file` parameter's value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileValue {
+    /// A file in a source: the product's (`<source>`) or a component's of
+    /// the image (`<component>.<source>`).
+    InSource { source: String, path: String },
+    /// A file beside the product file.
+    Beside { file: String },
+}
+
+/// A `file` parameter's value read from its table; the error says why it is
+/// not one. Every path is relative and stays inside where it is from.
+pub fn file_value(value: &toml::Value) -> Result<FileValue, String> {
+    let want = ParamType::File;
+    let toml::Value::Table(table) = value else {
+        return Err(format!("wants {want}, got {}", describe(value)));
+    };
+    let text = |key: &str| -> Result<Option<String>, String> {
+        match table.get(key) {
+            None => Ok(None),
+            Some(toml::Value::String(v)) => Ok(Some(v.clone())),
+            Some(other) => Err(format!("`{key}` wants a string, got {}", describe(other))),
+        }
+    };
+    if let Some(key) = table
+        .keys()
+        .find(|key| !matches!(key.as_str(), "source" | "path" | "file"))
+    {
+        return Err(format!(
+            "`{key}` is not a key of a file; it takes `source` and `path`, or `file`"
+        ));
+    }
+    let value = match (text("source")?, text("path")?, text("file")?) {
+        (Some(source), Some(path), None) if !source.is_empty() => {
+            FileValue::InSource { source, path }
+        }
+        (None, None, Some(file)) => FileValue::Beside { file },
+        _ => return Err(format!("wants {want}")),
+    };
+    let path = match &value {
+        FileValue::InSource { path, .. } => path,
+        FileValue::Beside { file } => file,
+    };
+    inside(path)?;
+    Ok(value)
+}
+
+/// `path` is relative, names a file, and does not leave where it is from.
+fn inside(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.starts_with('/') {
+        return Err(format!("`{path}` is not a relative path"));
+    }
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(format!(
+            "`{path}` leaves the place it is in, or has an empty, `.` or `..` part"
+        ));
+    }
+    Ok(())
 }
 
 /// A value, said with its type.
