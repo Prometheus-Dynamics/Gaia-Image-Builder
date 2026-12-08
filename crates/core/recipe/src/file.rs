@@ -85,44 +85,46 @@ impl Recipe {
         let text = std::fs::read_to_string(path)
             .map_err(|e| Error::new(path, "", format!("cannot read: {e}")))?;
         let line_of = |offset: usize| text[..offset.min(text.len())].matches('\n').count() + 1;
-        let table: toml::Table = toml::from_str(&text).map_err(|e| {
+        let deserializer = toml::de::Deserializer::parse(&text).map_err(|e| {
             Error::new(path, "", e.message().to_string())
                 .at_line(e.span().map(|s| line_of(s.start)))
         })?;
-        match table.get("version") {
-            Some(toml::Value::Integer(VERSION)) => {}
-            None => {
-                return Err(Error::new(
-                    path,
-                    "version",
-                    format!("missing; write `version = {VERSION}`"),
-                ));
+        let mut recipe: Recipe = match serde_path_to_error::deserialize(deserializer) {
+            Ok(recipe) => recipe,
+            Err(e) => {
+                // Only parse into a generic Table on the error path so valid
+                // recipes pay for a single TOML parse while preserving exact
+                // version-first and recipe-name error diagnostics.
+                if let Ok(table) = toml::from_str::<toml::Table>(&text) {
+                    check_version_value(path, table.get("version"))?;
+                    let name = table.get("name").and_then(|n| n.as_str());
+                    let key = e.path().to_string();
+                    let key = if key == "." { String::new() } else { key };
+                    let line = e.inner().span().map(|s| line_of(s.start));
+                    let (key, message) = unknown_key(key, e.inner().message());
+                    let error = Error::new(path, key, message).at_line(line);
+                    return Err(match name {
+                        Some(name) => error.recipe(name),
+                        None => error,
+                    });
+                }
+                let key = e.path().to_string();
+                let key = if key == "." { String::new() } else { key };
+                let line = e.inner().span().map(|s| line_of(s.start));
+                let (key, message) = unknown_key(key, e.inner().message());
+                return Err(Error::new(path, key, message).at_line(line));
             }
-            Some(other) => {
-                return Err(Error::new(
-                    path,
-                    "version",
-                    format!("{other} is not a version of this format; it is at {VERSION}"),
-                ));
-            }
+        };
+        if recipe.version != VERSION {
+            return Err(Error::new(
+                path,
+                "version",
+                format!(
+                    "{} is not a version of this format; it is at {VERSION}",
+                    recipe.version
+                ),
+            ));
         }
-        let name = table
-            .get("name")
-            .and_then(|n| n.as_str())
-            .map(str::to_string);
-        let deserializer = toml::de::Deserializer::parse(&text)
-            .map_err(|e| Error::new(path, "", e.message().to_string()))?;
-        let mut recipe: Recipe = serde_path_to_error::deserialize(deserializer).map_err(|e| {
-            let key = e.path().to_string();
-            let key = if key == "." { String::new() } else { key };
-            let line = e.inner().span().map(|s| line_of(s.start));
-            let (key, message) = unknown_key(key, e.inner().message());
-            let error = Error::new(path, key, message).at_line(line);
-            match &name {
-                Some(name) => error.recipe(name),
-                None => error,
-            }
-        })?;
         recipe.file = path.to_path_buf();
         recipe.check()?;
         Ok(recipe)
@@ -137,7 +139,6 @@ impl Recipe {
         if self.stages.is_empty() {
             return Err(self.error("stages", "a recipe needs at least one stage"));
         }
-        let port = |key: String, text: &str| self.port(&key, text).map(drop);
         for (i, c) in self.connects.iter().enumerate() {
             if c.from.ports().is_empty() {
                 return Err(self.error(
@@ -146,57 +147,86 @@ impl Recipe {
                 ));
             }
             for from in c.from.ports() {
-                port(format!("connects[{i}].from"), from)?;
+                self.check_port(|| format!("connects[{i}].from"), from)?;
             }
-            port(format!("connects[{i}].to"), &c.to)?;
+            self.check_port(|| format!("connects[{i}].to"), &c.to)?;
         }
         for (name, targets) in &self.inputs {
             for target in targets {
-                port(format!("inputs.{name}"), target)?;
+                self.check_port(|| format!("inputs.{name}"), target)?;
             }
         }
         for (name, target) in &self.outputs {
-            port(format!("outputs.{name}"), target)?;
+            self.check_port(|| format!("outputs.{name}"), target)?;
         }
         for (name, p) in &self.parameters {
-            let key = format!("parameters.{name}");
             for target in &p.sets {
-                port(format!("{key}.sets"), target)?;
+                self.check_port(|| format!("parameters.{name}.sets"), target)?;
             }
             if let Some(default) = &p.default {
                 if p.kind == ParamType::File {
                     return Err(self.error(
-                        format!("{key}.default"),
+                        format!("parameters.{name}.default"),
                         "a file parameter has no default: unset, the ports it sets are left unconnected",
                     ));
                 }
                 p.kind
-                    .lit(default)
-                    .map_err(|e| self.error(format!("{key}.default"), e))?;
+                    .check(default)
+                    .map_err(|e| self.error(format!("parameters.{name}.default"), e))?;
             }
         }
         for at in self.consts.keys() {
-            port(format!("consts.{at}"), at)?;
+            self.check_port(|| format!("consts.{at}"), at)?;
         }
         Ok(())
     }
 
-    /// `stage.port`, checked against the stages.
-    fn port(&self, key: &str, text: &str) -> Result<StagePortDoc, Error> {
+    /// Validates `stage.port` against the stages without allocating on the happy path.
+    fn check_port<'a>(
+        &self,
+        make_key: impl FnOnce() -> String,
+        text: &'a str,
+    ) -> Result<(&'a str, &'a str), Error> {
         let Some((stage, port)) = text.split_once('.') else {
-            return Err(self.error(key, format!("{text:?} is not `stage.port`")));
+            return Err(self.error(make_key(), format!("{text:?} is not `stage.port`")));
         };
         if !self.stages.contains_key(stage) {
             let known: Vec<&str> = self.stages.keys().map(String::as_str).collect();
             return Err(self.error(
-                key,
+                make_key(),
                 format!("no stage {stage:?}; the stages are {}", known.join(", ")),
             ));
         }
+        Ok((stage, port))
+    }
+
+    /// `stage.port`, checked against the stages.
+    fn port_with(
+        &self,
+        make_key: impl FnOnce() -> String,
+        text: &str,
+    ) -> Result<StagePortDoc, Error> {
+        let (stage, port) = self.check_port(make_key, text)?;
         Ok(StagePortDoc {
             stage: stage.to_string(),
             port: port.to_string(),
         })
+    }
+}
+
+fn check_version_value(path: &Path, version: Option<&toml::Value>) -> Result<(), Error> {
+    match version {
+        Some(toml::Value::Integer(VERSION)) => Ok(()),
+        None => Err(Error::new(
+            path,
+            "version",
+            format!("missing; write `version = {VERSION}`"),
+        )),
+        Some(other) => Err(Error::new(
+            path,
+            "version",
+            format!("{other} is not a version of this format; it is at {VERSION}"),
+        )),
     }
 }
 
@@ -240,10 +270,10 @@ pub(crate) fn group(recipe: &Recipe, values: &toml::Table, from: &Path) -> Resul
         Error::new(from, format!("parameters.{name}"), message).recipe(&recipe.name)
     };
     check_settings(recipe, values, from)?;
-    let mut consts = Vec::new();
+    let mut consts = Vec::with_capacity(recipe.consts.len() + recipe.parameters.len());
     for (at, value) in &recipe.consts {
         consts.push(StageConstDoc {
-            at: recipe.port(&format!("consts.{at}"), at)?,
+            at: recipe.port_with(|| format!("consts.{at}"), at)?,
             value: literal(value).map_err(|e| recipe.error(format!("consts.{at}"), e))?,
         });
     }
@@ -267,17 +297,17 @@ pub(crate) fn group(recipe: &Recipe, values: &toml::Table, from: &Path) -> Resul
         };
         for target in &p.sets {
             consts.push(StageConstDoc {
-                at: recipe.port(&format!("parameters.{name}.sets"), target)?,
+                at: recipe.port_with(|| format!("parameters.{name}.sets"), target)?,
                 value: lit.clone(),
             });
         }
     }
-    let mut connects = Vec::new();
+    let mut connects = Vec::with_capacity(recipe.connects.len());
     for (i, c) in recipe.connects.iter().enumerate() {
-        let to = recipe.port(&format!("connects[{i}].to"), &c.to)?;
+        let to = recipe.port_with(|| format!("connects[{i}].to"), &c.to)?;
         let fan_in = matches!(c.from, Sources::Many(_));
         for (n, from) in c.from.ports().iter().enumerate() {
-            let from = recipe.port(&format!("connects[{i}].from"), from)?;
+            let from = recipe.port_with(|| format!("connects[{i}].from"), from)?;
             let to = if fan_in {
                 StagePortDoc {
                     stage: to.stage.clone(),
@@ -295,7 +325,7 @@ pub(crate) fn group(recipe: &Recipe, values: &toml::Table, from: &Path) -> Resul
         .map(|(name, targets)| {
             let ports = targets
                 .iter()
-                .map(|t| recipe.port(&format!("inputs.{name}"), t))
+                .map(|t| recipe.port_with(|| format!("inputs.{name}"), t))
                 .collect::<Result<_, _>>()?;
             Ok((name.clone(), ports))
         })
@@ -303,7 +333,12 @@ pub(crate) fn group(recipe: &Recipe, values: &toml::Table, from: &Path) -> Resul
     let outputs = recipe
         .outputs
         .iter()
-        .map(|(name, t)| Ok((name.clone(), recipe.port(&format!("outputs.{name}"), t)?)))
+        .map(|(name, t)| {
+            Ok((
+                name.clone(),
+                recipe.port_with(|| format!("outputs.{name}"), t)?,
+            ))
+        })
         .collect::<Result<_, Error>>()?;
     Ok(GroupDoc {
         id: recipe.name.clone(),

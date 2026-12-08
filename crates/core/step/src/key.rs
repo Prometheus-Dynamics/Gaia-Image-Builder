@@ -2,8 +2,8 @@
 
 use gaia_store::{Digest, StepKey};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// Bumped when the key encoding changes, which changes every key.
 const KEY_ENCODING: &[u8] = b"gaia-step-key\0v1\0";
@@ -49,19 +49,26 @@ impl KeyBuilder {
     /// its Cargo.toml pins (see [`crate::pins`]), or the one the library reports
     /// at run time. A new version changes the key, so a stateless cache never
     /// returns an output this code would not make.
-    pub fn lib(self, name: &str, version: &str) -> Self {
-        self.config(&format!("lib {name}"), version)
+    pub fn lib(mut self, name: &str, version: &str) -> Self {
+        let mut key = String::with_capacity(4 + name.len());
+        key.push_str("lib ");
+        key.push_str(name);
+        self.config.push((key, version.as_bytes().to_vec()));
+        self
     }
 
     /// Every library in `libs`, as [`KeyBuilder::lib`].
-    pub fn libs(self, libs: &[(&str, &str)]) -> Self {
-        libs.iter()
-            .fold(self, |key, (name, version)| key.lib(name, version))
+    pub fn libs(mut self, libs: &[(&str, &str)]) -> Self {
+        self.config.reserve(libs.len());
+        for (name, version) in libs {
+            self = self.lib(name, version);
+        }
+        self
     }
 
     pub fn finish(mut self) -> StepKey {
-        self.config.sort();
-        self.inputs.sort();
+        self.config.sort_unstable();
+        self.inputs.sort_unstable();
         let shape = self.shape();
         let inputs: Vec<Digest> = self.inputs.iter().map(|(_, digest)| *digest).collect();
         let mut hasher = Sha256::new();
@@ -94,19 +101,28 @@ impl KeyBuilder {
         let mut hasher = Sha256::new();
         hasher.update(SHAPE_ENCODING);
         field(&mut hasher, self.kind.as_bytes());
-        let mut config: Vec<&str> = self.config.iter().map(|(name, _)| name.as_str()).collect();
-        config.dedup();
-        hasher.update((config.len() as u64).to_le_bytes());
-        for name in config {
-            field(&mut hasher, name.as_bytes());
-        }
-        let mut inputs: Vec<&str> = self.inputs.iter().map(|(name, _)| name.as_str()).collect();
-        inputs.dedup();
-        hasher.update((inputs.len() as u64).to_le_bytes());
-        for name in inputs {
-            field(&mut hasher, name.as_bytes());
-        }
+        hash_unique_names(&mut hasher, self.config.iter().map(|(n, _)| n.as_str()));
+        hash_unique_names(&mut hasher, self.inputs.iter().map(|(n, _)| n.as_str()));
         Digest::from_bytes(hasher.finalize().into())
+    }
+}
+
+fn hash_unique_names<'a>(hasher: &mut Sha256, names: impl Iterator<Item = &'a str> + Clone) {
+    let mut count = 0u64;
+    let mut prev: Option<&str> = None;
+    for name in names.clone() {
+        if prev != Some(name) {
+            count += 1;
+            prev = Some(name);
+        }
+    }
+    hasher.update(count.to_le_bytes());
+    let mut prev: Option<&str> = None;
+    for name in names {
+        if prev != Some(name) {
+            field(hasher, name.as_bytes());
+            prev = Some(name);
+        }
     }
 }
 
@@ -124,7 +140,8 @@ pub(crate) struct Shape {
 /// The shape of every key this process finished, so a step's record can
 /// carry it without the step passing it along: the step is given the key
 /// alone.
-static SHAPES: Mutex<BTreeMap<StepKey, Shape>> = Mutex::new(BTreeMap::new());
+static SHAPES: LazyLock<Mutex<HashMap<StepKey, Shape>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The shape and inputs `key` was finished with in this process.
 pub(crate) fn shape_of(key: &StepKey) -> Option<Shape> {

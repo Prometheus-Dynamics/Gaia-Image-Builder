@@ -28,7 +28,7 @@ struct Graph<'r> {
     edges: Vec<EdgeDoc>,
     origins: Vec<Origin>,
     /// Inputs an edge or a constant fills, by node.
-    filled: Vec<BTreeSet<String>>,
+    filled: Vec<Vec<String>>,
     /// The named inputs a laid-out install entry takes.
     used_inputs: BTreeSet<String>,
     /// Each image's generators: what a recipe takes from them.
@@ -41,7 +41,7 @@ struct Graph<'r> {
     record: bool,
     /// Local repositories to fetch a remote's commit from first
     /// ([`crate::Setup::git_local`]).
-    git_local: BTreeMap<String, Vec<PathBuf>>,
+    git_local: &'r BTreeMap<String, Vec<PathBuf>>,
 }
 
 /// A component's `[generate]` step in one image.
@@ -93,16 +93,13 @@ impl Graph<'_> {
             label,
             file: file.to_path_buf(),
         });
-        self.filled.push(BTreeSet::new());
+        self.filled.push(Vec::new());
         Ok((self.nodes.len() - 1) as u32)
     }
 
-    fn inputs(&self, node: u32) -> Vec<&'static daedalus_registry::PortDecl> {
+    fn inputs(&self, node: u32) -> &'static [daedalus_registry::PortDecl] {
         let id = &self.nodes[node as usize].id;
-        self.registry
-            .entry(id)
-            .map(|e| e.decl.inputs.iter().collect())
-            .unwrap_or_default()
+        self.registry.entry(id).map_or(&[], |e| e.decl.inputs)
     }
 
     fn has_input(&self, node: u32, port: &str) -> bool {
@@ -140,30 +137,32 @@ impl Graph<'_> {
                 ports.join(", ")
             ));
         };
-        let key = match entry.port_type(decl) {
-            TypeRef::Key(key) => key.as_str().to_string(),
-            other => format!("{other:?}"),
-        };
         const INTS: [&str; 10] = [
             "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
         ];
-        let int = INTS.contains(&key.as_str());
+        let port_type = entry.port_type(decl);
+        let key_str = match &port_type {
+            TypeRef::Key(key) => Some(key.as_str()),
+            _ => None,
+        };
+        let int = key_str.is_some_and(|k| INTS.contains(&k));
         let fits = matches!(
-            (key.as_str(), value),
-            ("string", Lit::Str(_))
-                | ("bool", Lit::Bool(_))
-                | ("f64" | "f32", Lit::Float(_) | Lit::Int(_))
+            (key_str, value),
+            (Some("string"), Lit::Str(_))
+                | (Some("bool"), Lit::Bool(_))
+                | (Some("f64" | "f32"), Lit::Float(_) | Lit::Int(_))
         ) || (int && matches!(value, Lit::Int(_)));
         if fits {
             return Ok(());
         }
-        let scalar = int || matches!(key.as_str(), "string" | "bool" | "f64" | "f32");
-        let what = match key.as_str() {
-            "string" => "a string".to_string(),
-            "bool" => "a bool".to_string(),
-            "f64" | "f32" => "a number".to_string(),
-            k if scalar => format!("an int ({k})"),
-            k => k.to_string(),
+        let scalar = int || matches!(key_str, Some("string" | "bool" | "f64" | "f32"));
+        let what = match key_str {
+            Some("string") => "a string".to_string(),
+            Some("bool") => "a bool".to_string(),
+            Some("f64" | "f32") => "a number".to_string(),
+            Some(k) if scalar => format!("an int ({k})"),
+            Some(k) => k.to_string(),
+            None => format!("{port_type:?}"),
         };
         if !scalar {
             return Err(format!(
@@ -173,11 +172,22 @@ impl Graph<'_> {
         Err(format!("`{port}` takes {what}, not {}", shown(value)))
     }
 
+    fn mark_filled(&mut self, node: u32, port: &str) {
+        let filled = &mut self.filled[node as usize];
+        if !filled.iter().any(|p| p == port) {
+            filled.push(port.to_string());
+        }
+    }
+
+    fn is_filled(&self, node: u32, port: &str) -> bool {
+        self.filled[node as usize].iter().any(|p| p == port)
+    }
+
     fn set(&mut self, node: u32, port: &str, value: Lit) {
         self.nodes[node as usize]
             .consts
             .insert(port.to_string(), value);
-        self.filled[node as usize].insert(port.to_string());
+        self.mark_filled(node, port);
     }
 
     fn edge(&mut self, from: (u32, &str), to: (u32, &str)) {
@@ -192,19 +202,20 @@ impl Graph<'_> {
             },
             policy: EdgePolicyDoc::default(),
         });
-        self.filled[to.0 as usize].insert(to.1.to_string());
+        self.mark_filled(to.0, to.1);
     }
 
     /// `store` and the tools on every input nothing fills; anything else
     /// left unfilled is an error naming the node's description.
     fn fill(&mut self, setup: &Setup) -> Result<(), Error> {
+        let store_str = setup.store.display().to_string();
         for node in 1..self.nodes.len() as u32 {
             for port in self.inputs(node) {
-                if self.filled[node as usize].contains(port.name) {
+                if self.is_filled(node, port.name) {
                     continue;
                 }
                 if port.name == "store" {
-                    self.set(node, "store", Lit::Str(setup.store.display().to_string()));
+                    self.set(node, "store", Lit::Str(store_str.clone()));
                 } else if let Some(tool) = setup.tools.get(port.name) {
                     self.set(node, port.name, Lit::Str(tool.clone()));
                 } else if !port.optional && port.default.is_none() {
@@ -251,13 +262,13 @@ pub(crate) fn wire(
             label: "host".into(),
             file: PathBuf::new(),
         }],
-        filled: vec![BTreeSet::new()],
+        filled: vec![Vec::new()],
         used_inputs: BTreeSet::new(),
         generators: BTreeMap::new(),
         host_tools: BTreeMap::new(),
         notes: Vec::new(),
         record: setup.record.is_some(),
-        git_local: setup.git_local.clone(),
+        git_local: &setup.git_local,
     };
     if let Some(name) = &setup.record {
         let mut inputs = BTreeMap::new();
@@ -1103,7 +1114,7 @@ fn component_build(
     }
     // The target, from the board, for a builder that takes one and a
     // component that does not set its own.
-    if g.has_input(node, "triple") && !g.filled[node as usize].contains("triple") {
+    if g.has_input(node, "triple") && !g.is_filled(node, "triple") {
         let triple = target_triple(board).ok_or_else(|| {
             Error::at(
                 &board.file,
@@ -1119,7 +1130,7 @@ fn component_build(
         g.set(node, "triple", Lit::Str(triple.into()));
     }
     if g.has_input(node, "cpu")
-        && !g.filled[node as usize].contains("cpu")
+        && !g.is_filled(node, "cpu")
         && let Some(cpu) = &board.target.cpu
     {
         // Of a big.LITTLE pair (`cortex-a76.cortex-a55`), the little core:
@@ -1141,34 +1152,37 @@ fn component_build(
     }
     // The dependencies, fetched by the builder's own vendor step from what
     // the source's lock file names, when the component gives no `vendor`.
-    let vendor = format!("{id}.vendor");
     if g.has_input(node, "vendor")
-        && !g.filled[node as usize].contains("vendor")
-        && g.registry.entry(&vendor).is_some()
+        && !g.is_filled(node, "vendor")
         && let Some((from, out)) = built_from
     {
-        let fetch = g.add(&vendor, step("vendor"), file, &format!("{word}.builder"))?;
-        g.edge((from, out), (fetch, "source"));
-        if let Some(made) = toolchain {
-            g.edge((made, "tree"), (fetch, "toolchain"));
+        let vendor = format!("{id}.vendor");
+        if g.registry.entry(&vendor).is_some() {
+            let fetch = g.add(&vendor, step("vendor"), file, &format!("{word}.builder"))?;
+            g.edge((from, out), (fetch, "source"));
+            if let Some(made) = toolchain {
+                g.edge((made, "tree"), (fetch, "toolchain"));
+            }
+            // The clones on this machine, by URL: a dependency's repository may
+            // be one of them, as a component's own git source may.
+            if g.has_input(fetch, "git_local") && g.git_local.values().any(|l| !l.is_empty()) {
+                let clones: BTreeMap<&String, Vec<String>> = g
+                    .git_local
+                    .iter()
+                    .filter(|(_, paths)| !paths.is_empty())
+                    .map(|(url, paths)| {
+                        (url, paths.iter().map(|p| p.display().to_string()).collect())
+                    })
+                    .collect();
+                g.set(
+                    fetch,
+                    "git_local",
+                    Lit::Str(serde_json::to_string(&clones).unwrap_or_default()),
+                );
+            }
+            let fetched = g.first_output(fetch).unwrap_or("vendor");
+            g.edge((fetch, fetched), (node, "vendor"));
         }
-        // The clones on this machine, by URL: a dependency's repository may
-        // be one of them, as a component's own git source may.
-        if g.has_input(fetch, "git_local") && g.git_local.values().any(|l| !l.is_empty()) {
-            let clones: BTreeMap<&String, Vec<String>> = g
-                .git_local
-                .iter()
-                .filter(|(_, paths)| !paths.is_empty())
-                .map(|(url, paths)| (url, paths.iter().map(|p| p.display().to_string()).collect()))
-                .collect();
-            g.set(
-                fetch,
-                "git_local",
-                Lit::Str(serde_json::to_string(&clones).unwrap_or_default()),
-            );
-        }
-        let fetched = g.first_output(fetch).unwrap_or("vendor");
-        g.edge((fetch, fetched), (node, "vendor"));
     }
     Ok(node)
 }

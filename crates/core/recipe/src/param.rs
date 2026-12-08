@@ -57,9 +57,21 @@ impl ParamType {
 
     /// Why `value` is not one of this type, or `Ok` when it is.
     pub fn check(self, value: &toml::Value) -> Result<(), String> {
-        match self {
-            Self::File => file_value(value).map(|_| ()),
-            _ => self.lit(value).map(|_| ()),
+        match (self, value) {
+            (Self::Bool, toml::Value::Boolean(_))
+            | (Self::Int, toml::Value::Integer(_))
+            | (Self::Float, toml::Value::Float(_) | toml::Value::Integer(_))
+            | (Self::String, toml::Value::String(_)) => Ok(()),
+            (Self::Strings, toml::Value::Array(items)) => {
+                for item in items {
+                    if !matches!(item, toml::Value::String(_)) {
+                        return Err(format!("wants {self}, but an item is {}", describe(item)));
+                    }
+                }
+                Ok(())
+            }
+            (Self::File, _) => file_value(value).map(|_| ()),
+            (_, other) => Err(format!("wants {self}, got {}", describe(other))),
         }
     }
 

@@ -233,20 +233,19 @@ impl Built {
             keep[old - 1]
         });
         // The host's ports that still feed a step.
-        let fed: std::collections::BTreeSet<String> = graph
+        let fed: std::collections::HashSet<&str> = graph
             .edges
             .iter()
             .filter(|edge| edge.from.node == 0)
-            .map(|edge| edge.from.port.clone())
+            .map(|edge| edge.from.port.as_str())
             .collect();
         graph.nodes[0]
             .port_types
-            .retain(|port, _| fed.contains(port));
-        self.inputs.retain(|port, _| fed.contains(port));
-        let mut ids: Vec<String> = graph.nodes.iter().skip(1).map(|n| n.id.clone()).collect();
-        ids.sort();
-        ids.dedup();
-        self.doc.requires.retain(|r| ids.contains(&r.id));
+            .retain(|port, _| fed.contains(port.as_str()));
+        self.inputs.retain(|port, _| fed.contains(port.as_str()));
+        let ids: std::collections::HashSet<&str> =
+            graph.nodes.iter().skip(1).map(|n| n.id.as_str()).collect();
+        self.doc.requires.retain(|r| ids.contains(r.id.as_str()));
         Ok(self)
     }
 }
@@ -377,7 +376,7 @@ pub fn build(
         .filter(|n| n.kind == daedalus::layers::graph::NodeKindDoc::Node)
         .map(|n| n.id.clone())
         .collect();
-    ids.sort();
+    ids.sort_unstable();
     ids.dedup();
     let mut doc = GraphDoc::new(body);
     doc.requires = ids
