@@ -1,6 +1,6 @@
 //! `gaia.tree.merge`: layers into one tree, every path owned.
 
-use crate::walk::{Found, Node, copy, inside, list, make_dirs, set_mode};
+use crate::walk::{Found, Node, inside, list, make_dirs, set_mode};
 use crate::{entries_text, tree_input};
 use daedalus::prelude::*;
 use daedalus_cpu_author::FanIn;
@@ -15,6 +15,8 @@ const NAME: &str = "gaia.tree.merge";
 struct Claim {
     node: Node,
     mode: u32,
+    /// The file mode stored on disk in `from`, so `write` skips redundant chmods.
+    src_mode: u32,
     uid: u32,
     gid: u32,
     /// The extended attributes the layer gives the path, if any.
@@ -61,6 +63,7 @@ pub fn merge_layers(
             .config(&format!("layer {i} replaces"), layer.replaces.join("\n"))
             .input(&format!("layer {i}"), tree_input(&layer.tree, NAME)?);
     }
+    let mut built_entries: Option<Vec<FileEntry>> = None;
     let made = Step::new(&store, cx, NAME, key.finish()).look_up_or_make(
         &[
             ("tree", Path::new("tree")),
@@ -70,37 +73,52 @@ pub fn merge_layers(
             let claims = claim(&store, layers)?;
             let out = work.dir().join("tree");
             write(&out, &claims).map_err(|e| StepError::body(NAME, e))?;
-            let owned: Vec<Owned> = claims
-                .iter()
-                .map(|(path, c)| Owned {
+            let mut owned = Vec::with_capacity(claims.len());
+            let mut entries = Vec::with_capacity(claims.len());
+            for (path, c) in claims {
+                owned.push(Owned {
                     path: path.clone(),
                     mode: c.mode,
                     uid: c.uid,
                     gid: c.gid,
                     xattrs: c.xattrs.clone(),
-                    owners: c.owners.clone(),
-                })
-                .collect();
+                    owners: c.owners,
+                });
+                entries.push(FileEntry {
+                    path,
+                    mode: c.mode,
+                    uid: c.uid,
+                    gid: c.gid,
+                    xattrs: c.xattrs,
+                });
+            }
             let text = serde_json::to_vec_pretty(&owned).map_err(|e| StepError::body(NAME, e))?;
             std::fs::write(work.dir().join("owners.json"), text)
-                .map_err(|e| StepError::body(NAME, e))
+                .map_err(|e| StepError::body(NAME, e))?;
+            built_entries = Some(entries);
+            Ok(())
         },
     )?;
     let owners_ref = made.outputs["owners"];
-    let owned: Vec<Owned> = serde_json::from_slice(
-        &std::fs::read(store.path(&owners_ref)).map_err(|e| StepError::body(NAME, e))?,
-    )
-    .map_err(|e| StepError::body(NAME, e))?;
-    let entries = owned
-        .into_iter()
-        .map(|o| FileEntry {
-            path: o.path,
-            mode: o.mode,
-            uid: o.uid,
-            gid: o.gid,
-            xattrs: o.xattrs,
-        })
-        .collect();
+    let entries = match built_entries {
+        Some(entries) => entries,
+        None => {
+            let owned: Vec<Owned> = serde_json::from_slice(
+                &std::fs::read(store.path(&owners_ref)).map_err(|e| StepError::body(NAME, e))?,
+            )
+            .map_err(|e| StepError::body(NAME, e))?;
+            owned
+                .into_iter()
+                .map(|o| FileEntry {
+                    path: o.path,
+                    mode: o.mode,
+                    uid: o.uid,
+                    gid: o.gid,
+                    xattrs: o.xattrs,
+                })
+                .collect()
+        }
+    };
     Ok((
         Tree {
             object: made.outputs["tree"].into(),
@@ -116,6 +134,7 @@ pub fn merge_layers(
 /// Every path of every layer, claimed in order.
 fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, StepError> {
     let mut claims: BTreeMap<String, Claim> = BTreeMap::new();
+    let mut has_links = false;
     for layer in layers {
         let owner = &layer.owner;
         let root = layer.tree.object.path_in(store).ok_or_else(|| {
@@ -149,16 +168,30 @@ fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, Ste
                 ));
             }
         }
-        for (path, Found { node, mode }) in found {
+        for (
+            path,
+            Found {
+                node,
+                mode: src_mode,
+            },
+        ) in found
+        {
             // A path through a directory that an earlier layer made a link
             // to another directory of the image (`/lib` to `usr/lib`) is
             // the path under that directory: one tree with a merged `/usr`
             // and another that writes `/lib/modules` mean the same place.
-            let through = redirect(&claims, &path, node == Node::Dir);
-            if through != path && node == Node::Dir && claims.contains_key(&through) {
+            let redirected = if has_links {
+                redirect(&claims, &path, node == Node::Dir)
+            } else {
+                None
+            };
+            if let Some(ref through) = redirected
+                && node == Node::Dir
+                && claims.contains_key(through)
+            {
                 // The directory itself is the one the link names: nothing
                 // of this layer's to add but its name as an owner.
-                if let Some(old) = claims.get_mut(&through)
+                if let Some(old) = claims.get_mut(through)
                     && old.node == Node::Dir
                     && !old.owners.contains(owner)
                 {
@@ -167,7 +200,8 @@ fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, Ste
                 continue;
             }
             let from = root.join(&path);
-            let chosen = set.contains_key(path.as_str()) || mode != PLAIN_DIR;
+            let is_link = matches!(node, Node::Link(_));
+            let chosen = set.contains_key(path.as_str()) || src_mode != PLAIN_DIR;
             let (mode, uid, gid, xattrs) = match set.get(path.as_str()) {
                 Some(entry) => (
                     entry.mode & 0o7777,
@@ -175,12 +209,13 @@ fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, Ste
                     entry.gid,
                     entry.xattrs.clone(),
                 ),
-                None => (mode, 0, 0, BTreeMap::new()),
+                None => (src_mode, 0, 0, BTreeMap::new()),
             };
             let new = Claim {
                 chosen,
                 node,
                 mode,
+                src_mode,
                 uid,
                 gid,
                 xattrs,
@@ -188,8 +223,9 @@ fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, Ste
                 from,
                 replaced_by: None,
             };
-            let path = through;
+            let path = redirected.unwrap_or(path);
             let Some(old) = claims.get_mut(&path) else {
+                has_links |= is_link;
                 claims.insert(path, new);
                 continue;
             };
@@ -220,6 +256,7 @@ fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, Ste
                         format!("/{path}: replaced by both {first} and {owner}"),
                     ));
                 }
+                has_links |= is_link;
                 *old = Claim {
                     replaced_by: Some(owner.clone()),
                     ..new
@@ -270,62 +307,73 @@ fn claim(store: &Store, layers: &[Layer]) -> Result<BTreeMap<String, Claim>, Ste
 
 /// `path` with every leading directory that an earlier layer claimed as a
 /// link to a directory inside the image replaced by that directory; and the
-/// path itself too, when it is a directory here (`whole`). A link that
-/// leaves the image, or names a file or nothing the image has, is left: the
-/// conflict it makes is reported as one.
-fn redirect(claims: &BTreeMap<String, Claim>, path: &str, whole: bool) -> String {
-    let mut path = path.to_string();
+/// path itself too, when it is a directory here (`whole`). Returns `None`
+/// without allocating when no prefix matches a symlink.
+fn redirect(claims: &BTreeMap<String, Claim>, path: &str, whole: bool) -> Option<String> {
+    let mut owned: Option<String> = None;
     // Links to links end; a loop of them is cut off.
     for _ in 0..16 {
-        let parts: Vec<&str> = path.split('/').collect();
-        let last = if whole { parts.len() } else { parts.len() - 1 };
+        let cur = owned.as_deref().unwrap_or(path);
         let mut moved = None;
-        for n in 1..=last {
-            let prefix = parts[..n].join("/");
-            let Some(Claim {
-                node: Node::Link(target),
-                ..
-            }) = claims.get(&prefix)
-            else {
-                continue;
-            };
-            // The target, from the image's root.
-            let mut at: Vec<&str> = if target.is_absolute() {
-                Vec::new()
-            } else {
-                parts[..n - 1].to_vec()
-            };
-            let mut inside = true;
-            for part in target.components() {
-                match part {
-                    std::path::Component::Normal(name) => match name.to_str() {
-                        Some(name) => at.push(name),
-                        None => inside = false,
-                    },
-                    std::path::Component::ParentDir => inside &= at.pop().is_some(),
-                    _ => {}
-                }
+        let bytes = cur.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'/'
+                && let Some(next) = try_redirect_prefix(claims, cur, i)
+            {
+                moved = Some(next);
+                break;
             }
-            let to = at.join("/");
-            // To a directory of the image, or to another link (followed
-            // the next time round).
-            if !inside || !claims.get(&to).is_some_and(|c| c.node != Node::File) {
-                continue;
-            }
-            let rest = parts[n..].join("/");
-            moved = Some(if rest.is_empty() {
-                to
-            } else {
-                format!("{to}/{rest}")
-            });
-            break;
+        }
+        if moved.is_none() && whole {
+            moved = try_redirect_prefix(claims, cur, cur.len());
         }
         match moved {
-            Some(next) => path = next,
+            Some(next) => owned = Some(next),
             None => break,
         }
     }
-    path
+    owned
+}
+
+fn try_redirect_prefix(claims: &BTreeMap<String, Claim>, cur: &str, end: usize) -> Option<String> {
+    let prefix = &cur[..end];
+    let Claim {
+        node: Node::Link(target),
+        ..
+    } = claims.get(prefix)?
+    else {
+        return None;
+    };
+    let mut at: Vec<&str> = if target.is_absolute() {
+        Vec::new()
+    } else if let Some((parent, _)) = prefix.rsplit_once('/') {
+        parent.split('/').collect()
+    } else {
+        Vec::new()
+    };
+    let mut inside = true;
+    for part in target.components() {
+        match part {
+            std::path::Component::Normal(name) => match name.to_str() {
+                Some(name) => at.push(name),
+                None => inside = false,
+            },
+            std::path::Component::ParentDir => inside &= at.pop().is_some(),
+            _ => {}
+        }
+    }
+    let to = at.join("/");
+    // To a directory of the image, or to another link (followed
+    // the next time round).
+    if !inside || !claims.get(&to).is_some_and(|c| c.node != Node::File) {
+        return None;
+    }
+    let rest = cur.get(end + 1..).unwrap_or("");
+    Some(if rest.is_empty() {
+        to
+    } else {
+        format!("{to}/{rest}")
+    })
 }
 
 /// Writes the claimed paths, parents first, then sets each mode (deepest
@@ -339,12 +387,14 @@ fn write(out: &Path, claims: &BTreeMap<String, Claim>) -> std::io::Result<()> {
             Node::File => {
                 gaia_store::copy_file(&claim.from, &dst)?;
             }
-            Node::Link(_) => copy(&claim.from, &dst)?,
+            Node::Link(target) => std::os::unix::fs::symlink(target, &dst)?,
         }
     }
     for (path, claim) in claims.iter().rev() {
-        if !matches!(claim.node, Node::Link(_)) {
-            set_mode(&out.join(path), claim.mode)?;
+        match claim.node {
+            Node::Dir => set_mode(&out.join(path), claim.mode)?,
+            Node::File if claim.mode != claim.src_mode => set_mode(&out.join(path), claim.mode)?,
+            Node::File | Node::Link(_) => {}
         }
     }
     Ok(())

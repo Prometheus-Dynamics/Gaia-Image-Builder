@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const STREAM_HEADER_LEN: usize = 12;
 const STREAM_FOOTER_LEN: usize = 12;
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
+const ZERO_SCAN_CHUNK: usize = 256 * 1024;
+const ZERO_FEED_CHUNK: usize = 1024 * 1024;
 
 /// One block of a stream: its bytes (header, compressed data, padding and
 /// check) and the two sizes the stream's index lists for it.
@@ -70,6 +72,32 @@ pub(crate) fn block_of(
     let mut writer = xz2::write::XzEncoder::new_stream(Vec::new(), encoder()?);
     writer.write_all(data).map_err(|e| format!("encode: {e}"))?;
     let stream = writer.finish().map_err(|e| format!("encode: {e}"))?;
+    extract_single_block(stream, data.len() as u64)
+}
+
+/// Encodes `size` zero bytes without allocating a full `size`-byte zero buffer.
+fn block_of_zeros(
+    size: usize,
+    encoder: &dyn Fn() -> Result<xz2::stream::Stream, String>,
+) -> Result<(Block, [u8; STREAM_HEADER_LEN]), String> {
+    let mut writer = xz2::write::XzEncoder::new_stream(Vec::new(), encoder()?);
+    let chunk = vec![0_u8; size.min(ZERO_FEED_CHUNK)];
+    let mut remaining = size;
+    while remaining > 0 {
+        let take = remaining.min(chunk.len());
+        writer
+            .write_all(&chunk[..take])
+            .map_err(|e| format!("encode: {e}"))?;
+        remaining -= take;
+    }
+    let stream = writer.finish().map_err(|e| format!("encode: {e}"))?;
+    extract_single_block(stream, size as u64)
+}
+
+fn extract_single_block(
+    mut stream: Vec<u8>,
+    expected_uncompressed: u64,
+) -> Result<(Block, [u8; STREAM_HEADER_LEN]), String> {
     let bad = || "the encoder wrote a stream that is not one block".to_string();
     let len = stream.len();
     if len < STREAM_HEADER_LEN + STREAM_FOOTER_LEN || stream[len - 2..] != FOOTER_MAGIC {
@@ -89,19 +117,44 @@ pub(crate) fn block_of(
     let unpadded = varint(index, &mut pos)?;
     let uncompressed = varint(index, &mut pos)?;
     let end = STREAM_HEADER_LEN as u64 + unpadded.div_ceil(4) * 4;
-    if end != index_at as u64 || uncompressed != data.len() as u64 {
+    if end != index_at as u64 || uncompressed != expected_uncompressed {
         return Err(bad());
     }
     let mut header = [0_u8; STREAM_HEADER_LEN];
     header.copy_from_slice(&stream[..STREAM_HEADER_LEN]);
+    stream.truncate(index_at);
+    stream.drain(..STREAM_HEADER_LEN);
     Ok((
         Block {
-            bytes: stream[STREAM_HEADER_LEN..index_at].to_vec(),
+            bytes: stream,
             unpadded,
             uncompressed,
         },
         header,
     ))
+}
+
+fn is_all_zero(bytes: &[u8]) -> bool {
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    chunks.iter().all(|&c| u64::from_ne_bytes(c) == 0) && tail.iter().all(|&b| b == 0)
+}
+
+fn block_is_all_zero(
+    file: &File,
+    offset: u64,
+    size: usize,
+    scan_buf: &mut [u8],
+) -> std::io::Result<bool> {
+    let mut pos = 0usize;
+    while pos < size {
+        let take = (size - pos).min(scan_buf.len());
+        file.read_exact_at(&mut scan_buf[..take], offset + pos as u64)?;
+        if !is_all_zero(&scan_buf[..take]) {
+            return Ok(false);
+        }
+        pos += take;
+    }
+    Ok(true)
 }
 
 /// The file at `input` as one xz stream in `out`, in blocks of `block`
@@ -124,26 +177,27 @@ pub(crate) fn write_stream(
 
     // Which blocks are all zeros: only a full block can be the zero block.
     // A block the file system has no data in is a hole, all zeros, and is
-    // not read; a block with data in it is read and compared, since data
-    // can be zeros too.
-    let zeros = vec![0_u8; size];
-    let mut buffer = vec![0_u8; size];
+    // not read; a block with data in it is scanned in small chunks and exits
+    // on the first non-zero chunk without reading the rest of the block.
+    let mut scan_buf = vec![0_u8; size.min(ZERO_SCAN_CHUNK)];
     let mut zero = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
     let extents = data_extents(&file, len);
     for i in 0..count {
         let (offset, n) = at(i);
+        if n != block {
+            zero.push(false);
+            continue;
+        }
         let has_data = extents
             .as_ref()
             .is_none_or(|extents| extents.iter().any(|(s, e)| *s < offset + n && *e > offset));
-        if n == block && !has_data {
+        if !has_data {
             zero.push(true);
             continue;
         }
-        let n = n as usize;
-        file.read_exact_at(&mut buffer[..n], offset).map_err(io)?;
-        zero.push(n == size && buffer == zeros);
+        zero.push(block_is_all_zero(&file, offset, size, &mut scan_buf).map_err(io)?);
     }
-    drop(buffer);
+    drop(scan_buf);
 
     // Each block that holds data, encoded on its own, on up to `threads`.
     let data: Vec<u64> = (0..count).filter(|i| !zero[*i as usize]).collect();
@@ -151,16 +205,21 @@ pub(crate) fn write_stream(
     let header: Mutex<Option<[u8; STREAM_HEADER_LEN]>> = Mutex::new(None);
     let failed: Mutex<Option<String>> = Mutex::new(None);
     let next = AtomicUsize::new(0);
-    let workers = (threads.max(1) as usize).min(data.len()).max(1);
+    let workers = if data.is_empty() {
+        0
+    } else {
+        (threads.max(1) as usize).min(data.len()).max(1)
+    };
+    let any_zero = zero.iter().any(|z| *z);
     // The zero block, encoded once, beside the data blocks.
     let zero_block: Mutex<Option<Result<Block, String>>> = Mutex::new(None);
-    let encoders = workers as u64 + u64::from(zero.iter().any(|z| *z));
+    let encoders = workers as u64 + u64::from(any_zero);
     let _memory = gaia_store::hold_memory(MEMORY_BASE + MEMORY_PER_WORKER * encoders);
     let (process_start, thread_start) = (process_cpu_ns(), gaia_step::thread_cpu_ns());
     std::thread::scope(|scope| {
-        if zero.iter().any(|z| *z) {
+        if any_zero {
             scope.spawn(|| {
-                let result = block_of(&zeros, encoder).map(|(block, head)| {
+                let result = block_of_zeros(size, encoder).map(|(block, head)| {
                     if let Ok(mut slot) = header.lock() {
                         slot.get_or_insert(head);
                     }

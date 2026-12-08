@@ -4,12 +4,13 @@ use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_types::{Artifact, ArtifactKind, FileEntry, Tree};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::fs::{File, Metadata};
+use std::io::{BufReader, BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const NAME: &str = "gaia.compress.tar";
+const IO_BUF_CAPACITY: usize = 256 * 1024;
 
 /// The tree as a tar, keyed on its digest and its entries.
 #[node(id = "gaia.compress.tar", inputs(store, tree), outputs(archive))]
@@ -50,26 +51,39 @@ pub fn tar_tree(store: &str, tree: Tree, cx: &Ctx) -> Result<Artifact, StepError
     })
 }
 
-/// Every path under `root`, relative and `/`-separated, sorted by bytes.
-fn walk(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+struct TarEntry {
+    relative: String,
+    path: PathBuf,
+    meta: Metadata,
+}
+
+/// Every path under `root`, relative and `/`-separated, sorted by bytes,
+/// keeping its `symlink_metadata` so `write_tar` never stats a path twice.
+fn walk(root: &Path) -> std::io::Result<Vec<TarEntry>> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         for item in std::fs::read_dir(&dir)? {
-            let path = item?.path();
+            let item = item?;
+            let path = item.path();
             let relative = path
                 .strip_prefix(root)
                 .expect("under root")
                 .to_str()
                 .ok_or_else(|| std::io::Error::other(format!("{}: not UTF-8", path.display())))?
                 .to_string();
-            if path.symlink_metadata()?.is_dir() {
+            let meta = item.metadata()?;
+            if meta.is_dir() {
                 pending.push(path.clone());
             }
-            found.push((relative, path));
+            found.push(TarEntry {
+                relative,
+                path,
+                meta,
+            });
         }
     }
-    found.sort();
+    found.sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
     Ok(found)
 }
 
@@ -78,19 +92,20 @@ fn write_tar(root: &Path, entries: &BTreeMap<&str, &FileEntry>, out: &Path) -> R
     for path in entries.keys() {
         if !path.is_empty()
             && paths
-                .binary_search_by(|(p, _)| p.as_str().cmp(path))
+                .binary_search_by(|e| e.relative.as_str().cmp(path))
                 .is_err()
         {
             return Err(format!("an entry names {path}, which is not in the tree"));
         }
     }
     let file = File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut builder = tar::Builder::new(BufWriter::new(file));
+    let mut builder = tar::Builder::new(BufWriter::with_capacity(IO_BUF_CAPACITY, file));
     builder.follow_symlinks(false);
-    for (relative, path) in &paths {
-        let meta = path
-            .symlink_metadata()
-            .map_err(|e| format!("{relative}: {e}"))?;
+    let mut dir_name = String::new();
+    for item in &paths {
+        let relative = &item.relative;
+        let path = &item.path;
+        let meta = &item.meta;
         let entry = entries.get(relative.as_str());
         let mut header = tar::Header::new_gnu();
         header.set_mtime(0);
@@ -108,15 +123,23 @@ fn write_tar(root: &Path, entries: &BTreeMap<&str, &FileEntry>, out: &Path) -> R
         } else if meta.is_dir() {
             header.set_entry_type(tar::EntryType::Directory);
             header.set_size(0);
+            dir_name.clear();
+            dir_name.reserve(relative.len() + 1);
+            dir_name.push_str(relative);
+            dir_name.push('/');
             builder
-                .append_data(&mut header, format!("{relative}/"), std::io::empty())
+                .append_data(&mut header, &dir_name, std::io::empty())
                 .map_err(fail)?;
         } else if meta.is_file() {
             header.set_entry_type(tar::EntryType::Regular);
             header.set_size(meta.len());
             let data = File::open(path).map_err(fail)?;
+            let buf_cap = usize::try_from(meta.len())
+                .unwrap_or(IO_BUF_CAPACITY)
+                .clamp(4096, IO_BUF_CAPACITY);
+            let reader = BufReader::with_capacity(buf_cap, data);
             builder
-                .append_data(&mut header, relative, data)
+                .append_data(&mut header, relative, reader)
                 .map_err(fail)?;
         } else {
             return Err(format!("{relative}: not a file, directory or symlink"));

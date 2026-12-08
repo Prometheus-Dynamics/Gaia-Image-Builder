@@ -34,21 +34,28 @@ pub(crate) struct Found {
 /// Every path under `root`, `/`-separated and relative, sorted.
 pub(crate) fn list(root: &Path) -> io::Result<BTreeMap<String, Found>> {
     let mut found = BTreeMap::new();
-    walk(root, "", &mut found)?;
+    let mut rel = String::new();
+    let mut fs_path = root.to_path_buf();
+    walk(&mut fs_path, &mut rel, &mut found)?;
     Ok(found)
 }
 
-fn walk(dir: &Path, prefix: &str, found: &mut BTreeMap<String, Found>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+fn walk(
+    dir: &mut PathBuf,
+    prefix: &mut String,
+    found: &mut BTreeMap<String, Found>,
+) -> io::Result<()> {
+    let entries: Vec<_> = fs::read_dir(&*dir)?.collect::<io::Result<_>>()?;
+    for entry in entries {
         let name = entry.file_name().into_string().map_err(|name| {
             io::Error::other(format!("{}: not UTF-8", Path::new(&name).display()))
         })?;
-        let path = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
+        let prev_len = prefix.len();
+        if prev_len > 0 {
+            prefix.push('/');
+        }
+        prefix.push_str(&name);
+        dir.push(&name);
         let kind = entry.file_type()?;
         let mode = if kind.is_symlink() {
             0
@@ -56,21 +63,23 @@ fn walk(dir: &Path, prefix: &str, found: &mut BTreeMap<String, Found>) -> io::Re
             entry.metadata()?.permissions().mode() & 0o7777
         };
         let node = if kind.is_symlink() {
-            Node::Link(fs::read_link(entry.path())?)
+            Node::Link(fs::read_link(&*dir)?)
         } else if kind.is_dir() {
             Node::Dir
         } else if kind.is_file() {
             Node::File
         } else {
             return Err(io::Error::other(format!(
-                "{path} is not a file, directory or symlink"
+                "{prefix} is not a file, directory or symlink"
             )));
         };
         let is_dir = node == Node::Dir;
-        found.insert(path.clone(), Found { node, mode });
+        found.insert(prefix.clone(), Found { node, mode });
         if is_dir {
-            walk(&entry.path(), &path, found)?;
+            walk(dir, prefix, found)?;
         }
+        dir.pop();
+        prefix.truncate(prev_len);
     }
     Ok(())
 }

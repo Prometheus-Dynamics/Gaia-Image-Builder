@@ -24,11 +24,17 @@ impl Format {
         }
     }
 
-    fn libs(self) -> Vec<(&'static str, &'static str)> {
+    fn libs_into<'a>(
+        self,
+        zstd_slot: &'a mut [(&'static str, &'static str); 1],
+    ) -> &'a [(&'static str, &'static str)] {
         match self {
-            Self::Xz => crate::libs::XZ.to_vec(),
-            Self::Zstd => crate::libs::libzstd().to_vec(),
-            Self::Gzip => crate::libs::GZIP.to_vec(),
+            Self::Xz => crate::libs::XZ,
+            Self::Zstd => {
+                *zstd_slot = crate::libs::libzstd();
+                zstd_slot
+            }
+            Self::Gzip => crate::libs::GZIP,
         }
     }
 
@@ -142,7 +148,8 @@ fn compress(
         .ok_or_else(|| StepError::body(name, "the artifact is not in the store"))?;
     let input = store.path(&object);
     // The thread count is not in the key: the output does not depend on it.
-    let key = codec_key(name, level, object.digest, &format.libs());
+    let mut zstd_slot = [("", ""); 1];
+    let key = codec_key(name, level, object.digest, format.libs_into(&mut zstd_slot));
     let made = Step::new(&store, cx, name, key).look_up_or_make(
         &[("compressed", Path::new("compressed"))],
         |work| {
@@ -161,8 +168,9 @@ fn compress(
 /// that encode it. The thread count is not in it: the output does not
 /// depend on it.
 fn codec_key(name: &str, level: i64, input: Digest, libs: &[(&str, &str)]) -> gaia_store::StepKey {
+    let mut buf = core::fmt::NumBuffer::new();
     KeyBuilder::new(name, 1)
-        .config("level", level.to_string())
+        .config("level", level.format_into(&mut buf))
         .input("input", input)
         .libs(libs)
         .finish()

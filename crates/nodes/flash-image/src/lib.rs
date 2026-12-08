@@ -55,8 +55,7 @@ pub mod signing;
 use daedalus::prelude::*;
 use gaia_step::{Ctx, KeyBuilder, Step, StepError, Store};
 use gaia_types::{Artifact, ArtifactKind, Image, ObjectKind};
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -223,17 +222,15 @@ pub fn flash_image_keyed(
                     let signature = ed25519_sign(signer, &message);
                     let public = signer.verifying_key();
                     let record = signing::record(&signing::key_id(public.as_bytes()), &signature);
-                    let record_bin = dir.join("record.bin");
-                    std::fs::write(&record_bin, record)
-                        .map_err(|e| fail(format!("the record: {e}")))?;
                     let record_stream = dir.join("record.xz");
-                    encode_record(&record_bin, &record_stream).map_err(fail)?;
+                    let record_bytes =
+                        encode_record_bytes(&record, &record_stream).map_err(fail)?;
                     check_record(&record_stream).map_err(fail)?;
-                    concat(&[&image_stream, &record_stream], &out).map_err(fail)?;
-                    for scratch in [&image_stream, &record_stream, &record_bin] {
-                        std::fs::remove_file(scratch)
-                            .map_err(|e| fail(format!("scratch file: {e}")))?;
-                    }
+                    std::fs::rename(&image_stream, &out)
+                        .map_err(|e| fail(format!("the image: {e}")))?;
+                    append_bytes(&out, &record_bytes).map_err(fail)?;
+                    std::fs::remove_file(&record_stream)
+                        .map_err(|e| fail(format!("scratch file: {e}")))?;
                 }
             }
             check_streams(&out).map_err(fail)?;
@@ -319,11 +316,11 @@ fn encode_in(input: &Path, out: &Path, threads: u32, block: u64) -> Result<block
 /// [`encode`] must write, for the tests to compare.
 #[cfg(test)]
 fn encode_whole(input: &Path, out: &Path, threads: u32, block: u64) -> Result<(), String> {
-    let reader = File::open(input).map_err(|e| format!("encode: {e}"))?;
-    let writer = File::create(out).map_err(|e| format!("encode: {e}"))?;
+    let reader = std::fs::File::open(input).map_err(|e| format!("encode: {e}"))?;
+    let writer = std::fs::File::create(out).map_err(|e| format!("encode: {e}"))?;
     let mut reader = std::io::BufReader::with_capacity(1 << 20, reader);
     let mut encoder = xz2::write::XzEncoder::new_stream(
-        BufWriter::with_capacity(1 << 20, writer),
+        std::io::BufWriter::with_capacity(1 << 20, writer),
         mt_encoder(threads, block)?,
     );
     std::io::copy(&mut reader, &mut encoder).map_err(|e| format!("encode: {e}"))?;
@@ -334,17 +331,16 @@ fn encode_whole(input: &Path, out: &Path, threads: u32, block: u64) -> Result<()
 /// The signature record as its own xz stream: one block from liblzma's easy
 /// encoder, as before the image's stream had several. Its bytes are part of
 /// what a board reads, and are unchanged.
-fn encode_record(input: &Path, out: &Path) -> Result<(), String> {
+fn encode_record_bytes(record: &[u8], out: &Path) -> Result<Vec<u8>, String> {
     let stream = xz2::stream::Stream::new_easy_encoder(PRESET, xz2::stream::Check::Crc64)
         .map_err(|e| format!("the xz encoder: {e}"))?;
-    let record = std::fs::read(input).map_err(|e| format!("encode: {e}"))?;
-    let writer = File::create(out).map_err(|e| format!("encode: {e}"))?;
-    let mut encoder = xz2::write::XzEncoder::new_stream(BufWriter::new(writer), stream);
+    let mut encoder = xz2::write::XzEncoder::new_stream(Vec::with_capacity(256), stream);
     encoder
-        .write_all(&record)
+        .write_all(record)
         .map_err(|e| format!("encode: {e}"))?;
-    let mut writer = encoder.finish().map_err(|e| format!("encode: {e}"))?;
-    writer.flush().map_err(|e| format!("encode: {e}"))
+    let bytes = encoder.finish().map_err(|e| format!("encode: {e}"))?;
+    std::fs::write(out, &bytes).map_err(|e| format!("encode: {e}"))?;
+    Ok(bytes)
 }
 
 /// What `stream` declares, read back from its bytes: fails for a block over
@@ -422,22 +418,25 @@ fn threads() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
 }
 
-/// The parts, one after another, in `out`.
-fn concat(parts: &[&Path], out: &Path) -> Result<(), String> {
-    let mut writer = BufWriter::with_capacity(
-        1 << 20,
-        File::create(out).map_err(|e| format!("concatenate: {e}"))?,
-    );
-    for part in parts {
-        let mut reader = File::open(part).map_err(|e| format!("concatenate: {e}"))?;
-        std::io::copy(&mut reader, &mut writer).map_err(|e| format!("concatenate: {e}"))?;
-    }
-    writer.flush().map_err(|e| format!("concatenate: {e}"))
+/// Appends `tail` to `out` in place, avoiding copying the image stream.
+fn append_bytes(out: &Path, tail: &[u8]) -> Result<(), String> {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(out)
+        .map_err(|e| format!("concatenate: {e}"))?;
+    file.write_all(tail)
+        .map_err(|e| format!("concatenate: {e}"))
 }
 
 /// Lowercase hex of `bytes`.
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[usize::from(b >> 4)]);
+        out.push(HEX[usize::from(b & 0x0f)]);
+    }
+    String::from_utf8(out).expect("HEX table is ASCII")
 }
 
 /// The nodes, for a registry.
@@ -446,6 +445,12 @@ pub const NODES: [&NodeRecord; 1] = [&FLASH_IMAGE_NODE];
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+
+    fn encode_record(input: &Path, out: &Path) -> Result<(), String> {
+        let bytes = std::fs::read(input).map_err(|e| format!("encode: {e}"))?;
+        encode_record_bytes(&bytes, out).map(|_| ())
+    }
 
     /// The tests' block: 4 MiB, so a stream of several blocks, holes and
     /// zero blocks is megabytes, not hundreds. The block size is the
