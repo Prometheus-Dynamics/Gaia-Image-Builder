@@ -358,7 +358,7 @@ mod tests {
         let uuid = uuid_of(&Digest::of_bytes(b"image"));
         assert_eq!(uuid.len(), 36);
         assert_eq!(uuid.as_bytes()[14], b'4');
-        assert!(matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        std::assert_matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b');
         assert_eq!(uuid, uuid_of(&Digest::of_bytes(b"image")));
     }
 }

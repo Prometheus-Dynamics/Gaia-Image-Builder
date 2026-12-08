@@ -26,8 +26,9 @@ fn the_zero_3e_board_reads_with_its_family() {
         board.sources.keys().collect::<Vec<_>>(),
         ["linux", "rkbin", "tf-a", "u-boot"]
     );
-    assert!(
-        matches!(&board.sources["linux"], Source::Git { reference, .. } if reference == "v7.3.3")
+    std::assert_matches!(
+        &board.sources["linux"],
+        Source::Git { reference, .. } if reference == "v7.3.3"
     );
 
     let kernel = board.kernel.as_ref().expect("kernel");

@@ -440,7 +440,12 @@ static HELD: Mutex<u64> = Mutex::new(0);
 pub fn hold_memory(bytes: u64) -> MemoryHold {
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     *held = held.saturating_add(bytes);
-    MemoryHold { bytes }
+    MemoryHold {
+        _guard: core::mem::DropGuard::new(bytes, |bytes| {
+            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+            *held = held.saturating_sub(bytes);
+        }),
+    }
 }
 
 /// The memory held with [`hold_memory`] now, in bytes.
@@ -452,14 +457,7 @@ pub fn held_memory() -> u64 {
 #[derive(Debug)]
 #[must_use = "the memory is held only while this lives"]
 pub struct MemoryHold {
-    bytes: u64,
-}
-
-impl Drop for MemoryHold {
-    fn drop(&mut self) {
-        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = held.saturating_sub(self.bytes);
-    }
+    _guard: core::mem::DropGuard<u64, fn(u64)>,
 }
 
 /// The RAM work directories that are in use by this process, in bytes, and
@@ -486,8 +484,10 @@ impl RamBudget {
         }
         *used = total;
         Some(RamClaim {
-            budget: self,
-            bytes,
+            _guard: core::mem::DropGuard::new((self, bytes), |(budget, bytes)| {
+                let mut used = budget.used.lock().unwrap_or_else(PoisonError::into_inner);
+                *used = used.saturating_sub(bytes);
+            }),
         })
     }
 
@@ -497,22 +497,12 @@ impl RamBudget {
     }
 }
 
+type RamReservation = (&'static RamBudget, u64);
+
 /// A claim on a [`RamBudget`], returned when dropped.
 #[derive(Debug)]
 pub(crate) struct RamClaim {
-    budget: &'static RamBudget,
-    bytes: u64,
-}
-
-impl Drop for RamClaim {
-    fn drop(&mut self) {
-        let mut used = self
-            .budget
-            .used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *used = used.saturating_sub(self.bytes);
-    }
+    _guard: core::mem::DropGuard<RamReservation, fn(RamReservation)>,
 }
 
 #[cfg(test)]

@@ -200,14 +200,8 @@ impl Verdict {
 /// test returning, which is the test passing, the pass is recorded; when it
 /// is dropped by a panic, which is the test failing, nothing is.
 #[derive(Debug)]
-pub struct Pass(Verdict);
-
-impl Drop for Pass {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            self.0.passed();
-        }
-    }
+pub struct Pass {
+    _guard: core::mem::DropGuard<Verdict, fn(Verdict)>,
 }
 
 impl Verdict {
@@ -220,7 +214,13 @@ impl Verdict {
         if self.reused() {
             None
         } else {
-            Some(Pass(self))
+            Some(Pass {
+                _guard: core::mem::DropGuard::new(self, |verdict| {
+                    if !std::thread::panicking() {
+                        verdict.passed();
+                    }
+                }),
+            })
         }
     }
 }

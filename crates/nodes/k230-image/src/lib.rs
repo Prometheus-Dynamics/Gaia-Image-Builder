@@ -415,10 +415,7 @@ mod tests {
             hex(&SPL_HEADER[12..44]),
             "4999d7e5c39f3d40ad752fb34bea38f233f10b50b2f7eb45726332ed29f618bc"
         );
-        assert!(matches!(
-            parse_firstage(SPL_HEADER),
-            Err(Error::Short { .. })
-        ));
+        std::assert_matches!(parse_firstage(SPL_HEADER), Err(Error::Short { .. }));
     }
 
     #[test]

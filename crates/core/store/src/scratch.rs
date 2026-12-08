@@ -424,7 +424,7 @@ mod tests {
         // Forced RAM over the cap is an error, not a silent disk.
         let forced = settings(Mode::Ram, 10 * GIB);
         let refused = store.scratch_with(6 * GIB, &forced, roomy(), &shm, budget);
-        assert!(matches!(refused, Err(Error::Work { .. })));
+        std::assert_matches!(refused, Err(Error::Work { .. }));
         drop(first);
         let third = store
             .scratch_with(6 * GIB, &cap, roomy(), &shm, budget)

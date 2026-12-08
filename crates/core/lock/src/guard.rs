@@ -11,6 +11,7 @@
 //! lock run waits for builds that are reading the lock (they hold it only
 //! while they read), and fails at once on another lock run.
 
+use core::mem::DropGuard;
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use std::fs::File;
@@ -19,16 +20,9 @@ use std::path::{Path, PathBuf};
 /// Held while it lives: the lock's directory, and for a lock run its note.
 #[derive(Debug)]
 pub struct Guard {
+    // Declared before `_dir` so the note file is removed while the directory flock is still held.
+    _note: Option<DropGuard<PathBuf, fn(PathBuf)>>,
     _dir: File,
-    note: Option<PathBuf>,
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        if let Some(note) = &self.note {
-            let _ = std::fs::remove_file(note);
-        }
-    }
 }
 
 /// Where a lock run names itself: `.<lock's name>.holder` beside it.
@@ -79,8 +73,10 @@ pub fn write(lock: &Path, command: &str) -> Result<Guard, String> {
     std::fs::write(&note, format!("{}\n{command}\n", std::process::id()))
         .map_err(|e| format!("{}: {e}", note.display()))?;
     Ok(Guard {
+        _note: Some(DropGuard::new(note, |note| {
+            let _ = std::fs::remove_file(note);
+        })),
         _dir: dir,
-        note: Some(note),
     })
 }
 
@@ -90,8 +86,8 @@ pub fn read(lock: &Path) -> Result<Guard, String> {
     let dir = directory(lock)?;
     match flock(&dir, FlockOperation::NonBlockingLockShared) {
         Ok(()) => Ok(Guard {
+            _note: None,
             _dir: dir,
-            note: None,
         }),
         Err(Errno::WOULDBLOCK) => {
             // A run that has just taken it may not have written its note yet.

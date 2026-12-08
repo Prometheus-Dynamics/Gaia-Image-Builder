@@ -3,16 +3,17 @@
 //! directory under it is made writable by its owner again first.
 //! `tempfile::TempDir` alone leaves such a tree behind, silently.
 
+use core::mem::DropGuard;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// A temporary directory in `$TMPDIR`, or under a given directory.
 #[derive(Debug)]
-pub(crate) struct TestDir(Option<tempfile::TempDir>);
+pub(crate) struct TestDir(DropGuard<tempfile::TempDir, fn(tempfile::TempDir)>);
 
 impl TestDir {
     pub(crate) fn new() -> TestDir {
-        TestDir(Some(tempfile::tempdir().expect("tempdir")))
+        Self::wrap(tempfile::tempdir().expect("tempdir"))
     }
 
     /// Under `parent` (`/dev/shm`), when one can be made there.
@@ -20,20 +21,18 @@ impl TestDir {
         tempfile::Builder::new()
             .tempdir_in(parent)
             .ok()
-            .map(|dir| TestDir(Some(dir)))
+            .map(Self::wrap)
+    }
+
+    fn wrap(dir: tempfile::TempDir) -> TestDir {
+        TestDir(DropGuard::new(dir, |dir| {
+            writable(dir.path());
+            let _ = dir.close();
+        }))
     }
 
     pub(crate) fn path(&self) -> &Path {
-        self.0.as_ref().expect("the directory").path()
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        if let Some(dir) = self.0.take() {
-            writable(dir.path());
-            let _ = dir.close();
-        }
+        self.0.path()
     }
 }
 

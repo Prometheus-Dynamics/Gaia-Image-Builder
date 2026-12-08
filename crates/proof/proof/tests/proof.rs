@@ -112,7 +112,7 @@ fn a_forced_failure_stops_the_build_and_the_other_chain() {
     let mut loaded = load(&graph(&setup, &[good, broken])).expect("loads");
     let stopped = run(&mut loaded, 4, true).expect_err("the run stops");
     println!("run stopped: {stopped:?}");
-    assert!(matches!(stopped, Stopped::Run(RunError::Fault { .. })));
+    std::assert_matches!(stopped, Stopped::Run(RunError::Fault { .. }));
     let faults: Vec<_> = loaded
         .fault_reports()
         .map(|report| {
@@ -323,7 +323,7 @@ fn fail_fast_lets_a_running_step_finish_but_the_cancel_word_stops_it() {
     let took = start.elapsed();
     let (slow, fail, shown) = spans_of(root.path());
     println!("fail-fast: {stopped:?} after {took:?}\n{shown}");
-    assert!(matches!(stopped, Stopped::Run(RunError::Fault { .. })));
+    std::assert_matches!(stopped, Stopped::Run(RunError::Fault { .. }));
     assert_eq!(fail.as_deref(), Some("exit 3"));
     // The long step was cancelled by the fail-fast stop, well before its 30 s
     // sleep ended. The bound is wide: on a loaded machine the stop has been

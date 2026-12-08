@@ -176,7 +176,7 @@ fn a_missing_program_and_a_signal_are_faults() {
             .expect_err("fails")
     };
     let missing = run(Tool::new("/nonexistent/tool"));
-    assert!(matches!(missing.kind(), ErrorKind::Spawn(_)), "{missing}");
+    std::assert_matches!(missing.kind(), ErrorKind::Spawn(_), "{missing}");
     let killed = run(Tool::new("/bin/sh").arg("-c").arg("kill -TERM $$"));
     assert_eq!(killed.kind(), &ErrorKind::Signal(15), "{killed}");
 }
@@ -285,7 +285,7 @@ fn a_bodys_own_failure_is_whole_in_a_run_log() {
             Err(StepError::body("test.check", message))
         })
         .expect_err("the body fails");
-    assert!(matches!(error.kind(), ErrorKind::Body(_)));
+    std::assert_matches!(error.kind(), ErrorKind::Body(_));
     let log = error.log().expect("the failure names a log");
     let text = std::fs::read_to_string(log).expect("read the log");
     println!("{text}");
@@ -401,7 +401,7 @@ fn a_refused_line_fails_the_run_as_it_is_printed() {
             Ok(())
         })
         .expect_err("refused at exit");
-    assert!(matches!(error.kind(), ErrorKind::Body(_)), "{error}");
+    std::assert_matches!(error.kind(), ErrorKind::Body(_), "{error}");
     Step::new(&store, &cx, "test.tool", KeyBuilder::new("z", 1).finish())
         .look_up_or_make(&[("out", Path::new("out"))], |work| {
             work.run(&tool("echo 'all jobs ran' >&2"))?;

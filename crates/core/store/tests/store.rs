@@ -1,3 +1,4 @@
+use core::mem::DropGuard;
 use gaia_store::{
     Check, Digest, Keep, Kind, ObjectRef, StepKey, Store, file_digest, source_tree_digest,
     tree_digest,
@@ -10,35 +11,31 @@ use std::time::{Duration, SystemTime};
 /// A temporary directory removed even when a case leaves a read-only
 /// directory in it: on drop its directories get their owner's write back
 /// first (`tempfile::TempDir` alone leaves such a tree behind, silently).
-struct TestDir(Option<tempfile::TempDir>);
+struct TestDir(DropGuard<tempfile::TempDir, fn(tempfile::TempDir)>);
 
 impl TestDir {
     fn new() -> TestDir {
-        TestDir(Some(tempfile::tempdir().expect("tempdir")))
+        let dir = tempfile::tempdir().expect("tempdir");
+        TestDir(DropGuard::new(dir, |dir| {
+            let mut stack = vec![dir.path().to_path_buf()];
+            while let Some(path) = stack.pop() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    let mode = meta.permissions().mode();
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o700));
+                    if let Ok(entries) = fs::read_dir(&path) {
+                        stack.extend(entries.flatten().map(|entry| entry.path()));
+                    }
+                }
+            }
+            let _ = dir.close();
+        }))
     }
 
     fn path(&self) -> &Path {
-        self.0.as_ref().expect("the directory").path()
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let Some(dir) = self.0.take() else { return };
-        let mut stack = vec![dir.path().to_path_buf()];
-        while let Some(path) = stack.pop() {
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                let mode = meta.permissions().mode();
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode | 0o700));
-                if let Ok(entries) = fs::read_dir(&path) {
-                    stack.extend(entries.flatten().map(|entry| entry.path()));
-                }
-            }
-        }
-        let _ = dir.close();
+        self.0.path()
     }
 }
 

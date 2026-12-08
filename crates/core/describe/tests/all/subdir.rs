@@ -46,10 +46,7 @@ fn a_git_source_reads_its_subdir() {
 
     // Without one, the root is the tree.
     let board = board_with("git = \"u\"\nref = \"v\"").expect("reads");
-    assert!(matches!(
-        &board.sources["x"],
-        Source::Git { subdir: None, .. }
-    ));
+    std::assert_matches!(&board.sources["x"], Source::Git { subdir: None, .. });
 }
 
 #[test]

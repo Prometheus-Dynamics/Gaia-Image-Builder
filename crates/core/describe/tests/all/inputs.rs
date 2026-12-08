@@ -60,10 +60,10 @@ fn an_install_entry_reads_a_named_input() {
 fn the_existing_forms_read_as_they_did() {
     let (read, _dir) = install_from("{ file = \"files/a\" }");
     let component = read.expect("reads");
-    assert!(matches!(
+    std::assert_matches!(
         &component.install[0].from,
         InstallFrom::File(FileRef::Local { .. })
-    ));
+    );
     let (read, _dir) = install_from("{ source = \"s\", path = \"p\" }");
     let error = read.expect_err("no source named s");
     assert!(error.message.contains("no source named `s`"), "{error}");

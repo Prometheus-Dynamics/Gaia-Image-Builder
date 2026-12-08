@@ -380,16 +380,16 @@ mod tests {
     #[test]
     fn no_tool_on_the_machine_is_buildroots() {
         let none = choose(None, false, &ASKED);
-        assert!(
-            matches!(&none, Choice::Buildroot(r) if r.contains("no mkfs.erofs on this machine")),
-            "{none:?}"
+        std::assert_matches!(
+            &none,
+            Choice::Buildroot(r) if r.contains("no mkfs.erofs on this machine")
         );
         let empty = choose(Some(""), false, &ASKED);
-        assert!(matches!(empty, Choice::Buildroot(_)));
+        std::assert_matches!(empty, Choice::Buildroot(_));
         let missing = choose(Some("/nonexistent/mkfs.erofs"), false, &ASKED);
-        assert!(
-            matches!(&missing, Choice::Buildroot(r) if r.contains("--version")),
-            "{missing:?}"
+        std::assert_matches!(
+            &missing,
+            Choice::Buildroot(r) if r.contains("--version")
         );
     }
 

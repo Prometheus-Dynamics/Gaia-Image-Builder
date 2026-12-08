@@ -205,18 +205,18 @@ mod tests {
                 .vtbl_records(),
             17
         );
-        assert!(matches!(
+        std::assert_matches!(
             Geometry::new(100_000, 2048, None, None),
             Err(GeometryError::NotPowersOfTwo { .. })
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             Geometry::new(4096, 4096, None, None),
             Err(GeometryError::PebTooSmall { .. })
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             Geometry::new(128 * 1024, 2048, Some(4096), None),
             Err(GeometryError::SubPage { .. })
-        ));
+        );
         let error = Geometry::new(128 * 1024, 2048, None, Some(32)).expect_err("offset");
         assert!(error.to_string().contains("multiple of 8"), "{error}");
     }

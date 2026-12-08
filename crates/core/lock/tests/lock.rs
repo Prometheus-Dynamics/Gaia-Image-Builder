@@ -251,7 +251,7 @@ fn a_lock_not_in_form_is_refused() {
     ];
     for text in bad {
         let error = Lock::parse(&text).expect_err("refused");
-        assert!(matches!(error, LockError::Parse(_)), "{error}");
+        std::assert_matches!(error, LockError::Parse(_), "{error}");
     }
 }
 

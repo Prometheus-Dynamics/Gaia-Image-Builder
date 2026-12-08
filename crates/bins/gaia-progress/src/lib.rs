@@ -355,8 +355,10 @@ impl Printer {
     /// `[done/total]`, the total never below what is done.
     fn count(&self) -> String {
         let total = self.options.total.max(self.done);
-        let width = total.to_string().len();
-        format!("[{:>width$}/{total}]", self.done)
+        let mut buf = core::fmt::NumBuffer::new();
+        let total_str = total.format_into(&mut buf);
+        let width = total_str.len();
+        format!("[{:>width$}/{total_str}]", self.done)
     }
 }
 

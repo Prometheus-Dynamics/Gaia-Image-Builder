@@ -630,17 +630,11 @@ mod tests {
         let reverse = reverse_dependencies(INFO).expect("reverse");
         let old = manifest(BASE, &[]);
         let new = manifest(&BASE.replace("\"one\"", "\"two\""), &[]);
-        assert!(matches!(
-            plan(Some(&old), &new, &reverse, false),
-            Reuse::Clean(_)
-        ));
+        std::assert_matches!(plan(Some(&old), &new, &reverse, false), Reuse::Clean(_));
         let mut fewer = old.clone();
         fewer.packages.remove("busybox");
-        assert!(matches!(
-            plan(Some(&old), &fewer, &reverse, false),
-            Reuse::Clean(_)
-        ));
-        assert!(matches!(plan(None, &old, &reverse, false), Reuse::Clean(_)));
+        std::assert_matches!(plan(Some(&old), &fewer, &reverse, false), Reuse::Clean(_));
+        std::assert_matches!(plan(None, &old, &reverse, false), Reuse::Clean(_));
     }
 
     #[test]

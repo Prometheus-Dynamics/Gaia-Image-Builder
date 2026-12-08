@@ -567,25 +567,25 @@ mod tests {
             parsed("build p.toml --tool git").expect_err("an error"),
             "--tool takes NAME=PATH, not `git`"
         );
-        assert!(matches!(
+        std::assert_matches!(
             parsed("validate p.toml --recipes r"),
             Ok(Command::Validate(Validate {
                 recipes: Some(_),
                 ..
             }))
-        ));
+        );
         assert_eq!(
             parsed("clean extra").expect_err("an error"),
             "clean takes no `extra`"
         );
-        assert!(matches!(
+        std::assert_matches!(
             parsed("clean --keep 1 --dry-run"),
             Ok(Command::Clean(Clean {
                 keep: Some(1),
                 dry_run: true,
                 ..
             }))
-        ));
+        );
         assert_eq!(
             parsed("frob").expect_err("an error"),
             "no command `frob`; try `gaia --help`"

@@ -596,15 +596,12 @@ mod tests {
         assert_eq!(EcHeader::decode(&bytes), Ok(Some(ec)));
         assert_eq!(ec.validate(), Ok(()));
         bytes[9] ^= 1;
-        assert!(matches!(
-            EcHeader::decode(&bytes),
-            Err(HeaderError::Crc { .. })
-        ));
+        std::assert_matches!(EcHeader::decode(&bytes), Err(HeaderError::Crc { .. }));
         assert_eq!(EcHeader::decode(&[0xff; 64]), Ok(None));
-        assert!(matches!(
+        std::assert_matches!(
             EcHeader::decode(&[0; 10]),
             Err(HeaderError::TooShort { len: 10, .. })
-        ));
+        );
 
         let vid = VidHeader {
             data_size: 100,

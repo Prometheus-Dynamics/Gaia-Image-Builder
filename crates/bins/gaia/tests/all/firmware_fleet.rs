@@ -2128,7 +2128,7 @@ fn cargo_sbom_parses_real_workspace_cargo_lock_deterministically() {
     assert_eq!(sbom.format, SBOM_FORMAT);
     assert_eq!(sbom.version, SBOM_VERSION);
     assert_eq!(sbom.lockfile, "Cargo.lock");
-    assert!(matches!(sbom.lockfile_version, 3 | 4));
+    std::assert_matches!(sbom.lockfile_version, 3 | 4);
     assert_eq!(
         sbom.counts.total,
         sbom.counts.registry + sbom.counts.git + sbom.counts.workspace_path
