@@ -17,7 +17,7 @@ test = false
 daedalus = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_path_to_error = "0.1"
-toml = "0.9"
+toml = "1.2"
 
 [dev-dependencies]
 daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380" }

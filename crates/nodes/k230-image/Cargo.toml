@@ -15,9 +15,8 @@ daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git
 daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380" }
 flate2 = "=1.1.11"
 gaia-step = { path = "../../core/step" }
-gaia-store = { path = "../../core/store" }
 gaia-types = { path = "../../core/types" }
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 
 [[bin]]
 name = "k230-firstage"

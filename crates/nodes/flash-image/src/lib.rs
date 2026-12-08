@@ -75,8 +75,8 @@ const OUTPUT: &str = "first-flash.img.xz";
 pub const LIBS: &[(&str, &str)] = &[
     ("xz2", "0.1.7"),
     ("lzma-sys", "0.1.20"),
-    ("ed25519-dalek", "2.2.0"),
-    ("sha2", "0.11.1"),
+    ("ed25519-dalek", "3.0.0"),
+    ("sha2", "0.11.3"),
 ];
 
 /// The first-flash `.img.xz` of the raw `image`, for the board `board` and the

@@ -9,20 +9,20 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-base64 = "=0.22.1"
-blake2 = "=0.10.6"
+base64 = "=0.23.1"
+blake2 = "=0.11.0"
 daedalus = { workspace = true }
 daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380" }
 daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380" }
 daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380" }
-ed25519-dalek = "=2.2.0"
+ed25519-dalek = "=3.0.0"
 gaia-step = { path = "../../core/step" }
 gaia-store = { path = "../../core/store" }
 gaia-types = { path = "../../core/types" }
 lzma-sys = { version = "=0.1.20", features = ["static"] }
 rustix = { version = "1", features = ["fs", "time"] }
 serde_json = "1"
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 xz2 = "=0.1.7"
 zeroize = "1"
 
