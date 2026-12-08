@@ -119,12 +119,24 @@ impl Store {
 
     /// Where `object` is, or would be, in the store.
     pub fn path(&self, object: &ObjectRef) -> PathBuf {
-        let hex = object.digest.hex();
-        self.root
-            .join("objects")
-            .join(object.kind.dir_name())
-            .join(&hex[..2])
-            .join(hex)
+        let mut hex_buf = [0u8; 64];
+        let hex = object.digest.hex_str(&mut hex_buf);
+        let root_os = self.root.as_os_str();
+        let kind_dir = object.kind.dir_name();
+        // `<root>/objects/<kind>/<2 hex>/<64 hex>`
+        let mut out =
+            std::ffi::OsString::with_capacity(root_os.len() + 10 + kind_dir.len() + 1 + 2 + 1 + 64);
+        out.push(root_os);
+        if !self.root.as_os_str().as_encoded_bytes().ends_with(b"/") {
+            out.push("/");
+        }
+        out.push("objects/");
+        out.push(kind_dir);
+        out.push("/");
+        out.push(&hex[..2]);
+        out.push("/");
+        out.push(hex);
+        PathBuf::from(out)
     }
 
     /// Whether `object` is in the store, checked as `check` says.
@@ -293,11 +305,20 @@ impl Store {
     }
 
     fn entry_path(&self, key: &StepKey) -> PathBuf {
-        let hex = key.0.hex();
-        self.root
-            .join("entries")
-            .join(&hex[..2])
-            .join(format!("{hex}.json"))
+        let mut hex_buf = [0u8; 64];
+        let hex = key.0.hex_str(&mut hex_buf);
+        let root_os = self.root.as_os_str();
+        let mut out = std::ffi::OsString::with_capacity(root_os.len() + 10 + 2 + 1 + 64 + 5);
+        out.push(root_os);
+        if !root_os.as_encoded_bytes().ends_with(b"/") {
+            out.push("/");
+        }
+        out.push("entries/");
+        out.push(&hex[..2]);
+        out.push("/");
+        out.push(hex);
+        out.push(".json");
+        PathBuf::from(out)
     }
 }
 

@@ -199,16 +199,24 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
             reason: "not a directory".into(),
         });
     }
+    copy_dir(from, to, metadata.permissions())
+}
+
+fn copy_dir(from: &Path, to: &Path, permissions: fs::Permissions) -> Result<()> {
     fs::create_dir(to).map_err(|e| Error::io("create", to, e))?;
     for entry in fs::read_dir(from).map_err(|e| Error::io("list", from, e))? {
         let entry = entry.map_err(|e| Error::io("list", from, e))?;
-        let source = entry.path();
-        let target = to.join(entry.file_name());
+        let name = entry.file_name();
+        let source = from.join(&name);
+        let target = to.join(&name);
         let kind = entry
             .file_type()
             .map_err(|e| Error::io("stat", &source, e))?;
         if kind.is_dir() {
-            copy_tree(&source, &target)?;
+            let sub_meta = entry
+                .metadata()
+                .map_err(|e| Error::io("stat", &source, e))?;
+            copy_dir(&source, &target, sub_meta.permissions())?;
         } else if kind.is_file() {
             copy_file(&source, &target).map_err(|e| Error::io("copy", &source, e))?;
         } else if kind.is_symlink() {
@@ -219,7 +227,7 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         }
     }
     // The mode last, so a read-only directory is filled before it closes.
-    fs::set_permissions(to, metadata.permissions()).map_err(|e| Error::io("chmod", to, e))
+    fs::set_permissions(to, permissions).map_err(|e| Error::io("chmod", to, e))
 }
 
 /// Syncs a directory so a rename into it survives a power cut. Best effort:

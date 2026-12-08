@@ -120,6 +120,13 @@ pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
     Ok(lock)
 }
 
+fn is_sha256_digest(text: &str) -> bool {
+    let Some(hex) = text.strip_prefix("sha256:") else {
+        return false;
+    };
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
     let resolved = entry.resolved();
     let good = match entry {
@@ -129,13 +136,10 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
                     .bytes()
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         }
-        Entry::Fixed { inputs, .. } => [resolved, inputs.as_str()]
-            .iter()
-            .all(|d| d.starts_with("sha256:") && gaia_store::Digest::parse(d).is_some()),
+        Entry::Fixed { inputs, .. } => is_sha256_digest(resolved) && is_sha256_digest(inputs),
         Entry::Downloads { files, .. } => {
             for file in files {
-                let digest_ok = file.digest.starts_with("sha256:")
-                    && gaia_store::Digest::parse(&file.digest).is_some();
+                let digest_ok = is_sha256_digest(&file.digest);
                 let urls_ok = !file.urls.is_empty()
                     && file
                         .urls
@@ -148,9 +152,9 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
                     )));
                 }
             }
-            resolved.starts_with("sha256:") && gaia_store::Digest::parse(resolved).is_some()
+            is_sha256_digest(resolved)
         }
-        _ => resolved.starts_with("sha256:") && gaia_store::Digest::parse(resolved).is_some(),
+        _ => is_sha256_digest(resolved),
     };
     if good {
         Ok(())
@@ -167,11 +171,25 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
 }
 
 pub(crate) fn render(lock: &Lock) -> String {
-    let mut out = String::from(HEADER);
+    let estimated_bytes = HEADER.len()
+        + 16
+        + lock
+            .entries
+            .values()
+            .map(|entry| match entry {
+                Entry::Downloads { files, .. } => 160 + files.len() * 220,
+                _ => 192,
+            })
+            .sum::<usize>();
+    let mut out = String::with_capacity(estimated_bytes);
+    out.push_str(HEADER);
     let _ = writeln!(out, "version = {VERSION}");
     for (name, entry) in &lock.entries {
-        let _ = writeln!(out, "\n[source.{}]", quoted(name));
-        let _ = writeln!(out, "kind = {}", quoted(entry.kind()));
+        out.push_str("\n[source.");
+        push_quoted(&mut out, name);
+        out.push_str("]\nkind = ");
+        push_quoted(&mut out, entry.kind());
+        out.push('\n');
         let fields: [(&str, &str); 3] = match entry {
             Entry::Git {
                 url,
@@ -187,34 +205,51 @@ pub(crate) fn render(lock: &Lock) -> String {
             | Entry::Dockerfile { path, digest } => [("path", path), ("digest", digest), ("", "")],
             Entry::Fixed { inputs, digest } => [("inputs", inputs), ("digest", digest), ("", "")],
             Entry::Downloads { inputs, files } => {
-                let _ = writeln!(out, "inputs = {}", quoted(inputs));
+                out.push_str("inputs = ");
+                push_quoted(&mut out, inputs);
                 // One file a line, so a change shows as lines in a diff.
-                out.push_str("files = [\n");
+                out.push_str("\nfiles = [\n");
                 for file in files {
-                    let urls: Vec<String> = file.urls.iter().map(|u| quoted(u)).collect();
-                    let _ = writeln!(
-                        out,
-                        "  {{ path = {}, digest = {}, hashed = {}, urls = [{}] }},",
-                        quoted(&file.path),
-                        quoted(&file.digest),
-                        quoted(file.hashed.as_str()),
-                        urls.join(", ")
-                    );
+                    out.push_str("  { path = ");
+                    push_quoted(&mut out, &file.path);
+                    out.push_str(", digest = ");
+                    push_quoted(&mut out, &file.digest);
+                    out.push_str(", hashed = ");
+                    push_quoted(&mut out, file.hashed.as_str());
+                    out.push_str(", urls = [");
+                    for (i, url) in file.urls.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        push_quoted(&mut out, url);
+                    }
+                    out.push_str("] },\n");
                 }
                 out.push_str("]\n");
                 continue;
             }
         };
         for (key, value) in fields.iter().filter(|(key, _)| !key.is_empty()) {
-            let _ = writeln!(out, "{key} = {}", quoted(value));
+            out.push_str(key);
+            out.push_str(" = ");
+            push_quoted(&mut out, value);
+            out.push('\n');
         }
     }
     out
 }
 
-/// A TOML basic string.
-fn quoted(text: &str) -> String {
-    let mut out = String::from("\"");
+/// Appends a TOML basic string directly into `out`.
+fn push_quoted(out: &mut String, text: &str) {
+    out.push('"');
+    if text
+        .bytes()
+        .all(|b| matches!(b, 0x20..=0x7e) && b != b'"' && b != b'\\')
+    {
+        out.push_str(text);
+        out.push('"');
+        return;
+    }
     for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -228,5 +263,4 @@ fn quoted(text: &str) -> String {
         }
     }
     out.push('"');
-    out
 }

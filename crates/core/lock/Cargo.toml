@@ -13,7 +13,6 @@ repository.workspace = true
 test = false
 
 [dependencies]
-gaia-store = { path = "../store" }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1.2"

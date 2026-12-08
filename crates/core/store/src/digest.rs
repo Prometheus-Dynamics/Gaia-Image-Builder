@@ -13,19 +13,21 @@
 
 use crate::{Error, Result};
 use sha2::{Digest as _, Sha256};
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Bumped when the tree listing's encoding changes, which changes every tree
 /// digest.
 const TREE_ENCODING: &[u8] = b"gaia-tree\0v1\0";
 
-const READ_BUFFER: usize = 64 * 1024;
+const READ_BUFFER: usize = 128 * 1024;
+const HASH_BATCH_CAPACITY: usize = 64 * 1024;
 /// Trees with at least this many regular files and bytes hash files across
 /// worker threads; smaller trees hash inline to avoid thread-spawn overhead.
 const PARALLEL_MIN_FILES: usize = 16;
@@ -45,14 +47,19 @@ impl Digest {
         &self.0
     }
 
+    /// Encodes the 64 lowercase hex ASCII bytes into `buf` with no heap allocation.
+    pub(crate) fn hex_str<'a>(&self, buf: &'a mut [u8; 64]) -> &'a str {
+        for (i, &byte) in self.0.iter().enumerate() {
+            buf[i * 2] = HEX[usize::from(byte >> 4)];
+            buf[i * 2 + 1] = HEX[usize::from(byte & 0x0f)];
+        }
+        std::str::from_utf8(buf).expect("HEX table is ASCII")
+    }
+
     /// The 64 lowercase hex digits, without the `sha256:` prefix.
     pub fn hex(&self) -> String {
-        let mut out = String::with_capacity(64);
-        for byte in self.0 {
-            out.push(char::from(HEX[usize::from(byte >> 4)]));
-            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-        out
+        let mut buf = [0u8; 64];
+        self.hex_str(&mut buf).to_owned()
     }
 
     /// Reads `sha256:<hex>` or bare `<hex>`.
@@ -62,8 +69,9 @@ impl Digest {
             return None;
         }
         let mut bytes = [0_u8; 32];
-        for (index, pair) in hex.as_bytes().chunks(2).enumerate() {
-            bytes[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+        for (index, &[hi, lo]) in pairs.iter().enumerate() {
+            bytes[index] = (nibble(hi)? << 4) | nibble(lo)?;
         }
         Some(Self(bytes))
     }
@@ -86,7 +94,9 @@ fn nibble(c: u8) -> Option<u8> {
 
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "sha256:{}", self.hex())
+        let mut buf = [0u8; 64];
+        f.write_str("sha256:")?;
+        f.write_str(self.hex_str(&mut buf))
     }
 }
 
@@ -141,32 +151,40 @@ pub fn source_tree_digest(root: &Path) -> Result<Digest> {
 }
 
 fn listing_digest(mut entries: Vec<Listed>) -> Digest {
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut hasher = Sha256::new();
-    hasher.update(TREE_ENCODING);
+    let mut batch = Vec::with_capacity(HASH_BATCH_CAPACITY);
+    batch.extend_from_slice(TREE_ENCODING);
+    let push_field = |batch: &mut Vec<u8>, bytes: &[u8]| {
+        batch.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        batch.extend_from_slice(bytes);
+    };
     for entry in &entries {
-        let field = |hasher: &mut Sha256, bytes: &[u8]| {
-            hasher.update((bytes.len() as u64).to_le_bytes());
-            hasher.update(bytes);
-        };
         match &entry.kind {
             Entry::Dir { mode } => {
-                hasher.update(b"d");
-                field(&mut hasher, &entry.path);
-                hasher.update(mode.to_le_bytes());
+                batch.push(b'd');
+                push_field(&mut batch, &entry.path);
+                batch.extend_from_slice(&mode.to_le_bytes());
             }
             Entry::File { mode, digest } => {
-                hasher.update(b"f");
-                field(&mut hasher, &entry.path);
-                hasher.update(mode.to_le_bytes());
-                hasher.update(digest.as_bytes());
+                batch.push(b'f');
+                push_field(&mut batch, &entry.path);
+                batch.extend_from_slice(&mode.to_le_bytes());
+                batch.extend_from_slice(digest.as_bytes());
             }
             Entry::Link { target } => {
-                hasher.update(b"l");
-                field(&mut hasher, &entry.path);
-                field(&mut hasher, target);
+                batch.push(b'l');
+                push_field(&mut batch, &entry.path);
+                push_field(&mut batch, target);
             }
         }
+        if batch.len() >= HASH_BATCH_CAPACITY {
+            hasher.update(&batch);
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        hasher.update(&batch);
     }
     Digest(hasher.finalize().into())
 }
@@ -185,17 +203,29 @@ enum Entry {
 
 struct PendingFile {
     path: Vec<u8>,
-    fs_path: PathBuf,
     mode: u32,
+}
+
+fn root_prefix_bytes(root: &Path) -> Vec<u8> {
+    let raw = root.as_os_str().as_bytes();
+    let mut buf = Vec::with_capacity(raw.len() + 128);
+    buf.extend_from_slice(raw);
+    if !buf.is_empty() && !buf.ends_with(b"/") {
+        buf.push(b'/');
+    }
+    buf
 }
 
 fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
     let mut entries = Vec::new();
     let mut files = Vec::new();
     let mut total_bytes = 0_u64;
+    let mut fs_buf = root_prefix_bytes(root);
+    let base_len = fs_buf.len();
     walk(
         root,
-        &mut Vec::new(),
+        &mut fs_buf,
+        base_len,
         &mut entries,
         &mut files,
         &mut total_bytes,
@@ -216,7 +246,10 @@ fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
     if workers <= 1 {
         let mut buffer = [0_u8; READ_BUFFER];
         for file in files {
-            let digest = file_digest_with(&file.fs_path, &mut buffer)?;
+            fs_buf.truncate(base_len);
+            fs_buf.extend_from_slice(&file.path);
+            let fs_path = Path::new(OsStr::from_bytes(&fs_buf));
+            let digest = file_digest_with(fs_path, &mut buffer)?;
             entries.push(Listed {
                 path: file.path,
                 kind: Entry::File {
@@ -230,6 +263,7 @@ fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
 
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
+    let root_bytes = &fs_buf[..base_len];
     let parts: Vec<Result<Vec<(usize, Digest)>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -238,6 +272,8 @@ fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
                 let failed = &failed;
                 scope.spawn(move || {
                     let mut buffer = [0_u8; READ_BUFFER];
+                    let mut path_buf = Vec::with_capacity(root_bytes.len() + 128);
+                    path_buf.extend_from_slice(root_bytes);
                     let mut local = Vec::new();
                     loop {
                         if failed.load(Ordering::Relaxed) {
@@ -247,7 +283,10 @@ fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
                         let Some(file) = files.get(index) else {
                             break;
                         };
-                        match file_digest_with(&file.fs_path, &mut buffer) {
+                        path_buf.truncate(root_bytes.len());
+                        path_buf.extend_from_slice(&file.path);
+                        let fs_path = Path::new(OsStr::from_bytes(&path_buf));
+                        match file_digest_with(fs_path, &mut buffer) {
                             Ok(digest) => local.push((index, digest)),
                             Err(error) => {
                                 failed.store(true, Ordering::Relaxed);
@@ -281,7 +320,8 @@ fn collect_entries(root: &Path, allow_parallel: bool) -> Result<Vec<Listed>> {
 
 fn walk(
     dir: &Path,
-    prefix: &mut Vec<u8>,
+    fs_buf: &mut Vec<u8>,
+    base_len: usize,
     out: &mut Vec<Listed>,
     files: &mut Vec<PendingFile>,
     total_bytes: &mut u64,
@@ -289,40 +329,43 @@ fn walk(
     let entries = fs::read_dir(dir).map_err(|e| Error::io("list", dir, e))?;
     for entry in entries {
         let entry = entry.map_err(|e| Error::io("list", dir, e))?;
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|e| Error::io("stat", &path, e))?;
-        let start = prefix.len();
-        if !prefix.is_empty() {
-            prefix.push(b'/');
+        let start = fs_buf.len();
+        if start > base_len {
+            fs_buf.push(b'/');
         }
-        prefix.extend_from_slice(entry.file_name().as_bytes());
-        let mode = metadata.permissions().mode() & 0o7777;
-        let file_type = metadata.file_type();
-        if file_type.is_dir() {
+        fs_buf.extend_from_slice(entry.file_name().as_bytes());
+        let rel_path = &fs_buf[base_len..];
+        let path = Path::new(OsStr::from_bytes(fs_buf));
+        let file_type = entry.file_type().map_err(|e| Error::io("stat", path, e))?;
+        if file_type.is_symlink() {
+            let target = fs::read_link(path).map_err(|e| Error::io("read link", path, e))?;
             out.push(Listed {
-                path: prefix.clone(),
-                kind: Entry::Dir { mode },
-            });
-            walk(&path, prefix, out, files, total_bytes)?;
-        } else if file_type.is_file() {
-            *total_bytes = total_bytes.saturating_add(metadata.len());
-            files.push(PendingFile {
-                path: prefix.clone(),
-                fs_path: path,
-                mode,
-            });
-        } else if file_type.is_symlink() {
-            let target = fs::read_link(&path).map_err(|e| Error::io("read link", &path, e))?;
-            out.push(Listed {
-                path: prefix.clone(),
+                path: rel_path.to_vec(),
                 kind: Entry::Link {
                     target: target.as_os_str().as_bytes().to_vec(),
                 },
             });
+        } else if file_type.is_dir() {
+            let metadata = fs::symlink_metadata(path).map_err(|e| Error::io("stat", path, e))?;
+            let mode = metadata.permissions().mode() & 0o7777;
+            out.push(Listed {
+                path: rel_path.to_vec(),
+                kind: Entry::Dir { mode },
+            });
+            let sub = path.to_path_buf();
+            walk(&sub, fs_buf, base_len, out, files, total_bytes)?;
+        } else if file_type.is_file() {
+            let metadata = fs::symlink_metadata(path).map_err(|e| Error::io("stat", path, e))?;
+            let mode = metadata.permissions().mode() & 0o7777;
+            *total_bytes = total_bytes.saturating_add(metadata.len());
+            files.push(PendingFile {
+                path: rel_path.to_vec(),
+                mode,
+            });
         } else {
-            return Err(Error::Unsupported(path));
+            return Err(Error::Unsupported(path.to_path_buf()));
         }
-        prefix.truncate(start);
+        fs_buf.truncate(start);
     }
     Ok(())
 }
