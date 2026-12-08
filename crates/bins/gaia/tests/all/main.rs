@@ -17,6 +17,7 @@ mod input;
 mod lib_tests;
 mod lock_guard;
 mod os;
+mod perf;
 mod prefetch;
 mod qemu_board_sysfs;
 mod qemu_riscv64;
