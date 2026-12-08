@@ -13,7 +13,7 @@ repository = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder"
 
 [workspace.dependencies]
 # Daedalus `next`, locked by commit. Moving the lock is its own PR.
-daedalus = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380", features = ["std", "threads"] }
+daedalus = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "0bca3c8225b6a7ed02c21ce79a81bc3baf9b27d6", features = ["std", "threads"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

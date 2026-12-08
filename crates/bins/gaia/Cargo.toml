@@ -17,7 +17,7 @@ ctrlc = "3"
 daedalus = { workspace = true }
 flate2 = "=1.1.11"
 toml = "1.2"
-daedalus-cpu = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "520c49b7510c73eadb5e7160f24ff46e783b3380" }
+daedalus-cpu = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "0bca3c8225b6a7ed02c21ce79a81bc3baf9b27d6" }
 gaia-build-command = { path = "../../nodes/build-command" }
 gaia-build-go = { path = "../../nodes/build-go" }
 gaia-build-make = { path = "../../nodes/build-make" }
