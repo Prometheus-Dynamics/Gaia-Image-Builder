@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The check every PR into next must pass. CI runs exactly this.
+# The check every PR into dev must pass. CI runs exactly this.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # One niceness for all heavy work on the host (see the script).

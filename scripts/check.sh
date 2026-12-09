@@ -2,7 +2,7 @@
 # The inner loop: the gate's own steps for the crates a change touches and
 # every workspace crate that depends on them, nothing else.
 #
-#   scripts/check.sh           changes since the merge base with origin/next
+#   scripts/check.sh           changes since the merge base with origin/dev
 #   scripts/check.sh BASE      changes since BASE (a commit, branch or tag)
 #
 # Changed files are the commits since the merge base, the working tree and
@@ -20,7 +20,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/nice.sh
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
-base_ref="${1:-origin/next}"
+base_ref="${1:-origin/dev}"
 base=$(git merge-base HEAD "$base_ref")
 mapfile -t changed < <({
   git diff --name-only "$base"

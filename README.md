@@ -6,7 +6,7 @@ builds them from descriptions of a board, its components and a product, with eve
 in one lock. Each build step is a node run by
 [Daedalus](https://github.com/Prometheus-Dynamics/Daedalus).
 
-`next` is the live branch.
+`dev` is the live branch.
 
 - [`docs/design.md`](docs/design.md): the design.
 - [`docs/guide/`](docs/guide/README.md): a first image, the lock, the commands, the descriptions,

@@ -1,6 +1,6 @@
-# Gaia `next`: open work and the record
+# Gaia `dev`: open work and the record
 
-Work lands on `next` straight from a local pass (`AGENTS.md`). Gaia owns the builder and the
+Work lands on `dev` straight from a local pass (`AGENTS.md`). Gaia owns the builder and the
 general recipes; the device descriptions are in HeliOS `devices/` and the MCU firmware sources in
 HeliOS `boards/`. Rows about one shipped image (its sizes, its board-side proofs) are that
 image's, in HeliOS, not rows here.

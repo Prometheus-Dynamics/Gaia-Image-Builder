@@ -1,6 +1,6 @@
 name: Examples
 
-# Plans every example product on each push and pull request into next. Plans
+# Plans every example product on each push and pull request into dev. Plans
 # only: no image is built here. A product with no committed gaia.lock cannot
 # be planned (`gaia lock` writes it), so it gets a warning instead of a plan.
 #
@@ -11,7 +11,7 @@ name: Examples
 on:
   push:
     branches:
-      - next
+      - dev
     paths:
       - "examples/**"
       - "crates/**"
@@ -19,7 +19,7 @@ on:
       - ".github/workflows/examples.yml"
   pull_request:
     branches:
-      - next
+      - dev
   workflow_dispatch:
 
 concurrency:

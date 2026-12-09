@@ -2,7 +2,7 @@
 # store, runs `gaia plan` or `gaia build` on one product and keeps the store.
 #
 #   - uses: actions/checkout@v5
-#   - uses: Prometheus-Dynamics/Gaia-Image-Builder@next
+#   - uses: Prometheus-Dynamics/Gaia-Image-Builder@dev
 #     with:
 #       product: examples/products/zero-3e-demo/product.toml
 #       command: plan

@@ -21,7 +21,7 @@ name: Examples build
 on:
   push:
     branches:
-      - next
+      - dev
     paths:
       - "examples/**"
       - "recipes/**"

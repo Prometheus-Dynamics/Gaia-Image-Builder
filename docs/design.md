@@ -1,4 +1,4 @@
-# Gaia `next`: the design
+# Gaia `dev`: the design
 
 Gaia builds what a device needs in order to run: an OS image, a slot, a
 recovery or flasher image, a package for another system's installer, and MCU
@@ -44,7 +44,7 @@ Four parts. Only the first two are Gaia code.
 - **Board file.** What the hardware is and what it needs to boot: SoC and CPU,
   bootloader and its blobs (with digests), kernel source and config fragments,
   device tree and overlays, firmware files, partition needs, how it is flashed.
-  The shipped boards' files are in HeliOS `next` under `devices/boards/`,
+  The shipped boards' files are in HeliOS `dev` under `devices/boards/`,
   beside their families, components and products (`devices/products/`).
 - **Component file.** One piece of software and what it installs: where its
   source is, which builder makes it, the files it puts in the image, the
@@ -66,7 +66,7 @@ Four parts. Only the first two are Gaia code.
 
 ## What Daedalus supplies
 
-Read in Daedalus `next`. Gaia does not rebuild any of this.
+Read in Daedalus `dev`. Gaia does not rebuild any of this.
 
 | Need | Daedalus |
 |---|---|
@@ -218,10 +218,10 @@ Marked here, not requested from those repos.
 
 | Id | Item | Stops |
 |---|---|---|
-| X2 | HeliOS owns the device descriptions. HeliOS `next` holds them as Gaia files under `devices/` (boards, families, components, products) and the MCU firmware sources under `boards/` | nothing in Gaia |
-| X3 | Orion I4 ships systemd units only, no Gaia files (Lemnos `next` already has none) | G1 only |
+| X2 | HeliOS owns the device descriptions. HeliOS `dev` holds them as Gaia files under `devices/` (boards, families, components, products) and the MCU firmware sources under `boards/` | nothing in Gaia |
+| X3 | Orion I4 ships systemd units only, no Gaia files (Lemnos `dev` already has none) | G1 only |
 | X4 | Orion recovery build (G6, done on Orion `next`) is what the Raze recovery image packs | G1 only |
-| X5 | Daedalus `next` stays buildable at the locked commit | everything; locked by commit |
+| X5 | Daedalus `dev` stays buildable at the locked commit | everything; locked by commit |
 | X6 | Daedalus: per-step Recovery (Retry{max}, SkipTick) settable from a loaded graph; today LoadedHost::load sets Recovery::Fail for every step | retries in builds; A2's retry proof |
 | X7 | Daedalus: the CPU backend decodes list and struct literals as constants (`FromLiteral` for `Vec<T>`, `Option<T>` and `#[derive(Type)]` structs from `Literal::List`/`Struct`); today only scalars (literal.rs; setup.rs:132). HeliOS graphs edited in a UI need the same | list and struct node inputs set from descriptions: tree.place placements, tree.accounts users/groups, tree.services units, verify's trusted keys, os.none's target, build.command's inputs/outputs; build.rust `features` goes back from text to a list. Interim until then: a struct value from the descriptions (package.ipk/deb's `control`, from a component's `[package]`; gaia.disk's `layout`, from the board's `[disk]` and `[[partitions]]`) is a typed host input that `gaia build` feeds (`HostInput` in gaia-graph, listed by `gaia plan` under "host inputs"), keyed by the consuming step on the whole value; when X7 lands each becomes a graph constant, so a saved GraphDocument is complete on its own. No text conversion. A list of values made by other nodes (a disk's partitions) is not a constant: it is a Daedalus fan-in (`FanIn<T>`, one per CPU node), so it waits on nothing |
 | X8 | Daedalus: group expansion copies node metadata (such as `daedalus.node.fusion`) to the group's stages | recipes as real groups; until then F2 lays a recipe out inline, its stages labelled `<image>::<stage>` |
