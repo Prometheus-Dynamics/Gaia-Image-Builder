@@ -2,7 +2,7 @@
 
 Gaia builds every image in the system from descriptions: OS images, slots, recovery and flasher
 images, packages for other installers, and MCU firmware (merged images, OTA bundles, fleet
-releases). Each build step is a node run by Daedalus. `next` is the live branch. Read
+releases). Each build step is a node run by Daedalus. `dev` is the live branch. Read
 [`docs/design.md`](docs/design.md) first: it is the design everything here builds.
 
 ## Who owns what
@@ -11,7 +11,7 @@ releases). Each build step is a node run by Daedalus. `next` is the live branch.
   crates, `recipes/`, the description format and its validation, the lock, the guide, and
   `examples/` (boards and products that are not shipped products).
 - **HeliOS** owns the devices: the board, family, component and product files for every shipped
-  image and flasher are in HeliOS `next` under `devices/`, and the MCU firmware sources under
+  image and flasher are in HeliOS `dev` under `devices/`, and the MCU firmware sources under
   `boards/`. Gaia reads them and never edits them. Something a device recipe needs from Gaia is a
   general node or recipe here; it comes in through the coordinator.
 - **Atlas** checks and flashes what Gaia builds. **Lemnos** owns the on-board slot switch.
@@ -64,7 +64,7 @@ Read the docs named here before changing any of it; they are the reference, not 
 
 ## Landing a change
 
-- Work lands on `next` directly: fast-forward push, no PRs, no force. No version bumps and no
+- Work lands on `dev` directly: fast-forward push, no PRs, no force. No version bumps and no
   tags: releases are the user's.
 - A local pass is what lands a change. Run what the change touches: `scripts/check.sh` runs the
   gate's steps for the crates a change touches and every crate that depends on them;
