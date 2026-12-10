@@ -18,6 +18,7 @@
 //! content store.
 
 mod archive;
+pub mod signed;
 
 pub use gaia_types::Control;
 
@@ -112,6 +113,12 @@ fn package(
     let store = Store::open(store).map_err(StepError::store(name))?;
     let err = |e: &dyn std::fmt::Display| StepError::body(name, e.to_string());
     control.check().map_err(|e| err(&e))?;
+    if let Some(member) = control.members.first() {
+        return Err(err(&format!(
+            "this package format carries no member files beside its tree; the component names {}",
+            member.name
+        )));
+    }
     if let Some(why) = gaia_types::xattrs_not_kept(tree, "this package's data tar") {
         return Err(err(&why));
     }
@@ -136,6 +143,7 @@ fn package(
                 &tree.entries,
                 "./",
                 format.root_dir(),
+                &[],
             )
             .map_err(|e| err(&e))?;
             finish_gz(gz).map_err(|e| err(&e))?;
@@ -228,6 +236,7 @@ pub fn oci(
                 &tree.entries,
                 "",
                 false,
+                &[],
             )
             .map_err(|e| err(&e))?;
             flush(layer).map_err(|e| err(&e))?;
@@ -333,4 +342,10 @@ fn blob(digest: &Digest) -> String {
 }
 
 /// The nodes, for a registry.
-pub const NODES: [&NodeRecord; 3] = [&IPK_NODE, &DEB_NODE, &OCI_NODE];
+pub const NODES: [&NodeRecord; 5] = [
+    &IPK_NODE,
+    &DEB_NODE,
+    &OCI_NODE,
+    &signed::SIGNED_ARCHIVE_NODE,
+    &signed::VERIFY_SIGNED_ARCHIVE_NODE,
+];

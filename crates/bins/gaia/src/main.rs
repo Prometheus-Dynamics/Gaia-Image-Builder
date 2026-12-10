@@ -74,6 +74,7 @@ fn main() -> ExitCode {
                 let kind = gaia_describe::validate(file, options.kind).map_err(Stop::usage)?;
                 if kind == gaia_describe::Kind::Product {
                     project::check_recipes(file, options.recipes.as_deref())?;
+                    project::check_promises(file)?;
                 }
                 println!("ok  {}  {}", kind.as_str(), file.display());
             }

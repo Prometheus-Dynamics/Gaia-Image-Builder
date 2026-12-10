@@ -1048,6 +1048,13 @@ fn locked_source(
                 format!("`{name}` is a product another one extends, not a source tree"),
             ));
         }
+        Some(Entry::Promise { .. }) => {
+            return Err(Error::at(
+                &board.file,
+                key,
+                format!("`{name}` is an image's promise of libraries, not a source tree"),
+            ));
+        }
         None => {
             return Err(Error::at(
                 &board.file,

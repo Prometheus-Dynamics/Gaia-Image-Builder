@@ -5,3 +5,9 @@
 fn the_key_names_the_pinned_libraries() {
     gaia_step::pins::check_pins(env!("CARGO_MANIFEST_DIR"), gaia_sign::LIBS).expect("Cargo.toml");
 }
+
+#[test]
+fn the_record_code_names_the_pinned_libraries() {
+    gaia_step::pins::check_pins(env!("CARGO_MANIFEST_DIR"), gaia_sign::record::RECORD_LIBS)
+        .expect("Cargo.toml");
+}

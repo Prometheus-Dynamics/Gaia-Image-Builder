@@ -18,6 +18,29 @@ pub struct Control {
     pub description: String,
     /// Other packages this one needs, each one name or `name (constraint)`.
     pub depends: Vec<String>,
+    /// Files the package carries beside its tree, in order, each with its
+    /// text: what a format that leads with its own manifest puts first.
+    /// The ar formats carry none. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<Member>,
+}
+
+/// A file a package carries beside its tree: its name and its text.
+#[derive(Debug, Clone, PartialEq, Eq, Type, Serialize, Deserialize)]
+#[type_key("gaia:package-member")]
+pub struct Member {
+    /// A plain file name: no `/`, not `.` or `..`.
+    pub name: String,
+    pub text: String,
+}
+
+/// Whether `name` is a plain file name a package can carry as a member.
+pub fn member_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 100
+        && !name.contains(['/', '\\', '\0', '\n'])
 }
 
 impl Control {
@@ -48,6 +71,18 @@ impl Control {
             .find(|d| d.trim().is_empty() || d.contains('\n'))
         {
             return Err(format!("dependency {dep:?} must be one non-empty line"));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for member in &self.members {
+            if !member_name_ok(&member.name) {
+                return Err(format!(
+                    "member {:?} must be a plain file name of at most 100 bytes",
+                    member.name
+                ));
+            }
+            if !seen.insert(member.name.as_str()) {
+                return Err(format!("member {:?} is named twice", member.name));
+            }
         }
         Ok(())
     }

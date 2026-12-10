@@ -78,7 +78,24 @@ pub struct Parameter {
     pub description: Option<String>,
 }
 
+/// The node that makes a package installed onto an image already on a
+/// device (an add-on), rather than an image of its own.
+pub const ADDON_NODE: &str = "gaia.package.signed-archive";
+
 impl Recipe {
+    /// Why an image of this recipe cannot be in a product that extends
+    /// `base`, or `None`: a recipe that makes an add-on (a package installed
+    /// onto an image) is refused, since extending a product makes another
+    /// image of it.
+    pub fn refuses_extends(&self, base: &Path) -> Option<String> {
+        let (stage, _) = self.stages.iter().find(|(_, id)| *id == ADDON_NODE)?;
+        Some(format!(
+            "recipe {} makes an add-on (its stage {stage} is {ADDON_NODE}), a package installed onto an image already on a device; this product extends {}, which would make it another image of that product, with its board, components and OS. An add-on names its board and its own components, and extends no product",
+            self.name,
+            base.display()
+        ))
+    }
+
     /// Reads and checks the recipe file at `path`.
     pub fn read(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();

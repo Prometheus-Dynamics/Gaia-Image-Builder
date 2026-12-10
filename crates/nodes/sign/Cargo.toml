@@ -23,6 +23,7 @@ daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", 
 ed25519-dalek = "=3.0.0"
 gaia-step = { path = "../../core/step" }
 gaia-types = { path = "../../core/types" }
+sha2 = "=0.11.3"
 zeroize = "1"
 
 [dev-dependencies]

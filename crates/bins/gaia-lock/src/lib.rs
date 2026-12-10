@@ -239,6 +239,12 @@ pub fn lock_recording(
         .iter()
         .partition(|(_, want)| matches!(want, Want::Fixed { .. } | Want::Downloads { .. }));
     for (name, want) in wants {
+        if let (Want::Promise { level, libs }, Some(had)) = (want, old.get(name))
+            && let Some(why) = gaia_lock::promise_refused(had, level, libs)
+        {
+            errors.push(format!("{name}: {why}"));
+            continue;
+        }
         let keep = old
             .get(name)
             .filter(|entry| !options.update.contains(name) && locked_for(entry, want))

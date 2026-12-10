@@ -196,3 +196,40 @@ fn validate_follows_the_chain() {
         "{error}"
     );
 }
+
+/// An add-on: a component installed as a signed archive, in an app that
+/// extends the board product. Refused by `validate` and by `plan`, with the
+/// reason, before anything is built.
+#[test]
+fn an_add_on_that_extends_a_product_is_refused() {
+    let root = tempfile::tempdir().expect("tempdir");
+    fixture(root.path());
+    let app = root.path().join("app");
+    write(
+        &app.join("components/addon/component.toml"),
+        "version = 1\nname = \"addon\"\ndescription = \"An add-on\"\n\n[sources.files]\npath = \"files\"\n\n[package]\nversion = \"1.0.0\"\narchitecture = \"x86_64\"\nmaintainer = \"Gaia Test <gaia-test@example.invalid>\"\n\n[[install]]\nfrom = { source = \"files\", path = \"run\" }\nto = \"/run\"\nmode = \"0755\"\n",
+    );
+    write(&app.join("components/addon/files/run"), "#!/bin/sh\n");
+    let product = APP.replace(
+        "app-tree = \"components/app-tree/component.toml\"\n",
+        "app-tree = \"components/app-tree/component.toml\"\naddon = \"components/addon/component.toml\"\n",
+    ) + &format!(
+        "\n[[images]]\nname = \"addon\"\nboard = \"../atlas/boards/generic-test/board.toml\"\ncomponents = [\"addon\"]\nrecipe = \"signed-archive\"\n\n[images.settings]\ndomain = \"test-addon\"\nsignature = \"addon.sig\"\nextension = \"addon\"\nkey_env = \"GAIA_TEST_NO_KEY\"\nkey_id = \"{}\"\n",
+        "ab".repeat(32)
+    );
+    write(&app.join("product.toml"), &product);
+    let recipes = repo().join("recipes");
+    let recipes = recipes.to_str().expect("utf-8");
+    for args in [
+        &["validate", "product.toml", "--recipes", recipes][..],
+        &["plan", "product.toml"][..],
+    ] {
+        let out = gaia(&app, args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?} passed");
+        assert!(
+            error.contains("makes an add-on") && error.contains("extends no product"),
+            "{args:?}: {error}"
+        );
+    }
+}

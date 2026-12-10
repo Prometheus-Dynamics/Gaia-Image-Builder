@@ -35,6 +35,11 @@
 //! The report says each library removed, why, its files and their bytes, each
 //! one that stays and what needs it, and the bytes saved.
 //!
+//! The image may promise libraries to what is installed onto it later
+//! (`require`, a JSON list of names): each must be in the root once the
+//! step is done, or the step fails naming it. A promised runtime library is
+//! kept by the product's `keep`, which the plan gives with the promise.
+//!
 //! Known limits, on the side of keeping unless said:
 //!
 //! - Two listed libraries that need each other, and that nothing else needs,
@@ -118,10 +123,11 @@ pub struct Named {
 }
 
 /// The tree without the listed libraries nothing in it needs, and the report.
-/// `extra` and `keep` are JSON lists of `{ "lib": ..., "reason": ... }`.
+/// `extra` and `keep` are JSON lists of `{ "lib": ..., "reason": ... }`;
+/// `require` is a JSON list of the names the root must still have.
 #[node(
     id = "gaia.strip.runtime-libs",
-    inputs(store, tree, extra, keep),
+    inputs(store, tree, extra, keep, require),
     outputs(tree, report)
 )]
 pub fn runtime_libs(
@@ -129,6 +135,7 @@ pub fn runtime_libs(
     tree: Tree,
     extra: Option<&String>,
     keep: Option<&String>,
+    require: Option<&String>,
     cx: &Ctx,
 ) -> Result<(Tree, Artifact), StepError> {
     let body = |why: String| StepError::body(ID, why);
@@ -145,17 +152,26 @@ pub fn runtime_libs(
         }
     };
     let (extra, keep) = (list("extra", extra)?, list("keep", keep)?);
+    let require: Vec<String> = match require {
+        None => Vec::new(),
+        Some(text) => serde_json::from_str(text).map_err(|e| body(format!("require: {e}")))?,
+    };
     let show = |list: &[Named]| {
         list.iter()
             .map(|n| format!("{}\t{}", n.lib, n.reason))
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let key = KeyBuilder::new(ID, 2)
+    let mut key = KeyBuilder::new(ID, 2)
         .input("tree", object.digest)
         .config("extra", show(&extra))
-        .config("keep", show(&keep))
-        .finish();
+        .config("keep", show(&keep));
+    // Only an image that promises libraries names them: every other step
+    // keeps the key it had.
+    if !require.is_empty() {
+        key = key.config("require", require.join("\n"));
+    }
+    let key = key.finish();
     let made = Step::new(&store, cx, ID, key).look_up_or_make(
         &[
             ("tree", Path::new("tree")),
@@ -163,6 +179,18 @@ pub fn runtime_libs(
         ],
         |work| {
             let plan = plan(&root, &extra, &keep).map_err(body)?;
+            let missing = missing(&root, &require, &plan.removed).map_err(body)?;
+            if !missing.is_empty() {
+                return Err(body(format!(
+                    "the image promises {} to what is installed onto it (base_libs), and the root has no {}: add the package that installs it, or leave it out of the promise with a new level",
+                    require.join(", "),
+                    missing
+                        .iter()
+                        .map(|lib| format!("{lib}.so*"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
             let out = work.dir().join("tree");
             tree::copy_excluding(&root, &out, &plan.removed).map_err(body)?;
             std::fs::write(work.dir().join("report.txt"), &plan.report)
@@ -208,6 +236,31 @@ fn is_of(file: &str, lib: &str) -> bool {
     file.strip_prefix(lib)
         .and_then(|rest| rest.strip_prefix(".so"))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// The libraries of `require` with no file left in the root's library
+/// directories once `removed` is gone.
+fn missing(
+    root: &Path,
+    require: &[String],
+    removed: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    if require.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = tree::walk(root)?;
+    Ok(require
+        .iter()
+        .filter(|lib| {
+            !entries.iter().any(|(path, kind)| {
+                matches!(kind, Kind::File | Kind::Link)
+                    && !removed.contains(path)
+                    && LIB_DIRS.iter().any(|dir| path.starts_with(dir))
+                    && is_of(basename(path), lib)
+            })
+        })
+        .cloned()
+        .collect())
 }
 
 fn plan(root: &Path, extra: &[Named], keep: &[Named]) -> Result<Plan, String> {

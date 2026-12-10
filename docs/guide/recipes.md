@@ -94,6 +94,7 @@ Gaia fills a recipe's inputs by their names:
 | Input | Is |
 |---|---|
 | `build` | with an `os`, the root filesystem with every component installed; without, the image's one built component |
+| `installed` | without an `os`, every component's `[[install]]` entries placed into one tree (a component with none gives its build output): what a package of several components carries |
 | `system` | the root without `/boot` (the same tree without an `os`) |
 | `kernel`, `device-trees`, `bootloader`, `kernel-build`, `os` | the OS's boot files and its kernel build; only for an image with an `os` |
 | `data` | the image's `data` components |

@@ -52,6 +52,10 @@ enum Raw {
         inputs: String,
         files: Vec<RawFile>,
     },
+    Promise {
+        level: String,
+        libs: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -89,6 +93,7 @@ pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
             Raw::Product { path, digest } => Entry::Product { path, digest },
             Raw::Dockerfile { path, digest } => Entry::Dockerfile { path, digest },
             Raw::Fixed { inputs, digest } => Entry::Fixed { inputs, digest },
+            Raw::Promise { level, libs } => Entry::Promise { level, libs },
             Raw::Downloads { inputs, files } => Entry::Downloads {
                 inputs,
                 files: files
@@ -137,6 +142,20 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         }
         Entry::Fixed { inputs, .. } => is_sha256_digest(resolved) && is_sha256_digest(inputs),
+        Entry::Promise { level, libs } => {
+            let level_ok = level
+                .parse::<u32>()
+                .is_ok_and(|n| n > 0 && n.to_string() == *level);
+            let libs_ok = !libs.is_empty()
+                && *libs == crate::promise_libs(&libs.split(',').collect::<Vec<_>>())
+                && libs.split(',').all(|l| l.starts_with("lib") && l.len() > 3);
+            if !(level_ok && libs_ok) {
+                return Err(LockError::Parse(format!(
+                    "source {name}: a promise is a level (a number from 1) and its libraries, sorted, joined by `,`"
+                )));
+            }
+            true
+        }
         Entry::Downloads { files, .. } => {
             for file in files {
                 let digest_ok = is_sha256_digest(&file.digest);
@@ -204,6 +223,7 @@ pub(crate) fn render(lock: &Lock) -> String {
             | Entry::Product { path, digest }
             | Entry::Dockerfile { path, digest } => [("path", path), ("digest", digest), ("", "")],
             Entry::Fixed { inputs, digest } => [("inputs", inputs), ("digest", digest), ("", "")],
+            Entry::Promise { level, libs } => [("level", level), ("libs", libs), ("", "")],
             Entry::Downloads { inputs, files } => {
                 out.push_str("inputs = ");
                 push_quoted(&mut out, inputs);

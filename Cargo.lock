@@ -1100,14 +1100,17 @@ dependencies = [
  "daedalus-registry",
  "daedalus-types",
  "flate2",
+ "gaia-sign",
  "gaia-step",
  "gaia-store",
  "gaia-types",
  "gaia-verdict",
  "miniz_oxide",
  "serde_json",
+ "sha2",
  "tar",
  "tempfile",
+ "zstd",
 ]
 
 [[package]]
@@ -1205,6 +1208,7 @@ dependencies = [
  "gaia-step",
  "gaia-store",
  "gaia-types",
+ "sha2",
  "tempfile",
  "zeroize",
 ]

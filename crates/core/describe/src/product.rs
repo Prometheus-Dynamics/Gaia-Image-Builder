@@ -14,7 +14,8 @@
 //!   follow the base's, its `os.fragments` and `os.externals` are applied
 //!   after the base's, its
 //!   `budget` merges with the base's (`total` replaces when given;
-//!   `partitions` and `components` keys merge and override one by one), and
+//!   `partitions` and `components` keys merge and override one by one),
+//!   `base_libs` replaces the base's, and
 //!   `[images.settings]` keys replace the base's one by one. Its `board`,
 //!   `recipe` and `os` provider and source are the base's and are not written
 //!   again;
@@ -141,6 +142,13 @@ pub struct ImageSpec {
     /// that the root does not have, fails the build.
     #[serde(default)]
     pub keep_runtime_libs: Vec<NamedLib>,
+    /// The libraries the root promises to what is installed onto the image
+    /// afterwards (add-ons that link the root's libraries), at a level. A
+    /// promised toolchain runtime library is kept as if in
+    /// `keep_runtime_libs`; the build fails when the root lacks one; and the
+    /// lock records the promise, so a library leaves it only with a new
+    /// level.
+    pub base_libs: Option<BaseLibs>,
     /// Other libraries removed from the root under the same rule, only when
     /// no ELF file left in it needs them: each with the reason it is there
     /// unasked (a binding its package always builds, say). Applied with the
@@ -266,6 +274,19 @@ pub struct RemovedAccount {
     /// user and a group of one name are both meant.
     pub name: String,
     /// Why the image removes it.
+    pub reason: String,
+}
+
+/// `[images.base_libs]`: what the image's root promises to what is
+/// installed onto it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaseLibs {
+    /// The promise's level, from 1. Raised when a library leaves it.
+    pub level: u32,
+    /// The libraries, each `lib` and its name (`libstdc++`).
+    pub libs: Vec<String>,
+    /// Who relies on it: what installs onto the image and links these.
     pub reason: String,
 }
 
@@ -496,6 +517,53 @@ impl Product {
                     }
                 }
             }
+            if let Some(promise) = &image.base_libs {
+                let key = format!("images[{index}].base_libs");
+                let mut seen = std::collections::BTreeSet::new();
+                let fault = if promise.level == 0 {
+                    Some(("level", "a level counts from 1".to_string()))
+                } else if promise.reason.trim().is_empty() {
+                    Some(("reason", "say who relies on the promise".to_string()))
+                } else if promise.libs.is_empty() {
+                    Some(("libs", "a promise names at least one library".to_string()))
+                } else {
+                    promise.libs.iter().find_map(|lib| {
+                        let plain = lib.len() > 3
+                            && lib.starts_with("lib")
+                            && !lib.contains(".so")
+                            && !lib.contains(',')
+                            && lib.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'.')
+                            });
+                        if !plain {
+                            Some(("libs", format!(
+                                "`{lib}` is not a library's name: `lib` and its name, with no `.so` and no version (`libstdc++`)"
+                            )))
+                        } else if !seen.insert(lib.as_str()) {
+                            Some(("libs", format!("`{lib}` is listed twice")))
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some((field, fault)) = fault {
+                    return Err(Error::new(path, format!("{key}.{field}"), fault));
+                }
+                if let Some(at) = image
+                    .prune_libs
+                    .iter()
+                    .position(|n| promise.libs.contains(&n.lib))
+                {
+                    return Err(Error::new(
+                        path,
+                        format!("images[{index}].prune_libs[{at}]"),
+                        format!(
+                            "`{}` is promised in `base_libs`, and a promised library stays in the root",
+                            image.prune_libs[at].lib
+                        ),
+                    ));
+                }
+            }
             let mut assembled = std::collections::BTreeSet::new();
             for (at, file) in image.assembled.iter().enumerate() {
                 let key = format!("images[{index}].assembled[{at}]");
@@ -711,6 +779,7 @@ struct ImageAddition {
     removed_accounts: Vec<RemovedAccount>,
     #[serde(default)]
     keep_runtime_libs: Vec<NamedLib>,
+    base_libs: Option<BaseLibs>,
     #[serde(default)]
     prune_libs: Vec<NamedLib>,
     #[serde(default)]
@@ -948,6 +1017,9 @@ fn add_to_image(
     image.keep_setid.extend(addition.keep_setid);
     image.removed_accounts.extend(addition.removed_accounts);
     image.keep_runtime_libs.extend(addition.keep_runtime_libs);
+    if addition.base_libs.is_some() {
+        image.base_libs = addition.base_libs;
+    }
     image.prune_libs.extend(addition.prune_libs);
     image.assembled.extend(addition.assembled);
     if !addition.extra_boot_files.is_empty() {
@@ -1014,6 +1086,7 @@ fn new_image(addition: ImageAddition, path: &Path, key: &str) -> Result<ImageSpe
         keep_setid: addition.keep_setid,
         removed_accounts: addition.removed_accounts,
         keep_runtime_libs: addition.keep_runtime_libs,
+        base_libs: addition.base_libs,
         prune_libs: addition.prune_libs,
         assembled: addition.assembled,
         extra_boot_files: addition.extra_boot_files,
@@ -1240,6 +1313,16 @@ impl Loaded {
         }));
         wants.extend(self.boards.values().flat_map(Board::wants));
         wants.extend(self.components.values().flat_map(Component::wants));
+        wants.extend(self.product.images.iter().filter_map(|image| {
+            let promise = image.base_libs.as_ref()?;
+            Some((
+                format!("base-libs.{}", image.name),
+                Want::Promise {
+                    level: promise.level.to_string(),
+                    libs: gaia_lock::promise_libs(&promise.libs),
+                },
+            ))
+        }));
         wants.extend(self.product.images.iter().filter_map(|image| {
             let inputs = self.downloads_digest(image)?;
             Some((

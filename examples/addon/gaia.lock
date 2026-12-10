@@ -1,0 +1,7 @@
+# Written by `gaia lock`. Do not edit.
+version = 1
+
+[source."hello-addon.files"]
+kind = "tree"
+path = "components/hello-addon/files"
+digest = "sha256:5c12895022460adf1765c47335043fc80493d92c1fd1d661f49e3ecb164893f0"

@@ -4,7 +4,7 @@
 //! the type's copy where an output fans out to such consumers. The types
 //! name stored objects, so a copy clones the reference, not the content.
 
-use crate::{Artifact, Image, Tree};
+use crate::{Artifact, Control, Image, Tree};
 use daedalus::prelude::*;
 
 /// A copy of an artifact: the same stored object and kind.
@@ -22,5 +22,17 @@ pub fn copy_image(value: &Image) -> Image {
 /// A copy of a tree: the same stored tree and entries.
 #[node(id = "gaia.copy.tree", conversion, inputs(value), outputs(copy))]
 pub fn copy_tree(value: &Tree) -> Tree {
+    value.clone()
+}
+
+/// A copy of a package's control data, for a package that is made and then
+/// checked against the same name and version.
+#[node(
+    id = "gaia.copy.package-control",
+    conversion,
+    inputs(value),
+    outputs(copy)
+)]
+pub fn copy_control(value: &Control) -> Control {
     value.clone()
 }

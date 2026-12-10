@@ -38,6 +38,7 @@ fn keys_and_structures_are_recorded() {
         row::<Account>(),
         row::<AccountGroup>(),
         row::<Control>(),
+        row::<Member>(),
         row::<DiskLayout>(),
         row::<DiskTable>(),
         row::<DiskPartition>(),
@@ -82,7 +83,8 @@ const RECORDED: &str = "
     gaia:placements effc4d640743443c
     gaia:account db1105887abe30dc
     gaia:account-group cfc99d936f919de5
-    gaia:package-control 19dc0ba00ed8499e
+    gaia:package-control 71d30e1ff4af4dfa
+    gaia:package-member 2847827726c91ae9
     gaia:disk-layout aece9583c0839b54
     gaia:disk-table bdf819301870eb86
     gaia:disk-partition a9f281ead6a6e53c

@@ -360,6 +360,45 @@ fn apply_settings(
     Ok(())
 }
 
+/// `gaia validate` of a product with a lock beside it: no image's
+/// `base_libs` drops a library the lock's promise of the same level holds.
+/// The rest of the lock is `gaia lock --check`'s.
+pub fn check_promises(product: &Path) -> Result<(), Stop> {
+    let lock_path = product
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .join("gaia.lock");
+    if !lock_path.is_file() {
+        return Ok(());
+    }
+    let loaded = gaia_describe::Product::load(product).map_err(|e| Stop::usage(e.to_string()))?;
+    let lock = gaia_lock::Lock::read(&lock_path).map_err(|e| Stop::usage(e.to_string()))?;
+    let promises: Vec<(String, gaia_lock::Want)> = loaded
+        .wants()
+        .into_iter()
+        .filter(|(_, want)| matches!(want, gaia_lock::Want::Promise { .. }))
+        .collect();
+    let mut broken = Vec::new();
+    for (name, want) in &promises {
+        if let (gaia_lock::Want::Promise { level, libs }, Some(entry)) =
+            (want, lock.entries.get(name))
+            && let Some(why) = gaia_lock::promise_refused(entry, level, libs)
+        {
+            broken.push(format!("{name}: {why}"));
+        }
+    }
+    if broken.is_empty() {
+        Ok(())
+    } else {
+        Err(Stop::usage(format!(
+            "{}: {}",
+            product.display(),
+            gaia_lock::LockError::Promise(broken)
+        )))
+    }
+}
+
 /// `gaia validate` of a product: every image's recipe is one the recipes
 /// directory holds, and the image's settings are parameters the recipe
 /// declares, each of its type. A parameter left unset is not refused here:
@@ -375,6 +414,16 @@ pub fn check_recipes(product: &Path, flag: Option<&Path>) -> Result<(), Stop> {
     let known: Vec<String> = recipes.by_name.keys().cloned().collect();
     for (index, image) in loaded.images.iter().enumerate() {
         if let Some(recipe) = recipes.by_name.get(&image.recipe) {
+            if let Some(why) = loaded
+                .extends
+                .as_deref()
+                .and_then(|base| recipe.refuses_extends(base))
+            {
+                return Err(Stop::usage(format!(
+                    "{}: images[{index}].recipe: {why}",
+                    product.display()
+                )));
+            }
             recipe
                 .check_settings(&image.settings, product)
                 .map_err(|e| {

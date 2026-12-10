@@ -830,6 +830,111 @@ fn an_images_library_lists_reach_the_runtime_library_step() {
     );
 }
 
+/// An image's promise of libraries: its runtime libraries reach the step as
+/// kept, with the promise as the reason, and the whole list as what the root
+/// must have. The lock holds it, and a library leaving it at the same level
+/// is refused by name; with a new level it is a lock to write again.
+#[test]
+fn an_images_promised_libraries_reach_the_step_and_the_lock() {
+    let dir = project();
+    let product = dir
+        .path()
+        .join("examples/products/zero-3e-demo/product.toml");
+    let lock = dir.path().join("examples/products/zero-3e-demo/gaia.lock");
+    let text = std::fs::read_to_string(&product).expect("read");
+    let locked = std::fs::read_to_string(&lock).expect("read");
+    let promise = |level: u32, libs: &[&str]| {
+        let quoted: Vec<String> = libs.iter().map(|l| format!("\"{l}\"")).collect();
+        std::fs::write(
+            &product,
+            text.replace(
+                "budget = \"1G\"\n",
+                &format!(
+                    "budget = \"1G\"\nbase_libs = {{ level = {level}, libs = [{}], reason = \"add-ons link them\" }}\n",
+                    quoted.join(", ")
+                ),
+            ),
+        )
+        .expect("write");
+    };
+    let lock_with = |level: u32, libs: &str| {
+        std::fs::write(
+            &lock,
+            format!(
+                "{locked}\n[source.\"base-libs.zero-3e-demo\"]\nkind = \"promise\"\nlevel = \"{level}\"\nlibs = \"{libs}\"\n"
+            ),
+        )
+        .expect("lock");
+    };
+    promise(1, &["libstdc++", "libc", "libm"]);
+    lock_with(1, "libc,libm,libstdc++");
+    let out = plan(dir.path(), &["--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let nodes = json["graph"]["graph"]["nodes"].as_array().expect("nodes");
+    let node = nodes
+        .iter()
+        .find(|node| node["label"] == "zero-3e-demo.rootfs.runtime-libs")
+        .expect("the step");
+    assert_eq!(
+        node["consts"]["keep"]["value"],
+        "[{\"lib\":\"libstdc++\",\"reason\":\"promised at base_libs level 1: add-ons link them\"}]"
+    );
+    assert_eq!(
+        node["consts"]["require"]["value"],
+        "[\"libc\",\"libm\",\"libstdc++\"]"
+    );
+
+    // libm leaves at the same level: validate, `gaia lock --check` and
+    // `gaia lock` each refuse it, by name.
+    let gaia = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_gaia"))
+            .args(args)
+            .arg(&product)
+            .current_dir(dir.path())
+            .output()
+            .expect("gaia runs")
+    };
+    promise(1, &["libstdc++", "libc"]);
+    for args in [&["validate"][..], &["lock", "--check"][..], &["lock"][..]] {
+        let out = gaia(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?} passed");
+        assert!(
+            err.contains("base-libs.zero-3e-demo")
+                && err.contains("libm would leave it at the same level"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(
+        std::fs::read_to_string(&lock)
+            .expect("lock")
+            .contains("libs = \"libc,libm,libstdc++\""),
+        "gaia lock wrote the smaller promise"
+    );
+    // With a new level, the lock is only behind.
+    promise(2, &["libstdc++", "libc"]);
+    assert!(gaia(&["validate"]).status.success());
+    let out = gaia(&["lock", "--check"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.contains("locked for something else: base-libs.zero-3e-demo"),
+        "{err}"
+    );
+    lock_with(2, "libc,libstdc++");
+    let out = plan(dir.path(), &[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The board's areas name the U-Boot files they are written from, and the
 /// bootloader's build installs them from that: a custom name for a file of
 /// U-Boot's own, a format for one of Buildroot's, the SPL for the SPL's.
@@ -1756,7 +1861,7 @@ fn what_an_image_names_and_its_recipe_does_not_take_is_refused() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("images[0].components"), "{err}");
     assert!(
-        err.contains("its recipe data-ext4 takes none of it (a recipe takes it as its input build, system, source)"),
+        err.contains("its recipe data-ext4 takes none of it (a recipe takes it as its input build, system, source, installed)"),
         "{err}"
     );
 }

@@ -56,14 +56,17 @@ fn append_named<W: Write, R: Read>(
 /// The tree as a tar on `out`: every entry under `prefix`, sorted by path,
 /// times 0, numeric owners with no names. Owners and modes come from
 /// `entries`; a path not listed is root's, with its stored mode. `root_dir`
-/// writes a directory entry for `prefix` first. Returns the writer and the
-/// bytes of the regular files, which `Installed-Size` is made from.
+/// writes a directory entry for `prefix` first; each of `lead` (name, bytes)
+/// is then a regular file, mode 0644, root's, ahead of the tree. Returns the
+/// writer and the bytes of the tree's regular files, which `Installed-Size`
+/// is made from.
 pub(crate) fn tree_tar<W: Write>(
     out: W,
     root: &Path,
     entries: &[FileEntry],
     prefix: &str,
     root_dir: bool,
+    lead: &[(&str, &[u8])],
 ) -> io::Result<(W, u64)> {
     let by_path: BTreeMap<&str, &FileEntry> =
         entries.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -80,6 +83,21 @@ pub(crate) fn tree_tar<W: Write>(
         header.set_mtime(0);
         header.set_size(0);
         append_named(&mut builder, &mut header, prefix, io::empty())?;
+    }
+    for (name, bytes) in lead {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(0);
+        header.set_size(bytes.len() as u64);
+        append_named(
+            &mut builder,
+            &mut header,
+            &format!("{prefix}{name}"),
+            *bytes,
+        )?;
     }
     let mut installed = 0u64;
     for (path, full) in paths {
@@ -160,7 +178,11 @@ pub(crate) fn write_ar(output: &Path, members: &[(&str, PathBuf)]) -> io::Result
 }
 
 /// Every path under `dir` with its absolute path, directories included.
-fn walk(dir: &Path, prefix: &str, out: &mut BTreeMap<String, PathBuf>) -> io::Result<()> {
+pub(crate) fn walk(
+    dir: &Path,
+    prefix: &str,
+    out: &mut BTreeMap<String, PathBuf>,
+) -> io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();

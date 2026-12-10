@@ -94,6 +94,7 @@ fn control() -> Control {
         maintainer: "Gaia Test <gaia-test@example.invalid>".into(),
         description: "Sample tree\nA package for the tests.\n\nSecond paragraph.".into(),
         depends: vec!["libc6 (>= 2.31)".into()],
+        members: vec![],
     }
 }
 

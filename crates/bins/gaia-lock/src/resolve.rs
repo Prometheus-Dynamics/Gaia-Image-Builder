@@ -58,6 +58,12 @@ pub fn resolve(want: &Want, base: &Path, tools: &Tools, scratch: &Path) -> Resul
             "an image's Buildroot downloads are recorded by asking Buildroot, which only `gaia lock` of the gaia program does"
                 .into(),
         ),
+        // A promise is the description's own: nothing is asked. Whether it
+        // may follow the lock's is decided where the old lock is read.
+        Want::Promise { level, libs } => Ok(Entry::Promise {
+            level: level.clone(),
+            libs: libs.clone(),
+        }),
         // So is a Dockerfile image's: its build inputs are files here.
         Want::Dockerfile { path, digest } => Ok(Entry::Dockerfile {
             path: path.clone(),

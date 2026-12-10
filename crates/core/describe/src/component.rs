@@ -8,7 +8,7 @@ use crate::{Error, read};
 use gaia_lock::Want;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A component.
@@ -200,6 +200,11 @@ pub struct Package {
     /// Other packages it needs, each one name or `name (constraint)`.
     #[serde(default)]
     pub depends: Vec<String>,
+    /// Files beside this description the package carries ahead of its tree,
+    /// in order, by their paths relative to it; each is a member named by
+    /// its file name. Only a format that leads with members takes them.
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 /// How the component is built.
@@ -748,6 +753,35 @@ impl Component {
                 "package.description",
                 "a package needs a description; set it here or the component's",
             ));
+        }
+        if let Some(package) = &component.package {
+            let mut names = BTreeSet::new();
+            for (i, member) in package.members.iter().enumerate() {
+                let key = format!("package.members[{i}]");
+                let rel = Path::new(member);
+                let plain = !member.is_empty()
+                    && rel.is_relative()
+                    && rel
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)));
+                let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if !plain || !gaia_types::member_name_ok(name) {
+                    return Err(Error::new(
+                        path,
+                        key,
+                        format!(
+                            "{member:?} must be a relative path below this file, with no `..`, whose file name is at most 100 bytes"
+                        ),
+                    ));
+                }
+                if !names.insert(name.to_string()) {
+                    return Err(Error::new(
+                        path,
+                        key,
+                        format!("a second member named {name}: a member is named by its file name"),
+                    ));
+                }
+            }
         }
         Ok(component)
     }

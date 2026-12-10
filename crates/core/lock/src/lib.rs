@@ -5,7 +5,9 @@
 //! - a download, by the digest of its bytes;
 //! - a container image, by its manifest digest;
 //! - a tree (a local directory or an unpacked archive), by its tree digest;
-//! - a product another one extends, by the digest of its description files.
+//! - a product another one extends, by the digest of its description files;
+//! - an image's promise to what is installed onto it, by its level and the
+//!   libraries promised: within a level a promise only grows.
 //!
 //! The text is sorted by name and written the same way every time, so
 //! reading a lock and writing it again gives the same bytes. Only `gaia lock`
@@ -75,6 +77,40 @@ pub enum Entry {
         inputs: String,
         files: Vec<DownloadFile>,
     },
+    /// The libraries an image's root promises to what is installed onto
+    /// it (`[images.base_libs]`): the promise's level, and the libraries,
+    /// sorted and joined by `,`. Written from the description; `gaia lock`
+    /// refuses to record a library leaving at the same level.
+    Promise { level: String, libs: String },
+}
+
+/// The libraries of a promise as the lock writes them: sorted, unique,
+/// joined by `,`.
+pub fn promise_libs<S: AsRef<str>>(libs: &[S]) -> String {
+    let set: std::collections::BTreeSet<&str> = libs.iter().map(AsRef::as_ref).collect();
+    set.into_iter().collect::<Vec<_>>().join(",")
+}
+
+/// Why the promise `level`/`libs` cannot follow `old`, a promise the lock
+/// records, or `None`: a library may leave a promise only with a new level.
+pub fn promise_refused(old: &Entry, level: &str, libs: &str) -> Option<String> {
+    let Entry::Promise {
+        level: old_level,
+        libs: old_libs,
+    } = old
+    else {
+        return None;
+    };
+    let now: std::collections::BTreeSet<&str> = libs.split(',').collect();
+    let gone: Vec<&str> = old_libs.split(',').filter(|l| !now.contains(l)).collect();
+    if gone.is_empty() || old_level != level {
+        return None;
+    }
+    Some(format!(
+        "level {level} promised {}, and {} would leave it at the same level: what is installed onto the image links them. A library leaves a promise only with a new level (raise `level`)",
+        old_libs.replace(',', ", "),
+        gone.join(", ")
+    ))
 }
 
 /// One file of a [`Entry::Downloads`].
@@ -119,6 +155,7 @@ impl Entry {
             Self::Dockerfile { .. } => "dockerfile",
             Self::Fixed { .. } => "fixed",
             Self::Downloads { .. } => "downloads",
+            Self::Promise { .. } => "promise",
         }
     }
 
@@ -127,6 +164,7 @@ impl Entry {
     pub fn resolved(&self) -> &str {
         match self {
             Self::Downloads { inputs, .. } => inputs,
+            Self::Promise { level, .. } => level,
             Self::Git { commit, .. } => commit,
             Self::Download { digest, .. }
             | Self::Image { digest, .. }

@@ -1,0 +1,4 @@
+# The add-on's manifest: the installer's own format, which Gaia does not
+# read. Gaia expands its setting tokens and signs it with the rest.
+name = "hello-addon"
+version = "@setting:version@"

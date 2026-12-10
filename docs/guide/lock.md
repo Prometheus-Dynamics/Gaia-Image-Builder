@@ -22,6 +22,7 @@ component's `[sources]`, `<product>.<source>` for the product's own.
 | a container image | `image = REFERENCE` | its manifest digest |
 | a Dockerfile | `image = { dockerfile = ... }` | the digest of its build inputs |
 | a Rust release | `rust = VERSION`, `targets = [...]` | each release file's digest |
+| an image's `base_libs` | `[images.base_libs]` | its level and libraries (`base-libs.<image>`) |
 
 A component with a source of each common kind:
 

@@ -44,6 +44,12 @@ pub enum Want {
     Downloads {
         inputs: String,
     },
+    /// An image's promise: its level and libraries (see
+    /// [`crate::promise_libs`]), both from the description.
+    Promise {
+        level: String,
+        libs: String,
+    },
 }
 
 impl Want {
@@ -67,6 +73,9 @@ impl Want {
             }
             (Self::Fixed { inputs }, Entry::Fixed { inputs: i, .. })
             | (Self::Downloads { inputs }, Entry::Downloads { inputs: i, .. }) => inputs == i,
+            (Self::Promise { level, libs }, Entry::Promise { level: l, libs: b }) => {
+                level == l && libs == b
+            }
             _ => false,
         }
     }
@@ -84,6 +93,9 @@ pub enum LockError {
         /// description now names.
         changed: Vec<String>,
     },
+    /// A promise the descriptions make that drops a library the lock's
+    /// promise of the same level holds: each by its name, with the reason.
+    Promise(Vec<String>),
     Parse(String),
     Io {
         path: String,
@@ -111,6 +123,13 @@ impl fmt::Display for LockError {
                 }
                 Ok(())
             }
+            Self::Promise(why) => {
+                f.write_str("a promise would break")?;
+                for line in why {
+                    write!(f, "\n  {line}")?;
+                }
+                Ok(())
+            }
             Self::Parse(reason) => write!(f, "the lock does not read: {reason}"),
             Self::Io { path, reason } => write!(f, "{path}: {reason}"),
         }
@@ -128,9 +147,15 @@ impl Lock {
     ) -> Result<(), LockError> {
         let mut missing = Vec::new();
         let mut changed = Vec::new();
+        let mut broken = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         for (name, want) in wants {
             used.insert(name);
+            if let (Want::Promise { level, libs }, Some(entry)) = (want, self.entries.get(name))
+                && let Some(why) = crate::promise_refused(entry, level, libs)
+            {
+                broken.push(format!("{name}: {why}"));
+            }
             match self.entries.get(name) {
                 None => missing.push(name.to_string()),
                 Some(entry) if !want.matches(entry) => changed.push(name.to_string()),
@@ -143,6 +168,9 @@ impl Lock {
             .filter(|name| !used.contains(name.as_str()))
             .cloned()
             .collect();
+        if !broken.is_empty() {
+            return Err(LockError::Promise(broken));
+        }
         missing.sort();
         missing.dedup();
         changed.sort();

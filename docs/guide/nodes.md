@@ -562,7 +562,11 @@ libraries inside each `.jar` count as ELF files when they are built for
 the root's architecture, and the report names the jar and member that
 keep a library (`needed by opt/app/app.jar!linux/arm64/libjni.so`).
 
-- takes: `store`, `tree`, `extra`, `keep`
+An image that promises libraries to what is installed onto it
+(`base_libs`) gives them as `require`: the step fails when the root lacks
+one once it is done, naming it.
+
+- takes: `store`, `tree`, `extra`, `keep`, `require`
 - gives: `tree`, `report`
 
 ## Checks, budgets and reports
@@ -828,6 +832,34 @@ load`.
 - takes: `store`, `tree`, `reference`, `architecture`, `entrypoint`
 - gives: `archive`
 
+### `gaia.package.signed-archive`
+
+Packs a tree as one signed file for an installer that checks it before
+it unpacks anything: `<name>-<version>-<architecture>.<extension>`, an
+uncompressed ustar archive whose members are the control's member files
+in order, `payload.tar.zst` (the tree, its first entry `files.sha256`
+with the hash of each of its files), `SHA256SUMS` over the members, and
+last the 108-byte `LMNSSIG1` Ed25519 record over a message in the
+description's `domain`. The key is the raw seed in the file that the
+environment variable `key_env` names, and it must be the key `key_id`
+names; the step is keyed on the id, never the key. A `lemnos-` domain is
+refused.
+
+- takes: `store`, `tree`, `control`, `domain`, `signature`, `extension`, `key_env`, `key_id`
+- gives: `package`
+
+### `gaia.verify.signed-archive`
+
+Checks a signed archive as its installer does: the record against the
+trusted key (`trusted`, 64 hex digits, or the file `trusted_env` names),
+over the control's name and version; every member against `SHA256SUMS`;
+every payload file against `files.sha256`; and the file byte for byte
+against the archive its members make. It gives the package back only
+when all of it holds.
+
+- takes: `store`, `package`, `control`, `domain`, `signature`, `trusted`, `trusted_env`
+- gives: `package`
+
 ### `gaia.sign`
 
 Signs an artifact with the secret key that the environment variable
@@ -871,6 +903,14 @@ the same size and partitions.
 
 Copies a tree value. The copy refers to the same stored tree and
 entries.
+
+- takes: `value`
+- gives: `copy`
+
+### `gaia.copy.package-control`
+
+Copies a package's control data, for a package that is made and then
+checked against the same name and version.
 
 - takes: `value`
 - gives: `copy`

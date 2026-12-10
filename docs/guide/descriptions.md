@@ -68,6 +68,7 @@ Each `[[images]]` table:
 | `keep_setid` | paths in the root that keep their setuid and setgid bits |
 | `removed_accounts` | the OS's users and groups the image takes out, each with the reason |
 | `keep_runtime_libs`, `prune_libs` | libraries kept although nothing links them, or removed when nothing does |
+| `base_libs` | the libraries the root promises to what is installed onto the image: `{ level, libs, reason }` (below) |
 | `assembled` | files made of several owners' parts, in order ([../assembled-files.md](../assembled-files.md)) |
 | `extra_boot_files` | extra files placed on the generated boot partition (`{ from, to }`, merging over `[boot].extra_files`) |
 
@@ -98,7 +99,7 @@ size = "64M"
 
 ```console fails
 $ gaia validate typo/product.toml
-gaia: typo/product.toml:12: images[0].size: unknown key; the keys here are name, board, components, data, initramfs, os, recipe, budget, keep_setid, removed_accounts, keep_runtime_libs, prune_libs, assembled, extra_boot_files, settings
+gaia: typo/product.toml:12: images[0].size: unknown key; the keys here are name, board, components, data, initramfs, os, recipe, budget, keep_setid, removed_accounts, keep_runtime_libs, base_libs, prune_libs, assembled, extra_boot_files, settings
 ```
 
 ## Component
@@ -205,7 +206,41 @@ version = "@setting:version@"
 The image's recipe must have the parameter and the image (or the
 recipe's default) must give it; else the plan is refused. A recipe whose
 stages take no such value declares it with `sets = []`
-([recipes.md](recipes.md)).
+([recipes.md](recipes.md)). Each of `depends` takes it too, so a package
+can name the range of an interface it was built for
+(`"board-api (>= @setting:board_api@)"`).
+
+`members` names files beside the component file that a package format
+leading with its own manifest carries ahead of the tree, in order, each
+by its file name. Their text takes the same token, and the package's
+step keys on it. The signed archive (`recipes/signed-archive.toml`)
+takes them; the `.ipk` and `.deb` refuse them:
+
+```toml
+[package]
+version = "@setting:version@"
+architecture = "aarch64"
+maintainer = "Example <dev@example.invalid>"
+members = ["addon.toml", "page.toml"]
+```
+
+An image's `base_libs` is what its root promises to what is installed
+onto the image later, such as add-ons that link the root's C++ runtime:
+
+```toml
+[images.base_libs]
+level = 1
+libs = ["libc", "libm", "libstdc++", "libatomic"]
+reason = "add-ons link these from the root"
+```
+
+A promised toolchain runtime library is kept as if in
+`keep_runtime_libs`, and the build fails when the root lacks a promised
+library. The lock records the promise (kind `promise`, named
+`base-libs.<image>`); a library may leave it only with a new `level`, so
+`gaia validate`, `gaia lock --check` and `gaia lock` refuse a smaller list
+at the same level, by name. A product that makes an add-on
+(`signed-archive`) extends none: it names its own board and components.
 
 An `[[install]]` entry's `from` is a path in the build's output, or
 `{ file = ... }` beside the component file, or `{ source = ..., path = ... }`

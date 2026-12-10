@@ -1,0 +1,73 @@
+# A package as one signed file an installer checks before it unpacks
+# anything (`gaia.package.signed-archive`): the component's member files,
+# the installed tree as `payload.tar.zst` with a hash of each of its files,
+# `SHA256SUMS` over the members, and an Ed25519 record (`LMNSSIG1`) over a
+# message in the description's own domain. Then the file is checked as the
+# installer will check it (`gaia.verify.signed-archive`), against the
+# trusted key, before it is an output.
+#
+# The image has no `os`; its components' [[install]] entries make the
+# payload, and the one component with a [package] gives the control data
+# and the member files. The signing key's file is read on this machine
+# from the variable `key_env` names; the build is keyed on `key_id`.
+version = 1
+name = "signed-archive"
+description = "Packages the image's installed components as one signed archive (member files, payload.tar.zst, SHA256SUMS, an Ed25519 record) and checks it against the trusted key."
+
+[stages]
+pack = "gaia.package.signed-archive"
+check = "gaia.verify.signed-archive"
+
+[[connects]]
+from = "pack.package"
+to = "check.package"
+
+[inputs]
+installed = ["pack.tree"]
+control = ["pack.control", "check.control"]
+
+[outputs]
+package = "check.package"
+
+[parameters.domain]
+type = "string"
+description = "The signed message's domain: the installer's name for this kind of package (lowercase letters, digits, `-`; never `lemnos-`)."
+sets = ["pack.domain", "check.domain"]
+
+[parameters.signature]
+type = "string"
+description = "The name of the archive's last member, the signature record."
+sets = ["pack.signature", "check.signature"]
+
+[parameters.extension]
+type = "string"
+description = "The file's extension: it is <name>-<version>-<architecture>.<extension>."
+sets = ["pack.extension"]
+
+[parameters.key_env]
+type = "string"
+description = "The environment variable that names the signing key's file: a raw Ed25519 seed (32 bytes, or 64 hex digits), mode 0600 or 0400."
+sets = ["pack.key_env"]
+
+[parameters.key_id]
+type = "string"
+description = "The signing key's id (SHA-256 of its public key, 64 hex digits): the build is keyed on it, and a key file with another id is refused."
+sets = ["pack.key_id"]
+
+[parameters.trusted]
+type = "string"
+default = ""
+description = "The public key the archive is checked against, 64 hex digits. Empty: the file `trusted_env` names."
+sets = ["check.trusted"]
+
+[parameters.trusted_env]
+type = "string"
+default = ""
+description = "The environment variable that names the trusted public key's file (64 hex digits, or lines of `<hex> <owner>`), when `trusted` is empty."
+sets = ["check.trusted_env"]
+
+[parameters.version]
+type = "string"
+default = ""
+description = "A version the descriptions read as @setting:version@ (the package's, say); it sets no stage."
+sets = []

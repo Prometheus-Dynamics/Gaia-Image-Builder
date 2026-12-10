@@ -131,6 +131,17 @@ fn pruned(
     extra: &[(&str, &str)],
     keep: &[(&str, &str)],
 ) -> Result<(PathBuf, Vec<String>, String), String> {
+    pruned_requiring(store, tree, extra, keep, &[])
+}
+
+/// [`pruned`], the root promising `require` to what is installed onto it.
+fn pruned_requiring(
+    store: &str,
+    tree: &Tree,
+    extra: &[(&str, &str)],
+    keep: &[(&str, &str)],
+    require: &[&str],
+) -> Result<(PathBuf, Vec<String>, String), String> {
     let json = |list: &[(&str, &str)]| {
         let items: Vec<String> = list
             .iter()
@@ -139,8 +150,19 @@ fn pruned(
         format!("[{}]", items.join(","))
     };
     let (extra, keep) = (json(extra), json(keep));
-    let (out, report) = runtime_libs(store, tree.clone(), Some(&extra), Some(&keep), &Ctx::new())
-        .map_err(|e| e.to_string())?;
+    let require = (!require.is_empty()).then(|| {
+        let items: Vec<String> = require.iter().map(|lib| format!("\"{lib}\"")).collect();
+        format!("[{}]", items.join(","))
+    });
+    let (out, report) = runtime_libs(
+        store,
+        tree.clone(),
+        Some(&extra),
+        Some(&keep),
+        require.as_ref(),
+        &Ctx::new(),
+    )
+    .map_err(|e| e.to_string())?;
     let opened = Store::open(store).expect("store");
     let dir = out.object.path_in(&opened).expect("in store");
     let text =
@@ -439,4 +461,39 @@ fn a_jars_native_for_the_roots_architecture_keeps_what_it_needs() {
         ),
         "{report}"
     );
+}
+
+/// A promise: each promised library must be in the root when the step is
+/// done. A promised runtime library stays when it is kept (the plan keeps
+/// each one an image promises); one the root lacks, or one removed, fails
+/// the step by its name.
+#[test]
+fn a_promised_library_the_root_lacks_fails_the_step() {
+    let Some(cc) = cc() else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (store, tree) = root(&cc, dir.path(), &[]);
+    // Nothing links libstdc++ or libgfortran; kept, libstdc++ stays.
+    let (out, _, report) = pruned_requiring(
+        &store,
+        &tree,
+        &[],
+        &[("libstdc++", "promised at base_libs level 1: add-ons")],
+        &["libplain", "libstdc++"],
+    )
+    .expect("the promise holds");
+    println!("{report}");
+    assert!(has(&out, "libstdc++.so.6.0.34") && has(&out, "libplain.so.1"));
+
+    // Not in the root at all.
+    let err = pruned_requiring(&store, &tree, &[], &[], &["libplain", "libz"])
+        .expect_err("libz is missing");
+    assert!(err.contains("the root has no libz.so*"), "{err}");
+    assert!(!err.contains("libplain.so*"), "{err}");
+
+    // Removed as unused, because nothing kept it.
+    let err = pruned_requiring(&store, &tree, &[], &[], &["libgfortran"])
+        .expect_err("libgfortran is removed");
+    assert!(err.contains("the root has no libgfortran.so*"), "{err}");
 }

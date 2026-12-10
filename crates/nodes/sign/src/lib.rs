@@ -17,6 +17,7 @@
 //! already keeps it out of the build.
 
 pub mod minisign;
+pub mod record;
 
 /// The libraries this node links, pinned in its Cargo.toml. Its step key names
 /// them, and `tests/libs.rs` checks each version against the pin.

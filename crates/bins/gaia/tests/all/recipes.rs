@@ -100,6 +100,22 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
         )
         .expect("component");
     }
+    // A recipe that takes `control` (a package) takes a component with a
+    // [package], its files placed by an [[install]] entry.
+    let packaged = recipe.inputs.contains_key("control");
+    if packaged {
+        std::fs::create_dir_all(dir.join("components/test-package/files")).expect("mkdir");
+        std::fs::write(
+            dir.join("components/test-package/files/run"),
+            b"#!/bin/sh\n",
+        )
+        .expect("write");
+        std::fs::write(
+            dir.join("components/test-package/component.toml"),
+            "version = 1\nname = \"test-package\"\ndescription = \"A package\"\n[sources.files]\npath = \"files\"\n[package]\nversion = \"1.0.0\"\narchitecture = \"x86_64\"\nmaintainer = \"Gaia Test <gaia-test@example.invalid>\"\n[[install]]\nfrom = { source = \"files\", path = \"run\" }\nto = \"/run\"\nmode = \"0755\"\n",
+        )
+        .expect("component");
+    }
     // A recipe that takes `data` gets the test component as its data too.
     let data = if recipe.inputs.contains_key("data") {
         "data = [\"test-tree\"]\n"
@@ -108,7 +124,9 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
     };
     // And it is in `components` only for a recipe that takes components:
     // what an image names and its recipe does not take is refused.
-    let components = if source_only {
+    let components = if packaged {
+        "components = [\"test-package\"]\n"
+    } else if source_only {
         "components = [\"test-source\"]\n"
     } else if ["build", "system"]
         .iter()
@@ -118,7 +136,9 @@ fn product(dir: &Path, examples: &Path, name: &str, recipe: &gaia_recipe::Recipe
     } else {
         ""
     };
-    let component_table = if source_only {
+    let component_table = if packaged {
+        "test-package = \"components/test-package/component.toml\"\n"
+    } else if source_only {
         "test-source = \"components/test-source/component.toml\"\n"
     } else {
         "test-tree = \"components/test-tree/component.toml\"\n"

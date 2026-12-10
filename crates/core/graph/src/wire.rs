@@ -316,6 +316,18 @@ pub(crate) fn wire(
     let mut prior_images: Vec<PriorImage> = Vec::new();
     for (i, image) in loaded.product.images.iter().enumerate() {
         let board = &loaded.boards[image.board.path()];
+        // A recipe that takes `installed` places a no-OS image's install
+        // entries itself.
+        let takes_installed = recipes
+            .get(&image.recipe, &product_file)
+            .is_ok_and(|r| r.inputs.contains_key("installed"));
+        if let (Some(base), Ok(recipe)) = (
+            loaded.product.extends.as_deref(),
+            recipes.get(&image.recipe, &product_file),
+        ) && let Some(why) = recipe.refuses_extends(base)
+        {
+            return Err(Error::at(&product_file, format!("images[{i}].recipe"), why));
+        }
         let mut builds = Vec::new();
         let mut data = Vec::new();
         let mut members = Vec::new();
@@ -355,7 +367,9 @@ pub(crate) fn wire(
                 }
                 // What only an OS's root filesystem (or an initramfs) takes
                 // would be in no output: refused, by its key.
-                if let Some((key, why)) = unplaced(component, list, image.os.is_some()) {
+                if let Some((key, why)) =
+                    unplaced(component, list, image.os.is_some(), takes_installed)
+                {
                     return Err(Error::at(
                         &product_file,
                         format!("images[{i}].{list}"),
@@ -2192,6 +2206,13 @@ fn image_recipe(
                 ));
             }
         }
+        if image.base_libs.is_some() {
+            return Err(Error::at(
+                product_file,
+                format!("images[{i}].base_libs"),
+                "this image has no `os`, so it has no root to promise libraries from: remove base_libs",
+            ));
+        }
     }
     // The paths that keep their setuid and setgid bits, to every EROFS the
     // recipe makes; listed for a recipe with none, they would keep nothing.
@@ -2642,6 +2663,11 @@ fn image_recipe(
             for p in ports {
                 g.edge((*node, out), (stages[&p.stage], &p.port));
             }
+        } else if input == "installed" {
+            let merge = installed_tree(g, at, &recipe.name, setup, host_ports, inputs)?;
+            for p in ports {
+                g.edge((merge, "tree"), (stages[&p.stage], &p.port));
+            }
         } else if input == "source" {
             let from = image_source(g, at, &recipe.name)?;
             let out = g.first_output(from).unwrap_or("tree");
@@ -2678,7 +2704,7 @@ fn image_recipe(
         (
             "components",
             &image.components,
-            &["build", "system", "source"],
+            &["build", "system", "source", "installed"],
         ),
         ("data", &image.data, &["data"]),
         ("initramfs", &image.initramfs, &["initramfs"]),
@@ -3190,12 +3216,59 @@ fn image_control(
             .clone()
             .or_else(|| component.description.clone())
             .unwrap_or_default(),
-        depends: package.depends.clone(),
+        // A dependency may name what the package is built against, and its
+        // range, from the image's settings (`base (>= @setting:base_min@)`).
+        depends: package
+            .depends
+            .iter()
+            .enumerate()
+            .map(|(n, dep)| {
+                expand_image_settings(dep, at.image, recipes, at.product_file)
+                    .map_err(|e| Error::at(&component.file, format!("package.depends[{n}]"), e))
+            })
+            .collect::<Result<_, _>>()?,
+        members: package_members(component, package, at, recipes)?,
     };
     control
         .check()
         .map_err(|e| Error::at(&component.file, "package", e))?;
     Ok(control)
+}
+
+/// The files a component's package carries ahead of its tree, each read
+/// from beside its description with its `@setting:<name>@` expanded, so the
+/// text, and the step's key, move with the image's settings.
+fn package_members(
+    component: &Component,
+    package: &gaia_describe::Package,
+    at: &ImageIn<'_>,
+    recipes: &Recipes,
+) -> Result<Vec<gaia_types::Member>, Error> {
+    let dir = component.file.parent().unwrap_or(Path::new("."));
+    package
+        .members
+        .iter()
+        .enumerate()
+        .map(|(n, member)| {
+            let key = format!("package.members[{n}]");
+            let path = dir.join(member);
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                Error::at(
+                    &component.file,
+                    &key,
+                    format!("reading {}: {e}", path.display()),
+                )
+            })?;
+            let text = expand_image_settings(&text, at.image, recipes, at.product_file)
+                .map_err(|e| Error::at(&component.file, &key, e))?;
+            let name = Path::new(member)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(member)
+                .to_string();
+            Ok(gaia_types::Member { name, text })
+        })
+        .collect()
 }
 
 /// The disk layout from the image's board: its `[disk]` table and the
@@ -3296,6 +3369,15 @@ struct OsIn<'a> {
     /// Whether the image's recipe takes `system`.
     wants_system: bool,
     builders: &'a Builders,
+}
+
+/// What placing a component's install entries reads of its image: its name,
+/// its board, the lock and the named inputs.
+struct PlaceIn<'a> {
+    image: &'a ImageSpec,
+    board: &'a gaia_describe::Board,
+    lock: &'a Lock,
+    setup: &'a Setup,
 }
 
 /// The front of an image's OS: its plan, the node of the Buildroot tree,
@@ -3978,7 +4060,7 @@ fn image_os(
     // and the libraries the product names under the same rule: what the
     // recipe is given as `build` and `system`.
     let owned = merge;
-    let (extra, keep) = runtime_lists(at.image, file, i)?;
+    let (extra, keep, require) = runtime_lists(at.image, file, i)?;
     let pruned = |g: &mut Graph<'_>, from: u32, name: &str| -> Result<u32, Error> {
         let node = g.add(
             "gaia.strip.runtime-libs",
@@ -3992,6 +4074,9 @@ fn image_os(
         }
         if let Some(keep) = &keep {
             g.set(node, "keep", Lit::Str(keep.clone()));
+        }
+        if let Some(require) = &require {
+            g.set(node, "require", Lit::Str(require.clone()));
         }
         Ok(node)
     };
@@ -4045,14 +4130,15 @@ fn image_os(
     })
 }
 
-/// An image's `prune_libs` and `keep_runtime_libs` as the prune step takes
-/// them (JSON, `None` for an empty list), checked against the step's own
-/// rules so a wrong name fails here, by its key, before anything is built.
-fn runtime_lists(
-    image: &ImageSpec,
-    file: &Path,
-    i: usize,
-) -> Result<(Option<String>, Option<String>), Error> {
+/// The prune step's `extra`, `keep` and `require`, as JSON.
+type RuntimeLists = (Option<String>, Option<String>, Option<String>);
+
+/// An image's `prune_libs`, `keep_runtime_libs` with the runtime libraries
+/// its `base_libs` promise, and the promised libraries, as the prune step
+/// takes them (JSON, `None` for an empty list), checked against the step's
+/// own rules so a wrong name fails here, by its key, before anything is
+/// built.
+fn runtime_lists(image: &ImageSpec, file: &Path, i: usize) -> Result<RuntimeLists, Error> {
     for (at, named) in image.keep_runtime_libs.iter().enumerate() {
         if !gaia_strip::runtime::RUNTIME.contains(&named.lib.as_str()) {
             return Err(Error::at(
@@ -4084,7 +4170,28 @@ fn runtime_lists(
             serde_json::Value::Array(items).to_string()
         })
     };
-    Ok((json(&image.prune_libs), json(&image.keep_runtime_libs)))
+    let mut keep = image.keep_runtime_libs.clone();
+    if let Some(promise) = &image.base_libs {
+        for lib in &promise.libs {
+            if gaia_strip::runtime::RUNTIME.contains(&lib.as_str())
+                && !keep.iter().any(|n| n.lib == *lib)
+            {
+                keep.push(gaia_describe::NamedLib {
+                    lib: lib.clone(),
+                    reason: format!(
+                        "promised at base_libs level {}: {}",
+                        promise.level, promise.reason
+                    ),
+                });
+            }
+        }
+    }
+    let require = image.base_libs.as_ref().map(|promise| {
+        let mut libs = promise.libs.clone();
+        libs.sort();
+        serde_json::Value::from(libs).to_string()
+    });
+    Ok((json(&image.prune_libs), json(&keep), require))
 }
 
 /// Whether the component's build is an out-of-tree kernel module.
@@ -4098,7 +4205,14 @@ fn runtime_lists(
 /// generator (accounts, services and fragments are refused when the
 /// product is read, a kernel module where the builds are made), and no
 /// kernel contract.
-fn unplaced(component: &Component, list: &str, os: bool) -> Option<(String, &'static str)> {
+/// `installed` is whether the image's recipe takes `installed`, which places
+/// a no-OS image's install entries.
+fn unplaced(
+    component: &Component,
+    list: &str,
+    os: bool,
+    installed: bool,
+) -> Option<(String, &'static str)> {
     const INSTALL: &str = "install entries are placed into an OS's root filesystem or an initramfs, and this image takes neither from it";
     const FRAGMENTS: &str = "fragments are assembled into a file of an OS's root filesystem";
     const ACCOUNTS: &str = "users, groups and services are written into an OS's root filesystem";
@@ -4116,7 +4230,9 @@ fn unplaced(component: &Component, list: &str, os: bool) -> Option<(String, &'st
         return None;
     }
     let first = |what: &str, n: usize| (n > 0).then(|| format!("{what}[0]"));
-    if let Some(key) = first("install", component.install.len()) {
+    if let Some(key) = first("install", component.install.len())
+        && !(installed && list == "components")
+    {
         return Some((key, INSTALL));
     }
     if let Some(key) = first("fragments", component.fragments.len()) {
@@ -4812,6 +4928,78 @@ fn extra_boot_files_tree(
     Ok(Some(merge))
 }
 
+/// An image with no OS: every component's install entries placed into one
+/// tree (a component with none gives its whole build output), merged. What
+/// a package of several components carries.
+fn installed_tree(
+    g: &mut Graph<'_>,
+    at: &ImageIn<'_>,
+    recipe: &str,
+    setup: &Setup,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<u32, Error> {
+    let key = format!("images[{}]", at.index);
+    if at.os.is_some() {
+        return Err(Error::at(
+            at.product_file,
+            key,
+            format!(
+                "recipe {recipe} takes `installed`, the components placed with no OS; this image has an `os`, whose root is `build`"
+            ),
+        ));
+    }
+    let place_in = PlaceIn {
+        image: at.image,
+        board: at.board,
+        lock: at.lock,
+        setup,
+    };
+    let mut layers = Vec::new();
+    for component in at.members {
+        for (what, stated) in [
+            ("generate", component.generate.is_some()),
+            ("fragments", !component.fragments.is_empty()),
+        ] {
+            if stated {
+                return Err(Error::at(
+                    &component.file,
+                    what,
+                    format!(
+                        "recipe {recipe} places the components with no OS, and {} states `{what}`, which only an OS's root takes",
+                        component.name
+                    ),
+                ));
+            }
+        }
+        let build = at
+            .builds
+            .iter()
+            .find(|(name, _)| *name == component.name)
+            .map(|(_, node)| *node);
+        layers.extend(install_layers(
+            g, &place_in, component, build, None, host_ports, inputs,
+        )?);
+    }
+    if layers.is_empty() {
+        return Err(Error::at(
+            at.product_file,
+            format!("{key}.components"),
+            format!("recipe {recipe} takes `installed`, and no component installs anything"),
+        ));
+    }
+    let merge = g.add(
+        "gaia.tree.merge",
+        format!("{}.installed", at.image.name),
+        at.product_file,
+        &format!("{key}.components"),
+    )?;
+    for (n, layer) in layers.into_iter().enumerate() {
+        g.edge((layer, "layer"), (merge, &format!("layers{n}")));
+    }
+    Ok(merge)
+}
+
 /// A component's layers in the image: its install entries placed from
 /// where each comes from, or, with none, its whole build output.
 fn component_layers(
@@ -4831,6 +5019,13 @@ fn component_layers(
         Some(_) => Some(generate_node(g, at, component)?),
         None => None,
     };
+    let place_in = PlaceIn {
+        image: at.image,
+        board: at.board,
+        lock: at.lock,
+        setup: at.setup,
+    };
+    let at = &place_in;
     // Each fragment alone, at its path, for the file it is a part of.
     for (n, fragment) in component.fragments.iter().enumerate() {
         let key = format!("fragments[{n}]");
@@ -4867,6 +5062,22 @@ fn component_layers(
         )?;
         fragments.push((fragment.to.clone(), place));
     }
+    install_layers(g, at, component, build, generated, host_ports, inputs)
+}
+
+/// A component's install entries as layers, each group placed from where
+/// it comes from, and its links; with no entries, its whole build output.
+fn install_layers(
+    g: &mut Graph<'_>,
+    at: &PlaceIn<'_>,
+    component: &Component,
+    build: Option<u32>,
+    generated: Option<u32>,
+    host_ports: &mut BTreeMap<String, String>,
+    inputs: &mut BTreeMap<String, HostInput>,
+) -> Result<Vec<u32>, Error> {
+    let file = &component.file;
+    let image = &at.image.name;
     if component.install.is_empty() {
         let Some(build) = build else {
             return Ok(Vec::new());
@@ -4965,7 +5176,7 @@ fn component_layers(
 /// and its path there; `None` for a link.
 fn place_from(
     g: &mut Graph<'_>,
-    at: &OsIn<'_>,
+    at: &PlaceIn<'_>,
     component: &Component,
     from: &InstallFrom,
     key: &str,
@@ -5034,7 +5245,7 @@ fn place_from(
 /// apart from another group's of the same kind.
 fn from_node(
     g: &mut Graph<'_>,
-    at: &OsIn<'_>,
+    at: &PlaceIn<'_>,
     component: &Component,
     build: Option<u32>,
     generated: Option<u32>,

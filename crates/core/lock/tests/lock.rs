@@ -411,3 +411,61 @@ fn buildroot_downloads_round_trip_with_their_places_and_how_they_were_hashed() {
         assert!(Lock::parse(&bad).is_err(), "{what}");
     }
 }
+
+/// An image's promise: written and read back, matched by level and
+/// libraries, and a library leaving it at the same level refused by name.
+#[test]
+fn a_promise_grows_within_its_level_and_shrinks_only_with_a_new_one() {
+    use gaia_lock::{Entry, Lock, LockError, Want, promise_libs};
+    let libs = |l: &[&str]| promise_libs(l);
+    let mut lock = Lock::default();
+    lock.insert(
+        "base-libs.root",
+        Entry::Promise {
+            level: "1".into(),
+            libs: libs(&["libstdc++", "libc", "libz", "libm"]),
+        },
+    );
+    let text = lock.render();
+    assert!(
+        text.contains("kind = \"promise\"\nlevel = \"1\"\nlibs = \"libc,libm,libstdc++,libz\"\n"),
+        "{text}"
+    );
+    assert_eq!(Lock::parse(&text).expect("reads"), lock);
+    assert!(
+        Lock::parse(&text.replace("libc,libm", "libm,libc")).is_err(),
+        "unsorted"
+    );
+    assert!(
+        Lock::parse(&text.replace("level = \"1\"", "level = \"0\"")).is_err(),
+        "level 0"
+    );
+
+    let want = |level: &str, l: &[&str]| Want::Promise {
+        level: level.into(),
+        libs: libs(l),
+    };
+    let check = |w: &Want| lock.check([("base-libs.root", w)]);
+    check(&want("1", &["libc", "libm", "libstdc++", "libz"])).expect("the same");
+    // One more at the same level: the lock is behind, and `gaia lock` takes it.
+    match check(&want(
+        "1",
+        &["libatomic", "libc", "libm", "libstdc++", "libz"],
+    )) {
+        Err(LockError::Mismatch { changed, .. }) => assert_eq!(changed, ["base-libs.root"]),
+        other => panic!("{other:?}"),
+    }
+    // One fewer at the same level: refused, naming it.
+    let err = check(&want("1", &["libc", "libm", "libstdc++"])).expect_err("libz left");
+    assert!(matches!(err, LockError::Promise(_)), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("base-libs.root") && text.contains("libz would leave it"),
+        "{text}"
+    );
+    // One fewer with a new level: the lock is behind, not broken.
+    assert!(matches!(
+        check(&want("2", &["libc", "libm", "libstdc++"])),
+        Err(LockError::Mismatch { .. })
+    ));
+}

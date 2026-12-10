@@ -1,0 +1,23 @@
+version = 1
+name = "hello-addon"
+description = "Says hello from an add-on"
+
+[sources.files]
+path = "files"
+
+[package]
+version = "@setting:version@"
+architecture = "aarch64"
+maintainer = "Gaia examples <examples@invalid>"
+depends = ["board-api (>= 1.2)"]
+members = ["addon.toml", "page.toml"]
+
+[[install]]
+from = { source = "files", path = "run" }
+to = "/run"
+mode = "0755"
+
+[[install]]
+from = { source = "files", path = "hello.conf" }
+to = "/config/hello.conf"
+mode = "0644"
