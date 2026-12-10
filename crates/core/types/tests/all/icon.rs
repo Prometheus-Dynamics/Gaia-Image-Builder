@@ -10,6 +10,9 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     b.extend_from_slice(&w.to_be_bytes());
     b.extend_from_slice(&h.to_be_bytes());
     b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    // The IHDR's CRC (not checked), then IEND: the end of the file.
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
     b
 }
 
@@ -130,4 +133,48 @@ fn each_refusal_says_why() {
         );
         assert!(err.contains(want), "{name}: {err} (wanted {want:?})");
     }
+}
+
+/// The shared corpus (`tests/icons`): each file has the hash and gets the
+/// verdict its line in `VERDICTS` says, and every file there has a line.
+/// The installer's copy of the rule runs the same files to the same
+/// verdicts, so a file one side accepts and the other refuses fails both.
+#[test]
+fn the_shared_corpus_gets_its_verdicts() {
+    use sha2::{Digest as _, Sha256};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/icons");
+    let verdicts = std::fs::read_to_string(dir.join("VERDICTS")).expect("VERDICTS");
+    let mut listed = std::collections::BTreeSet::new();
+    for line in verdicts.lines().filter(|l| !l.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [name, sha, verdict, words] = fields[..] else {
+            panic!("a line is name, sha256, verdict and words, by tabs: {line:?}");
+        };
+        let bytes = std::fs::read(dir.join(name)).expect(name);
+        let hex: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex, sha, "{name}: not the file the corpus names");
+        match (icon_check(name, &bytes, &Icon::default()), verdict) {
+            (Ok(kind), "svg" | "png") => assert_eq!(kind, verdict, "{name}"),
+            (Err(why), "refused") => {
+                assert!(why.contains(words), "{name}: {why} (wanted {words:?})")
+            }
+            (got, want) => panic!("{name}: {got:?}, the corpus says {want}"),
+        }
+        listed.insert(name.to_string());
+    }
+    for entry in std::fs::read_dir(&dir).expect("dir") {
+        let name = entry
+            .expect("entry")
+            .file_name()
+            .into_string()
+            .expect("utf-8");
+        assert!(
+            name == "VERDICTS" || listed.contains(&name),
+            "{name} has no verdict"
+        );
+    }
+    assert_eq!(listed.len(), 13);
 }

@@ -88,6 +88,9 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     b.extend_from_slice(&w.to_be_bytes());
     b.extend_from_slice(&h.to_be_bytes());
     b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    // The IHDR's CRC (not checked), then IEND: the end of the file.
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
     b
 }
 

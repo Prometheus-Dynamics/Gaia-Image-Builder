@@ -82,9 +82,7 @@ pub fn icon_check(name: &str, bytes: &[u8], limits: &Icon) -> Result<&'static st
         ));
     }
     if name.ends_with(".png") {
-        let Some((w, h)) = png_size(bytes) else {
-            return refuse("not a PNG file".into());
-        };
+        let (w, h) = png_size(bytes).map_err(|why| format!("the icon {name} is refused: {why}"))?;
         let side = limits.max_side;
         if w == 0 || h == 0 || w > side || h > side {
             return refuse(format!(
@@ -97,13 +95,34 @@ pub fn icon_check(name: &str, bytes: &[u8], limits: &Icon) -> Result<&'static st
     }
 }
 
-/// A PNG's width and height, from its signature and IHDR chunk.
-fn png_size(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
-        return None;
-    }
+/// A PNG's width and height, from its signature and IHDR chunk, once its
+/// chunks are walked to IEND and nothing follows it.
+fn png_size(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    const NOT: &str = "not a PNG file";
     let be = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-    Some((be(16), be(20)))
+    if b.len() < 33 || &b[..8] != b"\x89PNG\r\n\x1a\n" || be(8) != 13 || &b[12..16] != b"IHDR" {
+        return Err(NOT);
+    }
+    // Each chunk: its length, its type, its data and a CRC.
+    let mut at = 8usize;
+    loop {
+        let Some(head) = b.get(at..at + 8) else {
+            return Err(NOT);
+        };
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let next = at
+            .checked_add(12)
+            .and_then(|n| n.checked_add(len))
+            .filter(|n| *n <= b.len())
+            .ok_or(NOT)?;
+        if &head[4..8] == b"IEND" {
+            if next != b.len() {
+                return Err("data after the PNG's end (IEND)");
+            }
+            return Ok((be(16), be(20)));
+        }
+        at = next;
+    }
 }
 
 /// Why an SVG is refused, or `None`. The check is on the text, case

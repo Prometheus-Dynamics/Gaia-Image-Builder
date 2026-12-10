@@ -217,7 +217,8 @@ expanded, and the package's step keys on the result. A table is a file
 carried byte for byte; with `icon = true` it is checked as an icon, a
 static, self-contained `.svg` (nothing that runs, loads from elsewhere or
 embeds other content; `#id` references are fine) or a `.png` of at most
-`max_side` pixels a side (256), either at most `max_bytes` (65536). An
+`max_side` pixels a side (256) with nothing after its end, either at most
+`max_bytes` (65536). An
 icon that breaks the rule is refused when the image is planned, at its
 key, saying why. The signed archive (`recipes/signed-archive.toml`) takes
 members; the `.ipk` and `.deb` refuse them:
