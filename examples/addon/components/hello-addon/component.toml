@@ -10,7 +10,10 @@ version = "@setting:version@"
 architecture = "aarch64"
 maintainer = "Gaia examples <examples@invalid>"
 depends = ["board-api (>= 1.2)"]
-members = ["addon.toml", "page.toml"]
+# Text members have their setting tokens expanded; the icon is carried
+# byte for byte and checked as an icon (an .svg with nothing that runs or
+# loads from elsewhere, or a PNG of at most 256 by 256, at most 64 KiB).
+members = ["addon.toml", "page.toml", { file = "icon.svg", icon = true }]
 
 [[install]]
 from = { source = "files", path = "run" }

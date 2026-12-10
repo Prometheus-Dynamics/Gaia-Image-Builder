@@ -1,8 +1,8 @@
 # A signed add-on package
 
 `hello-addon` is a package another device's installer takes as one signed
-file: a manifest and a page ahead of the payload, the payload a shell
-script and its configuration. The recipe is
+file: a manifest, a page and an icon ahead of the payload, the payload a
+shell script and its configuration. The recipe is
 [`signed-archive`](../../recipes/signed-archive.toml).
 
 ```sh

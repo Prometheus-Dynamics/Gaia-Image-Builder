@@ -214,11 +214,7 @@ pub fn signed_archive(
             write_payload(&payload, &root, &tree).map_err(|e| err(&e))?;
             let mut sums = String::new();
             for m in &control.members {
-                sums.push_str(&format!(
-                    "{}  {}\n",
-                    hex(&Sha256::digest(m.text.as_bytes())),
-                    m.name
-                ));
+                sums.push_str(&format!("{}  {}\n", hex(&Sha256::digest(&m.bytes)), m.name));
             }
             sums.push_str(&format!(
                 "{}  {PAYLOAD}\n",
@@ -237,8 +233,8 @@ pub fn signed_archive(
                 member(
                     &mut archive,
                     &m.name,
-                    m.text.len() as u64,
-                    m.text.as_bytes(),
+                    m.bytes.len() as u64,
+                    m.bytes.as_slice(),
                 )
                 .map_err(|e| err(&e))?;
             }

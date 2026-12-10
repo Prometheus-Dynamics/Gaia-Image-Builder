@@ -2,6 +2,7 @@
 //! its own under tests/.
 
 mod acache;
+mod addon;
 mod cli;
 mod disk;
 mod dockerfile;

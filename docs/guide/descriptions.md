@@ -212,16 +212,22 @@ can name the range of an interface it was built for
 
 `members` names files beside the component file that a package format
 leading with its own manifest carries ahead of the tree, in order, each
-by its file name. Their text takes the same token, and the package's
-step keys on it. The signed archive (`recipes/signed-archive.toml`)
-takes them; the `.ipk` and `.deb` refuse them:
+by its file name. A path alone is text: its `@setting:<name>@` tokens are
+expanded, and the package's step keys on the result. A table is a file
+carried byte for byte; with `icon = true` it is checked as an icon, a
+static, self-contained `.svg` (nothing that runs, loads from elsewhere or
+embeds other content; `#id` references are fine) or a `.png` of at most
+`max_side` pixels a side (256), either at most `max_bytes` (65536). An
+icon that breaks the rule is refused when the image is planned, at its
+key, saying why. The signed archive (`recipes/signed-archive.toml`) takes
+members; the `.ipk` and `.deb` refuse them:
 
 ```toml
 [package]
 version = "@setting:version@"
 architecture = "aarch64"
 maintainer = "Example <dev@example.invalid>"
-members = ["addon.toml", "page.toml"]
+members = ["addon.toml", "page.toml", { file = "icon.svg", icon = true }]
 ```
 
 An image's `base_libs` is what its root promises to what is installed

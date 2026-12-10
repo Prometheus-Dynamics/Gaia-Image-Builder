@@ -8,7 +8,7 @@ use gaia_package::signed::{FILE_SUMS, PAYLOAD, SUMS, check_archive, signed_archi
 use gaia_sign::record::{PublicKey, SeedKey};
 use gaia_step::Ctx;
 use gaia_store::Store;
-use gaia_types::{FileEntry, Member, Tree};
+use gaia_types::{FileEntry, Icon, Member, Tree};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -58,14 +58,37 @@ fn control() -> Control {
         members: vec![
             Member {
                 name: "addon.toml".into(),
-                text: "name = \"hello-addon\"\nversion = \"1.0.0\"\n".into(),
+                bytes: b"name = \"hello-addon\"\nversion = \"1.0.0\"\n".to_vec(),
+                icon: None,
             },
             Member {
                 name: "page.toml".into(),
-                text: "title = \"Hello\"\n".into(),
+                bytes: b"title = \"Hello\"\n".to_vec(),
+                icon: None,
+            },
+            Member {
+                name: "icon.svg".into(),
+                bytes: SVG.as_bytes().to_vec(),
+                icon: Some(Icon::default()),
+            },
+            Member {
+                name: "icon-dark.png".into(),
+                bytes: png(64, 64),
+                icon: Some(Icon::default()),
             },
         ],
     }
+}
+
+const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><linearGradient id="g"/></defs><circle cx="8" cy="8" r="6" fill="url(#g)"/></svg>"##;
+
+/// A PNG's signature and IHDR chunk: what the icon rule reads.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    b
 }
 
 /// A small payload: an executable, a config file in a directory.
@@ -130,7 +153,18 @@ fn a_packed_archive_checks_and_holds_the_members_in_order() {
         assert!(h.as_ustar().is_some(), "a ustar header");
         names.push(entry.path().expect("path").display().to_string());
     }
-    assert_eq!(names, ["addon.toml", "page.toml", PAYLOAD, SUMS, SIG]);
+    assert_eq!(
+        names,
+        [
+            "addon.toml",
+            "page.toml",
+            "icon.svg",
+            "icon-dark.png",
+            PAYLOAD,
+            SUMS,
+            SIG
+        ]
+    );
 
     // The payload's first entry is the file hashes, and it lists each file.
     let mut archive = tar::Archive::new(std::fs::File::open(&path).expect("open"));
@@ -151,6 +185,51 @@ fn a_packed_archive_checks_and_holds_the_members_in_order() {
         .map(|l| l.split_once("  ").expect("line").1)
         .collect();
     assert_eq!(listed, ["config/hello.conf", "run"]);
+}
+
+/// An icon that breaks its rule stops the pack, in the rule's words, and
+/// before anything is signed.
+#[test]
+fn an_icon_that_breaks_its_rule_is_refused_at_pack_time() {
+    let Some(key) = keyed("an_icon_that_breaks_its_rule_is_refused_at_pack_time", 8) else {
+        return;
+    };
+    let dir = tempfile::tempdir().expect("tmp");
+    let (_store, tree, root) = tree(dir.path());
+    for (name, bytes, want) in [
+        (
+            "icon.svg",
+            SVG.replace("</svg>", "<script>x()</script></svg>")
+                .into_bytes(),
+            "the icon icon.svg is refused: it holds a script",
+        ),
+        (
+            "icon-dark.png",
+            png(257, 16),
+            "the icon icon-dark.png is refused: 257 by 16 pixels; a PNG icon is at most 256 by 256",
+        ),
+    ] {
+        let mut control = control();
+        let at = control
+            .members
+            .iter()
+            .position(|m| m.name == name)
+            .expect("member");
+        control.members[at].bytes = bytes;
+        let err = signed_archive(
+            &root,
+            tree.clone(),
+            control,
+            DOMAIN,
+            SIG,
+            "addon",
+            VAR,
+            &key.id(),
+            &Ctx::new(),
+        )
+        .expect_err("refused");
+        assert!(format!("{err:?}").contains(want), "{name}: {err:?}");
+    }
 }
 
 #[test]

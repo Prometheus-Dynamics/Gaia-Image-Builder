@@ -58,7 +58,7 @@ pub use object::{Artifact, ArtifactKind, FileEntry, ObjectKind, StoreRef, Tree};
 pub use os::{
     BuildrootHost, ConfigFragment, KernelContract, OsConfig, SourceOverride, UBOOT_FORMATS,
 };
-pub use package::{Control, Member, member_name_ok};
+pub use package::{Control, Icon, Member, icon_check, icon_name_ok, member_name_ok};
 pub use target::{Arch, Os, Target};
 
 /// The copy conversions of the port types (see `copies`), for a registry.
@@ -70,7 +70,7 @@ pub const NODES: [&daedalus::prelude::NodeRecord; 4] = [
 ];
 
 /// Every type's key, port types first, then the kinds and enums inside them.
-pub const KEYS: [&str; 31] = [
+pub const KEYS: [&str; 32] = [
     "gaia:object",
     "gaia:artifact",
     "gaia:tree",
@@ -86,6 +86,7 @@ pub const KEYS: [&str; 31] = [
     "gaia:account-group",
     "gaia:package-control",
     "gaia:package-member",
+    "gaia:package-icon",
     "gaia:disk-layout",
     "gaia:disk-table",
     "gaia:disk-partition",

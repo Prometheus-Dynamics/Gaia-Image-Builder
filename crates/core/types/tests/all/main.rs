@@ -2,5 +2,6 @@
 //! its own under tests/.
 
 mod common;
+mod icon;
 mod keys;
 mod roundtrip;

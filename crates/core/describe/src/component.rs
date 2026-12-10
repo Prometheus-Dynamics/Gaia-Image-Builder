@@ -202,9 +202,60 @@ pub struct Package {
     pub depends: Vec<String>,
     /// Files beside this description the package carries ahead of its tree,
     /// in order, by their paths relative to it; each is a member named by
-    /// its file name. Only a format that leads with members takes them.
+    /// its file name. A path alone is text, its `@setting:<name>@`
+    /// expanded; a table is a file carried byte for byte, checked as an icon
+    /// with `icon = true`. Only a format that leads with members takes them.
     #[serde(default)]
-    pub members: Vec<String>,
+    pub members: Vec<MemberSpec>,
+}
+
+/// One of `[package] members`: a text file's path, or a table for a file
+/// carried byte for byte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MemberSpec {
+    Text(String),
+    File(MemberFile),
+}
+
+/// `{ file = "icon.svg", icon = true }`: a file carried as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberFile {
+    /// Its path relative to the component file.
+    pub file: String,
+    /// Checked as an icon: a static, self-contained `.svg` or a small
+    /// `.png`, within `max_bytes` and `max_side`.
+    #[serde(default)]
+    pub icon: bool,
+    /// An icon's most bytes (65536 when not set).
+    pub max_bytes: Option<u64>,
+    /// A PNG icon's most pixels on a side (256 when not set).
+    pub max_side: Option<u32>,
+}
+
+impl MemberSpec {
+    /// The file's path relative to the component file.
+    pub fn path(&self) -> &str {
+        match self {
+            MemberSpec::Text(path) => path,
+            MemberSpec::File(file) => &file.file,
+        }
+    }
+
+    /// The icon rule the file must meet, when it is an icon.
+    pub fn icon(&self) -> Option<gaia_types::Icon> {
+        let MemberSpec::File(file) = self else {
+            return None;
+        };
+        file.icon.then(|| {
+            let default = gaia_types::Icon::default();
+            gaia_types::Icon {
+                max_bytes: file.max_bytes.unwrap_or(default.max_bytes),
+                max_side: file.max_side.unwrap_or(default.max_side),
+            }
+        })
+    }
 }
 
 /// How the component is built.
@@ -756,8 +807,9 @@ impl Component {
         }
         if let Some(package) = &component.package {
             let mut names = BTreeSet::new();
-            for (i, member) in package.members.iter().enumerate() {
+            for (i, spec) in package.members.iter().enumerate() {
                 let key = format!("package.members[{i}]");
+                let member = spec.path();
                 let rel = Path::new(member);
                 let plain = !member.is_empty()
                     && rel.is_relative()
@@ -780,6 +832,27 @@ impl Component {
                         key,
                         format!("a second member named {name}: a member is named by its file name"),
                     ));
+                }
+                if let MemberSpec::File(file) = spec {
+                    if !file.icon && (file.max_bytes.is_some() || file.max_side.is_some()) {
+                        return Err(Error::new(
+                            path,
+                            key,
+                            "`max_bytes` and `max_side` are an icon's limits: set `icon = true`, or leave them out",
+                        ));
+                    }
+                    if file.max_bytes == Some(0) || file.max_side == Some(0) {
+                        return Err(Error::new(path, key, "an icon's limits count from 1"));
+                    }
+                    if file.icon && !gaia_types::icon_name_ok(name) {
+                        return Err(Error::new(
+                            path,
+                            key,
+                            format!(
+                                "the icon {name} is refused: an icon is an .svg or .png file ([a-z0-9._-], at most 40 characters)"
+                            ),
+                        ));
+                    }
                 }
             }
         }

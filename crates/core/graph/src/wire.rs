@@ -3236,8 +3236,9 @@ fn image_control(
 }
 
 /// The files a component's package carries ahead of its tree, each read
-/// from beside its description with its `@setting:<name>@` expanded, so the
-/// text, and the step's key, move with the image's settings.
+/// from beside its description: text with its `@setting:<name>@` expanded,
+/// so it, and the step's key, move with the image's settings; a file in a
+/// table byte for byte, an icon checked against its rule.
 fn package_members(
     component: &Component,
     package: &gaia_describe::Package,
@@ -3249,24 +3250,42 @@ fn package_members(
         .members
         .iter()
         .enumerate()
-        .map(|(n, member)| {
+        .map(|(n, spec)| {
             let key = format!("package.members[{n}]");
+            let member = spec.path();
             let path = dir.join(member);
-            let text = std::fs::read_to_string(&path).map_err(|e| {
+            let read = |e: std::io::Error| {
                 Error::at(
                     &component.file,
                     &key,
                     format!("reading {}: {e}", path.display()),
                 )
-            })?;
-            let text = expand_image_settings(&text, at.image, recipes, at.product_file)
-                .map_err(|e| Error::at(&component.file, &key, e))?;
+            };
             let name = Path::new(member)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(member)
                 .to_string();
-            Ok(gaia_types::Member { name, text })
+            // Text has its settings expanded; a file in a table is carried
+            // byte for byte (an icon is checked, by its rule's words).
+            let (bytes, icon) = match spec {
+                gaia_describe::MemberSpec::Text(_) => {
+                    let text = std::fs::read_to_string(&path).map_err(read)?;
+                    let text = expand_image_settings(&text, at.image, recipes, at.product_file)
+                        .map_err(|e| Error::at(&component.file, &key, e))?;
+                    (text.into_bytes(), None)
+                }
+                gaia_describe::MemberSpec::File(_) => {
+                    let bytes = std::fs::read(&path).map_err(read)?;
+                    let icon = spec.icon();
+                    if let Some(limits) = &icon {
+                        gaia_types::icon_check(&name, &bytes, limits)
+                            .map_err(|e| Error::at(&component.file, &key, e))?;
+                    }
+                    (bytes, icon)
+                }
+            };
+            Ok(gaia_types::Member { name, bytes, icon })
         })
         .collect()
 }
