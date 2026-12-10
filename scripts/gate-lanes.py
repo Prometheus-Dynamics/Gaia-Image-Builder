@@ -8,9 +8,14 @@ pass. Nothing here skips a test whose result could have changed:
   `*.md`, `docs/`, `LICENSE` (the same set next.yml's push trigger leaves
   out), and `.github/`: the workflows run the gate, the gate never reads
   them. Its hash names a pass.
-- `passed`: a clean worktree's code tree is recorded as passed, under
-  `$GAIA_GATE_RECORDS` (default `~/.cache/gaia/gate-passed`). A dirty
-  worktree records nothing: what passed is not a commit.
+- `start`: prints what the gate is about to test, `<HEAD> clean|dirty`.
+- `passed <HEAD> clean|dirty`: given what `start` printed, records the
+  code tree as passed, under `$GAIA_GATE_RECORDS` (default
+  `~/.cache/gaia/gate-passed`), only when the worktree was clean when the
+  gate started, is clean now, and HEAD is the one it started at. A dirty
+  worktree records nothing: what passed is not a commit. A HEAD that
+  moved while the gate ran records nothing and fails the gate: what passed
+  is the commit it started at, and the one it ended at was not tested.
 - `plan`: prints one line.
   - `none <commit>`: this code tree passed already, at that commit. The
     tests have nothing new to run.
@@ -148,19 +153,38 @@ def plan():
     return "lanes " + " ".join([base[:12], *named])
 
 
-def main():
-    if sys.argv[1:] == ["plan"]:
-        print(plan())
-    elif sys.argv[1:] == ["passed"]:
-        if clean():
-            head = git("rev-parse", "HEAD").strip()
-            RECORDS.mkdir(parents=True, exist_ok=True)
-            (RECORDS / code_hash(head)).write_text(head + "\n")
-            print(f"gate: code tree of {head[:12]} recorded as passed")
-        else:
-            print("gate: worktree not clean; no pass recorded")
+def start():
+    head = git("rev-parse", "HEAD").strip()
+    return f"{head} {'clean' if clean() else 'dirty'}"
+
+
+def passed(started, state):
+    head = git("rev-parse", "HEAD").strip()
+    if state != "clean":
+        print("gate: worktree not clean when the gate started; no pass recorded")
+    elif head != started:
+        sys.exit(
+            f"gate failed: HEAD moved from {started[:12]} to {head[:12]} while the gate"
+            f" ran; no pass recorded ({head[:12]} was not tested)"
+        )
+    elif not clean():
+        print("gate: worktree not clean; no pass recorded")
     else:
-        sys.exit("usage: gate-lanes.py plan|passed")
+        RECORDS.mkdir(parents=True, exist_ok=True)
+        (RECORDS / code_hash(head)).write_text(head + "\n")
+        print(f"gate: code tree of {head[:12]} recorded as passed")
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["plan"]:
+        print(plan())
+    elif args == ["start"]:
+        print(start())
+    elif len(args) == 3 and args[0] == "passed":
+        passed(args[1], args[2])
+    else:
+        sys.exit("usage: gate-lanes.py plan|start|passed <HEAD> clean|dirty")
 
 
 main()

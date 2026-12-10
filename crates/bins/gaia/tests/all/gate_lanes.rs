@@ -86,10 +86,10 @@ fn the_gate_tests_what_a_change_can_reach_and_nothing_a_passed_tree_holds() {
     git(&repo, &["init", "-q"]);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "one"]);
-    let run = |arg: &str| {
+    let run = |args: &str| {
         let out = Command::new("python3")
             .arg(repo.join("scripts/gate-lanes.py"))
-            .arg(arg)
+            .args(args.split_whitespace())
             .current_dir(&repo)
             .env("GAIA_GATE_RECORDS", &records)
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
@@ -101,7 +101,34 @@ fn the_gate_tests_what_a_change_can_reach_and_nothing_a_passed_tree_holds() {
 
     // Nothing passed yet: everything.
     assert!(run("plan").starts_with("full no passed code tree"));
-    run("passed");
+    // A pass is recorded only for the commit the gate started at, clean
+    // then and now: not when it started dirty, nor when HEAD moved.
+    let started = run("start");
+    assert!(started.ends_with(" clean"), "{started}");
+    write(&repo.join("crates/low/src/lib.rs"), "pub fn y() {}\n");
+    let dirty = run("start");
+    assert!(dirty.ends_with(" dirty"), "{dirty}");
+    git(&repo, &["checkout", "-q", "--", "crates/low/src/lib.rs"]);
+    assert!(run(&format!("passed {dirty}")).contains("not clean when the gate started"));
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    let moved = Command::new("python3")
+        .arg(repo.join("scripts/gate-lanes.py"))
+        .args(format!("passed {started}").split_whitespace())
+        .current_dir(&repo)
+        .env("GAIA_GATE_RECORDS", &records)
+        .output()
+        .expect("runs");
+    assert!(!moved.status.success(), "a moved HEAD fails the gate");
+    assert!(
+        String::from_utf8_lossy(&moved.stderr).contains("gate failed: HEAD moved"),
+        "{moved:?}"
+    );
+    assert!(
+        run("plan").starts_with("full no passed code tree"),
+        "nothing recorded"
+    );
+    git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(run(&format!("passed {started}")).contains("recorded as passed"));
     // The tree that passed: nothing to run.
     assert!(run("plan").starts_with("none "));
 

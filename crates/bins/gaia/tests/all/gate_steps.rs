@@ -38,7 +38,8 @@ fn git(dir: &Path, args: &[&str]) {
 /// passed (10 s at most), then logs `cases ended`, so beside a failing
 /// clippy the cases are still running when the gate stops them; and
 /// for `build -p gaia` writes a `gaia` whose `store verify` checks each
-/// file object against its name, as the real one does.
+/// file object against its name, as the real one does. With
+/// `$GATE_MOVE_HEAD` set, `fmt` commits while the gate runs.
 const CARGO: &str = r#"#!/bin/sh
 echo "$* [commit=${GAIA_COMMIT:-}]" >> "$GATE_LOG"
 case " $* " in *" $GATE_FAIL "*) echo "planted failure: cargo $*" >&2; exit 101 ;; esac
@@ -63,6 +64,10 @@ done
 EOF
     chmod +x "$CARGO_TARGET_DIR/debug/gaia" ;;
   clippy) echo "clippy ended [commit=${GAIA_COMMIT:-}]" >> "$GATE_LOG" ;;
+  fmt)
+    if [ -n "${GATE_MOVE_HEAD:-}" ]; then
+      git -c user.name=gate -c user.email=gate@example.invalid commit -q --allow-empty -m moved
+    fi ;;
 esac
 exit 0
 "#;
@@ -84,6 +89,11 @@ fn gate(dir: &Path, fail: &str) -> Run {
 
 /// [`gate`], as on a CI runner when `ci`.
 fn gate_on(dir: &Path, fail: &str, ci: bool) -> Run {
+    gate_with(dir, fail, ci, &[])
+}
+
+/// [`gate_on`], with more variables for the stubs.
+fn gate_with(dir: &Path, fail: &str, ci: bool, vars: &[(&str, &str)]) -> Run {
     let repo = dir.join("repo");
     let bin = dir.join("bin");
     let records = dir.join("records");
@@ -131,6 +141,7 @@ fn gate_on(dir: &Path, fail: &str, ci: bool) -> Run {
     }
     // The gate under test fetches no cargo home, whatever the caller's.
     command.env_remove("GAIA_GATE_CARGO_HOME");
+    command.envs(vars.iter().copied());
     let out = command
         .arg(repo.join("scripts/gate.sh"))
         .current_dir(&repo)
@@ -192,6 +203,27 @@ fn a_gate_with_every_step_green_passes_and_records_it() {
     for line in run.cargo.lines() {
         assert!(line.ends_with(" [commit=gate]"), "{line}");
     }
+}
+
+/// A pass names the commit the gate tested: when HEAD moves while the gate
+/// runs, every step green, the gate fails and records no pass.
+#[test]
+fn a_head_that_moves_while_the_gate_runs_records_no_pass() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = gate_with(
+        dir.path(),
+        "no-such-word",
+        false,
+        &[("GATE_MOVE_HEAD", "1")],
+    );
+    assert!(
+        run.output.contains("gate failed: HEAD moved"),
+        "{}",
+        run.output
+    );
+    assert_ne!(run.code, Some(0), "{}", run.output);
+    assert!(!run.output.contains("gate passed"), "{}", run.output);
+    assert!(!run.recorded, "a pass was recorded for a moved HEAD");
 }
 
 #[test]

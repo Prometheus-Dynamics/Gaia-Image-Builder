@@ -53,6 +53,9 @@ step() {
 # What the tests have to cover (scripts/gate-lanes.py): nothing when this
 # code tree passed already, the packages a change can reach when a passed
 # ancestor is known, else everything. GAIA_GATE_FULL=1 runs everything.
+# What this gate tests: HEAD and whether the worktree is clean, now. The
+# pass is recorded for that commit only if nothing moved by the end.
+gate_start=$(scripts/gate-lanes.py start)
 plan="full asked for by GAIA_GATE_FULL=1"
 if [ "${GAIA_GATE_FULL:-}" != 1 ]; then
   plan=$(scripts/gate-lanes.py plan)
@@ -288,6 +291,11 @@ side_by_side() {
     elif [ ! -e "$logs/$label.status" ] && [ -e "$logs/$label.log" ]; then
       echo "gate failed: step '$label' was stopped before it ended, after another step failed" >&2
       failed=1
+    elif [ ! -e "$logs/$label.status" ]; then
+      # Every step must have run and passed: one that never ran is red,
+      # never absent.
+      echo "gate failed: step '$label' did not run" >&2
+      failed=1
     fi
   done
   rm -rf -- "$logs"
@@ -335,5 +343,6 @@ if [ -x scripts/check-boundaries.sh ]; then
   step boundaries scripts/check-boundaries.sh
 fi
 
-scripts/gate-lanes.py passed
+# shellcheck disable=SC2086 # two words: the HEAD and clean|dirty
+scripts/gate-lanes.py passed $gate_start
 echo "gate passed"
