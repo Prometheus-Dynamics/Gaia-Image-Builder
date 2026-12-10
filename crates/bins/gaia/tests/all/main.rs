@@ -28,5 +28,6 @@ mod recipes;
 mod sizes;
 mod source_rev;
 mod test_bound;
+mod trash;
 mod unplaced;
 mod validate;

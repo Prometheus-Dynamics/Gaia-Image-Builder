@@ -308,6 +308,9 @@ pub(crate) fn build_one(options: &args::Project) -> Result<Run, Stop> {
             crate::dev::rust_profile_text(!options.verify)
         );
     }
+    // Whatever the outcome, and after it is said: the work directories of the
+    // steps that ran. A second build's leave no more than the first's did.
+    store.empty_trash();
     stop.map_or(Ok(run), Err)
 }
 

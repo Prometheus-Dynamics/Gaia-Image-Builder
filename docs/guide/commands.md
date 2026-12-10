@@ -200,6 +200,9 @@ kept 1 builds: … entries, … objects
 removed … entries, … objects, …
 ```
 
+The work directories of a build's steps are not kept for this: each build
+removes its own when it ends, with those of builds that were killed.
+
 ## gaia store verify
 
 `gaia store verify` reads every object in the store and checks it against

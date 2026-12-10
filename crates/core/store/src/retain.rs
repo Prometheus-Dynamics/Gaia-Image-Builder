@@ -132,8 +132,7 @@ impl Store {
         }
 
         // Everything moved to the trash, by this run or by a dropped scratch
-        // since the last one. Only here does a tree get removed: this is the
-        // step that runs alone.
+        // since it was last emptied.
         for (name, path) in children(&trash)? {
             if waiting.contains(&name) {
                 report.leftovers_removed += 1;
@@ -144,6 +143,27 @@ impl Store {
             }
         }
         Ok(report)
+    }
+
+    /// Empties the trash, and returns how many trees it removed. What
+    /// another process still running put there is left to it: each build
+    /// empties its own at its end, and what one that died left goes with
+    /// the next.
+    ///
+    /// Unlike [`Store::retain`] this needs nothing to be alone: nothing
+    /// reads the trash, and nothing in it comes back. A tree that cannot be
+    /// removed (another process is removing it too) is left for the next
+    /// time, so this fails nothing.
+    pub fn empty_trash(&self) -> usize {
+        let own = std::process::id();
+        let trash = children(&self.root().join("trash")).unwrap_or_default();
+        trash
+            .into_iter()
+            .filter(|(name, _)| {
+                !fsutil::name_pid(name).is_some_and(|pid| pid != own && fsutil::process_alive(pid))
+            })
+            .filter(|(_, path)| fsutil::remove_tree(path).is_ok())
+            .count()
     }
 }
 

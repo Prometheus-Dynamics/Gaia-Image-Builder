@@ -171,7 +171,7 @@ impl Drop for Scratch<'_> {
         // with it, and its log is written elsewhere. A disk scratch is moved
         // to the store's trash instead: removing a tree on the store's disk
         // while other steps run would block them (see the module docs of
-        // `lib`). The trash is emptied by `Store::retain`.
+        // `lib`). The build empties it at its end (`Store::empty_trash`).
         let _ = if self.in_memory() {
             let removed = fsutil::remove_tree(&self.dir);
             // The store's RAM root goes with its last work directory; while
@@ -484,6 +484,36 @@ mod tests {
         let made = second.commit(&[("out", Path::new("out"))]).expect("second");
         assert!(store.check(&made["out"], Check::Digest));
         assert!(!dir.exists(), "the drop removes what the commit left");
+    }
+
+    #[test]
+    fn emptying_the_trash_takes_this_and_dead_processes_trees() {
+        let base = crate::testdir::TestDir::new();
+        let (store, _) = store_in(base.path());
+        let scratch = store.scratch().expect("scratch");
+        output_tree(&scratch.path().join("out"));
+        let kept = scratch.commit(&[("out", Path::new("out"))]).expect("out");
+        let dropped = store.scratch().expect("scratch");
+        let read_only = dropped.path().join("out/read-only");
+        fs::create_dir_all(&read_only).expect("mkdir");
+        fs::write(read_only.join("f"), b"f").expect("file");
+        fs::set_permissions(&read_only, fs::Permissions::from_mode(0o555)).expect("mode");
+        dropped.discard();
+        let trash = store.root().join("trash");
+        // Pid 1 is always running; no process has the other.
+        let live = trash.join("1-0-1");
+        for dir in [&live, &trash.join("999999999-0-1")] {
+            fs::create_dir(dir).expect("mkdir");
+            fs::write(dir.join("f"), b"f").expect("file");
+        }
+        assert_eq!(fs::read_dir(&trash).expect("trash").count(), 3);
+
+        assert_eq!(store.empty_trash(), 2);
+        let left: Vec<_> = fs::read_dir(&trash).expect("trash").flatten().collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path(), live, "a running process empties its own");
+        assert!(store.check(&kept["out"], Check::Digest));
+        assert_eq!(store.empty_trash(), 0);
     }
 
     #[test]

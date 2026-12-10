@@ -66,7 +66,7 @@ pub(crate) fn make_root(dir: &Path) {
 
 const COMPONENT: &str = "version = 1\nname = \"app\"\n[sources.src]\npath = \"src\"\n[sources.fetch]\npath = \"fetch\"\n[sources.root]\npath = \"root\"\n[build]\nbuilder = \"make\"\nsource = \"src\"\n[prefetch]\nbuilder = \"make\"\nsource = \"fetch\"\nnetwork = true\noutputs = [\"repo/lib.jar\"]\n";
 
-fn fixture(dir: &Path) {
+pub(crate) fn fixture(dir: &Path) {
     write(
         &dir.join("boards/pc/board.toml"),
         "version = 1\nname = \"pc\"\n[target]\narch = \"x86_64\"\nos = \"linux\"\n",

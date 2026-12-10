@@ -38,12 +38,14 @@
 //! **Trash.** Removing a tree of millions of small files takes an hour on a
 //! busy disk, and blocks the steps around it. So a dropped scratch directory,
 //! or an object or entry that [`Store::retain`] removes, is renamed into
-//! `trash/` (instant, same subvolume), and [`Store::retain`] empties `trash/`
-//! at the end of its run, when it is run alone. Deleting a btrfs subvolume
-//! needs privilege, unless the mount has the `user_subvol_rm_allowed` option,
-//! so a subvolume per scratch directory would not make its removal cheaper:
-//! the rename into `trash/` is what makes it instant. The option is for the
-//! machine's owner to decide; the store does not need it.
+//! `trash/` (instant, same subvolume). Each build empties it when its steps
+//! are over ([`Store::empty_trash`]), so the trash holds no more than the
+//! builds running now have dropped, and [`Store::retain`] empties it too.
+//! Deleting a btrfs subvolume needs privilege, unless the mount has the
+//! `user_subvol_rm_allowed` option, so a subvolume per scratch directory
+//! would not make its removal cheaper: the rename into `trash/` is what
+//! makes it instant. The option is for the machine's owner to decide; the
+//! store does not need it.
 
 mod digest;
 mod entry;
