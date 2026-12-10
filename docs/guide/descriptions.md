@@ -68,7 +68,7 @@ Each `[[images]]` table:
 | `keep_setid` | paths in the root that keep their setuid and setgid bits |
 | `removed_accounts` | the OS's users and groups the image takes out, each with the reason |
 | `keep_runtime_libs`, `prune_libs` | libraries kept although nothing links them, or removed when nothing does |
-| `base_libs` | the libraries the root promises to what is installed onto the image: `{ level, libs, reason }` (below) |
+| `base_libs` | the libraries the root promises to what is installed onto the image: `{ level, libs, reason, released }` (below) |
 | `assembled` | files made of several owners' parts, in order ([../assembled-files.md](../assembled-files.md)) |
 | `extra_boot_files` | extra files placed on the generated boot partition (`{ from, to }`, merging over `[boot].extra_files`) |
 
@@ -239,9 +239,11 @@ A name is a library's (`lib` and its stem) or the dynamic loader's
 library is kept as if in
 `keep_runtime_libs`, and the build fails when the root lacks a promised
 library. The lock records the promise (kind `promise`, named
-`base-libs.<image>`); a library may leave it only with a new `level`, so
-`gaia validate`, `gaia lock --check` and `gaia lock` refuse a smaller list
-at the same level, by name. A product that makes an add-on
+`base-libs.<image>`). Until a release the list changes freely. When one
+is cut, `released = <level>` names the level it shipped, and from then a
+library may leave only with a new `level`: `gaia validate`,
+`gaia lock --check` and `gaia lock` refuse a smaller list at a released
+level, by name, and a `released` lower than the lock's, or none. A product that makes an add-on
 (`signed-archive`) extends none: it names its own board and components.
 
 An `[[install]]` entry's `from` is a path in the build's output, or

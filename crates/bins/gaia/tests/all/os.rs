@@ -843,20 +843,24 @@ fn an_images_promised_libraries_reach_the_step_and_the_lock() {
     let lock = dir.path().join("examples/products/zero-3e-demo/gaia.lock");
     let text = std::fs::read_to_string(&product).expect("read");
     let locked = std::fs::read_to_string(&lock).expect("read");
-    let promise = |level: u32, libs: &[&str]| {
+    let promise_released = |level: u32, libs: &[&str], released: Option<u32>| {
         let quoted: Vec<String> = libs.iter().map(|l| format!("\"{l}\"")).collect();
+        let released = released
+            .map(|r| format!(", released = {r}"))
+            .unwrap_or_default();
         std::fs::write(
             &product,
             text.replace(
                 "budget = \"1G\"\n",
                 &format!(
-                    "budget = \"1G\"\nbase_libs = {{ level = {level}, libs = [{}], reason = \"add-ons link them\" }}\n",
+                    "budget = \"1G\"\nbase_libs = {{ level = {level}, libs = [{}], reason = \"add-ons link them\"{released} }}\n",
                     quoted.join(", ")
                 ),
             ),
         )
         .expect("write");
     };
+    let promise = |level: u32, libs: &[&str]| promise_released(level, libs, None);
     let lock_with = |level: u32, libs: &str| {
         std::fs::write(
             &lock,
@@ -889,8 +893,6 @@ fn an_images_promised_libraries_reach_the_step_and_the_lock() {
         "[\"libc\",\"libm\",\"libstdc++\"]"
     );
 
-    // libm leaves at the same level: validate, `gaia lock --check` and
-    // `gaia lock` each refuse it, by name.
     let gaia = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_gaia"))
             .args(args)
@@ -899,34 +901,89 @@ fn an_images_promised_libraries_reach_the_step_and_the_lock() {
             .output()
             .expect("gaia runs")
     };
+    let promised = || {
+        let text = std::fs::read_to_string(&lock).expect("lock");
+        let at = text
+            .find("[source.\"base-libs.zero-3e-demo\"]")
+            .expect("the promise");
+        text[at..].split("\n\n").next().expect("entry").to_string()
+    };
+    let behind = |out: std::process::Output| {
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success());
+        assert!(
+            err.contains("locked for something else: base-libs.zero-3e-demo"),
+            "{err}"
+        );
+    };
+
+    // Before a release the list changes freely: libm leaves at level 1,
+    // and the lock is only behind.
     promise(1, &["libstdc++", "libc"]);
+    assert!(gaia(&["validate"]).status.success());
+    behind(gaia(&["lock", "--check"]));
+    lock_with(1, "libc,libstdc++");
+    gaia(&["lock", "--check"])
+        .status
+        .success()
+        .then_some(())
+        .expect("in step");
+
+    // A release of level 1 is recorded in the lock.
+    promise_released(1, &["libstdc++", "libc"], Some(1));
+    behind(gaia(&["lock", "--check"]));
+    let out = gaia(&["lock"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        promised().ends_with("level = \"1\"\nlibs = \"libc,libstdc++\"\nreleased = \"1\""),
+        "{}",
+        promised()
+    );
+
+    // From then libc leaving at level 1 is refused by validate,
+    // `gaia lock --check` and `gaia lock`, by name, and the lock stays.
+    promise_released(1, &["libstdc++"], Some(1));
     for args in [&["validate"][..], &["lock", "--check"][..], &["lock"][..]] {
         let out = gaia(args);
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{args:?} passed");
         assert!(
             err.contains("base-libs.zero-3e-demo")
-                && err.contains("libm would leave it at the same level"),
+                && err.contains("libc would leave it at the same level"),
             "{args:?}: {err}"
         );
     }
     assert!(
-        std::fs::read_to_string(&lock)
-            .expect("lock")
-            .contains("libs = \"libc,libm,libstdc++\""),
-        "gaia lock wrote the smaller promise"
+        promised().contains("libs = \"libc,libstdc++\""),
+        "{}",
+        promised()
     );
-    // With a new level, the lock is only behind.
-    promise(2, &["libstdc++", "libc"]);
-    assert!(gaia(&["validate"]).status.success());
-    let out = gaia(&["lock", "--check"]);
+    // Nor is the release taken back to get round it.
+    promise(1, &["libstdc++"]);
+    let out = gaia(&["validate"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
+    assert!(err.contains("a release is not taken back"), "{err}");
+
+    // With a new level, the lock is only behind.
+    promise_released(2, &["libstdc++"], Some(1));
+    assert!(gaia(&["validate"]).status.success());
+    behind(gaia(&["lock", "--check"]));
+    let out = gaia(&["lock"]);
     assert!(
-        err.contains("locked for something else: base-libs.zero-3e-demo"),
-        "{err}"
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    lock_with(2, "libc,libstdc++");
+    assert!(
+        promised().ends_with("level = \"2\"\nlibs = \"libstdc++\"\nreleased = \"1\""),
+        "{}",
+        promised()
+    );
     let out = plan(dir.path(), &[]);
     assert!(
         out.status.success(),

@@ -381,9 +381,8 @@ pub fn check_promises(product: &Path) -> Result<(), Stop> {
         .collect();
     let mut broken = Vec::new();
     for (name, want) in &promises {
-        if let (gaia_lock::Want::Promise { level, libs }, Some(entry)) =
-            (want, lock.entries.get(name))
-            && let Some(why) = gaia_lock::promise_refused(entry, level, libs)
+        if let Some(entry) = lock.entries.get(name)
+            && let Some(why) = gaia_lock::promise_refused(entry, want)
         {
             broken.push(format!("{name}: {why}"));
         }

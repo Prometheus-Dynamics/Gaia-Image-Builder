@@ -412,24 +412,26 @@ fn buildroot_downloads_round_trip_with_their_places_and_how_they_were_hashed() {
     }
 }
 
-/// An image's promise: written and read back, matched by level and
-/// libraries, and a library leaving it at the same level refused by name.
+/// An image's promise: written and read back, matched by level, libraries
+/// and the level last released. Before a release the list changes freely;
+/// once its level is released, a library leaving at that level is refused
+/// by name, and the release is not taken back.
 #[test]
 fn a_promise_grows_within_its_level_and_shrinks_only_with_a_new_one() {
     use gaia_lock::{Entry, Lock, LockError, Want, promise_libs};
     let libs = |l: &[&str]| promise_libs(l);
+    let entry = |released: Option<&str>| Entry::Promise {
+        level: "1".into(),
+        libs: libs(&["libstdc++", "libc", "libz", "libm"]),
+        released: released.map(Into::into),
+    };
     let mut lock = Lock::default();
-    lock.insert(
-        "base-libs.root",
-        Entry::Promise {
-            level: "1".into(),
-            libs: libs(&["libstdc++", "libc", "libz", "libm"]),
-        },
-    );
+    lock.insert("base-libs.root", entry(None));
     let text = lock.render();
     assert!(
-        text.contains("kind = \"promise\"\nlevel = \"1\"\nlibs = \"libc,libm,libstdc++,libz\"\n"),
-        "{text}"
+        text.contains("kind = \"promise\"\nlevel = \"1\"\nlibs = \"libc,libm,libstdc++,libz\"\n\n")
+            || text.ends_with("libs = \"libc,libm,libstdc++,libz\"\n"),
+        "no released line before a release:\n{text}"
     );
     assert_eq!(Lock::parse(&text).expect("reads"), lock);
     assert!(
@@ -450,31 +452,60 @@ fn a_promise_grows_within_its_level_and_shrinks_only_with_a_new_one() {
         assert!(!gaia_lock::is_promise_name(bad), "{bad}");
     }
 
-    let want = |level: &str, l: &[&str]| Want::Promise {
+    let want = |level: &str, l: &[&str], released: Option<&str>| Want::Promise {
         level: level.into(),
         libs: libs(l),
+        released: released.map(Into::into),
     };
-    let check = |w: &Want| lock.check([("base-libs.root", w)]);
-    check(&want("1", &["libc", "libm", "libstdc++", "libz"])).expect("the same");
+    let check = |lock: &Lock, w: &Want| lock.check([("base-libs.root", w)]);
+    let behind = |result: Result<(), LockError>| matches!(result, Err(LockError::Mismatch { changed, .. }) if changed == ["base-libs.root"]);
+    let all = ["libc", "libm", "libstdc++", "libz"];
+    let fewer = ["libc", "libm", "libstdc++"];
+
+    // Before a release: one fewer at the same level is a change like any.
+    check(&lock, &want("1", &all, None)).expect("the same");
+    assert!(behind(check(&lock, &want("1", &fewer, None))));
+    // Released in the description, not yet in the lock: still free.
+    assert!(behind(check(&lock, &want("1", &fewer, Some("1")))));
+
+    // The lock records level 1 as released: it reads back, and is armed.
+    let mut released = Lock::default();
+    released.insert("base-libs.root", entry(Some("1")));
+    let text = released.render();
+    assert!(
+        text.contains("libs = \"libc,libm,libstdc++,libz\"\nreleased = \"1\"\n"),
+        "{text}"
+    );
+    assert_eq!(Lock::parse(&text).expect("reads"), released);
+    assert!(
+        Lock::parse(&text.replace("released = \"1\"", "released = \"2\"")).is_err(),
+        "released above the level"
+    );
+    check(&released, &want("1", &all, Some("1"))).expect("the same");
     // One more at the same level: the lock is behind, and `gaia lock` takes it.
-    match check(&want(
-        "1",
-        &["libatomic", "libc", "libm", "libstdc++", "libz"],
-    )) {
-        Err(LockError::Mismatch { changed, .. }) => assert_eq!(changed, ["base-libs.root"]),
-        other => panic!("{other:?}"),
-    }
-    // One fewer at the same level: refused, naming it.
-    let err = check(&want("1", &["libc", "libm", "libstdc++"])).expect_err("libz left");
+    assert!(behind(check(
+        &released,
+        &want(
+            "1",
+            &["libatomic", "libc", "libm", "libstdc++", "libz"],
+            Some("1")
+        )
+    )));
+    // One fewer at the released level: refused, naming it.
+    let err = check(&released, &want("1", &fewer, Some("1"))).expect_err("libz left");
     assert!(matches!(err, LockError::Promise(_)), "{err:?}");
     let text = err.to_string();
     assert!(
         text.contains("base-libs.root") && text.contains("libz would leave it"),
         "{text}"
     );
-    // One fewer with a new level: the lock is behind, not broken.
-    assert!(matches!(
-        check(&want("2", &["libc", "libm", "libstdc++"])),
-        Err(LockError::Mismatch { .. })
-    ));
+    // The release is not taken back to get round it.
+    let err = check(&released, &want("1", &fewer, None)).expect_err("unreleased");
+    assert!(
+        err.to_string().contains("a release is not taken back"),
+        "{err}"
+    );
+    // One fewer with a new level: the lock is behind, not broken, and the
+    // new level is free until it is released.
+    assert!(behind(check(&released, &want("2", &fewer, Some("1")))));
 }

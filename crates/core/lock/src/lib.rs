@@ -79,9 +79,15 @@ pub enum Entry {
     },
     /// The libraries an image's root promises to what is installed onto
     /// it (`[images.base_libs]`): the promise's level, and the libraries,
-    /// sorted and joined by `,`. Written from the description; `gaia lock`
-    /// refuses to record a library leaving at the same level.
-    Promise { level: String, libs: String },
+    /// sorted and joined by `,`, and the level last in a release
+    /// (`released`, none before the first). Written from the description;
+    /// once its level is released, `gaia lock` refuses to record a library
+    /// leaving at that level.
+    Promise {
+        level: String,
+        libs: String,
+        released: Option<String>,
+    },
 }
 
 /// The libraries of a promise as the lock writes them: sorted, unique,
@@ -103,23 +109,42 @@ pub fn promise_libs<S: AsRef<str>>(libs: &[S]) -> String {
     set.into_iter().collect::<Vec<_>>().join(",")
 }
 
-/// Why the promise `level`/`libs` cannot follow `old`, a promise the lock
-/// records, or `None`: a library may leave a promise only with a new level.
-pub fn promise_refused(old: &Entry, level: &str, libs: &str) -> Option<String> {
-    let Entry::Promise {
-        level: old_level,
-        libs: old_libs,
-    } = old
+/// Why the promise `want` cannot follow `old`, a promise the lock records,
+/// or `None`. Before a release the list changes freely; once the lock
+/// records its level as released, a library may leave only with a new
+/// level, and `released` never goes back.
+pub fn promise_refused(old: &Entry, want: &Want) -> Option<String> {
+    let (
+        Entry::Promise {
+            level: old_level,
+            libs: old_libs,
+            released: old_released,
+        },
+        Want::Promise {
+            level,
+            libs,
+            released,
+        },
+    ) = (old, want)
     else {
         return None;
     };
+    let number = |text: &Option<String>| text.as_deref().and_then(|t| t.parse::<u32>().ok());
+    if let Some(was) = number(old_released)
+        && number(released).is_none_or(|now| now < was)
+    {
+        return Some(format!(
+            "the lock records level {was} as released, and a release is not taken back: keep `released = {was}` or raise it"
+        ));
+    }
+    let armed = old_released.as_deref() == Some(old_level.as_str());
     let now: std::collections::BTreeSet<&str> = libs.split(',').collect();
     let gone: Vec<&str> = old_libs.split(',').filter(|l| !now.contains(l)).collect();
-    if gone.is_empty() || old_level != level {
+    if !armed || gone.is_empty() || old_level != level {
         return None;
     }
     Some(format!(
-        "level {level} promised {}, and {} would leave it at the same level: what is installed onto the image links them. A library leaves a promise only with a new level (raise `level`)",
+        "level {level} is released and promised {}, and {} would leave it at the same level: what is installed onto the image links them. A library leaves a released promise only with a new level (raise `level`)",
         old_libs.replace(',', ", "),
         gone.join(", ")
     ))

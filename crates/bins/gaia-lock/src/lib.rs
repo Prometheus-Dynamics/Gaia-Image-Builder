@@ -239,8 +239,8 @@ pub fn lock_recording(
         .iter()
         .partition(|(_, want)| matches!(want, Want::Fixed { .. } | Want::Downloads { .. }));
     for (name, want) in wants {
-        if let (Want::Promise { level, libs }, Some(had)) = (want, old.get(name))
-            && let Some(why) = gaia_lock::promise_refused(had, level, libs)
+        if let Some(had) = old.get(name)
+            && let Some(why) = gaia_lock::promise_refused(had, want)
         {
             errors.push(format!("{name}: {why}"));
             continue;

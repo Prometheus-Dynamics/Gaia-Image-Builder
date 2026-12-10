@@ -45,10 +45,12 @@ pub enum Want {
         inputs: String,
     },
     /// An image's promise: its level and libraries (see
-    /// [`crate::promise_libs`]), both from the description.
+    /// [`crate::promise_libs`]), and the level last released, all from the
+    /// description.
     Promise {
         level: String,
         libs: String,
+        released: Option<String>,
     },
 }
 
@@ -73,9 +75,18 @@ impl Want {
             }
             (Self::Fixed { inputs }, Entry::Fixed { inputs: i, .. })
             | (Self::Downloads { inputs }, Entry::Downloads { inputs: i, .. }) => inputs == i,
-            (Self::Promise { level, libs }, Entry::Promise { level: l, libs: b }) => {
-                level == l && libs == b
-            }
+            (
+                Self::Promise {
+                    level,
+                    libs,
+                    released,
+                },
+                Entry::Promise {
+                    level: l,
+                    libs: b,
+                    released: r,
+                },
+            ) => level == l && libs == b && released == r,
             _ => false,
         }
     }
@@ -151,8 +162,8 @@ impl Lock {
         let mut used = std::collections::BTreeSet::new();
         for (name, want) in wants {
             used.insert(name);
-            if let (Want::Promise { level, libs }, Some(entry)) = (want, self.entries.get(name))
-                && let Some(why) = crate::promise_refused(entry, level, libs)
+            if let Some(entry) = self.entries.get(name)
+                && let Some(why) = crate::promise_refused(entry, want)
             {
                 broken.push(format!("{name}: {why}"));
             }

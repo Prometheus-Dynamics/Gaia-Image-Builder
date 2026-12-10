@@ -288,6 +288,11 @@ pub struct BaseLibs {
     pub libs: Vec<String>,
     /// Who relies on it: what installs onto the image and links these.
     pub reason: String,
+    /// The level last in a release, set when one is cut. Until then the
+    /// list changes freely; from then a library leaves the promise only
+    /// with a new level, and this never goes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<u32>,
 }
 
 /// A library named in `[[images.keep_runtime_libs]]` or
@@ -522,6 +527,17 @@ impl Product {
                 let mut seen = std::collections::BTreeSet::new();
                 let fault = if promise.level == 0 {
                     Some(("level", "a level counts from 1".to_string()))
+                } else if promise
+                    .released
+                    .is_some_and(|r| r == 0 || r > promise.level)
+                {
+                    Some((
+                        "released",
+                        format!(
+                            "the level last released counts from 1 and is at most `level` ({})",
+                            promise.level
+                        ),
+                    ))
                 } else if promise.reason.trim().is_empty() {
                     Some(("reason", "say who relies on the promise".to_string()))
                 } else if promise.libs.is_empty() {
@@ -1313,6 +1329,7 @@ impl Loaded {
                 Want::Promise {
                     level: promise.level.to_string(),
                     libs: gaia_lock::promise_libs(&promise.libs),
+                    released: promise.released.map(|r| r.to_string()),
                 },
             ))
         }));

@@ -55,6 +55,8 @@ enum Raw {
     Promise {
         level: String,
         libs: String,
+        #[serde(default)]
+        released: Option<String>,
     },
 }
 
@@ -93,7 +95,15 @@ pub(crate) fn parse(text: &str) -> Result<Lock, LockError> {
             Raw::Product { path, digest } => Entry::Product { path, digest },
             Raw::Dockerfile { path, digest } => Entry::Dockerfile { path, digest },
             Raw::Fixed { inputs, digest } => Entry::Fixed { inputs, digest },
-            Raw::Promise { level, libs } => Entry::Promise { level, libs },
+            Raw::Promise {
+                level,
+                libs,
+                released,
+            } => Entry::Promise {
+                level,
+                libs,
+                released,
+            },
             Raw::Downloads { inputs, files } => Entry::Downloads {
                 inputs,
                 files: files
@@ -142,16 +152,27 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         }
         Entry::Fixed { inputs, .. } => is_sha256_digest(resolved) && is_sha256_digest(inputs),
-        Entry::Promise { level, libs } => {
-            let level_ok = level
-                .parse::<u32>()
-                .is_ok_and(|n| n > 0 && n.to_string() == *level);
+        Entry::Promise {
+            level,
+            libs,
+            released,
+        } => {
+            let number = |text: &str| {
+                text.parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0 && n.to_string() == text)
+            };
+            let level_ok = number(level).is_some_and(|level| {
+                released
+                    .as_deref()
+                    .is_none_or(|r| number(r).is_some_and(|r| r <= level))
+            });
             let libs_ok = !libs.is_empty()
                 && *libs == crate::promise_libs(&libs.split(',').collect::<Vec<_>>())
                 && libs.split(',').all(crate::is_promise_name);
             if !(level_ok && libs_ok) {
                 return Err(LockError::Parse(format!(
-                    "source {name}: a promise is a level (a number from 1) and its libraries, sorted, joined by `,`"
+                    "source {name}: a promise is a level (a number from 1), its libraries, sorted, joined by `,`, and the level last released, if one is (at most its level)"
                 )));
             }
             true
@@ -223,7 +244,19 @@ pub(crate) fn render(lock: &Lock) -> String {
             | Entry::Product { path, digest }
             | Entry::Dockerfile { path, digest } => [("path", path), ("digest", digest), ("", "")],
             Entry::Fixed { inputs, digest } => [("inputs", inputs), ("digest", digest), ("", "")],
-            Entry::Promise { level, libs } => [("level", level), ("libs", libs), ("", "")],
+            Entry::Promise {
+                level,
+                libs,
+                released,
+            } => [
+                ("level", level),
+                ("libs", libs),
+                // Written only once a release is recorded.
+                match released {
+                    Some(level) => ("released", level.as_str()),
+                    None => ("", ""),
+                },
+            ],
             Entry::Downloads { inputs, files } => {
                 out.push_str("inputs = ");
                 push_quoted(&mut out, inputs);
