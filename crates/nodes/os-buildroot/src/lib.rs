@@ -1588,11 +1588,8 @@ pub(crate) fn make_tool(
 ) -> Tool {
     let seen = place::seen(host, out);
     let words = arguments(host, &seen, vars, goals, slot.jobs());
-    let mut words = place::wrapped(host, out, words).into_iter();
-    let program = words.next().unwrap_or_default();
-    let mut tool = Tool::new(program)
+    let mut tool = place::tool(host, out, words)
         .cwd(src)
-        .args(words)
         .env("PATH", tools::path(&seen))
         .env("LC_ALL", "C")
         // A Python module imported during the build is compiled in memory,

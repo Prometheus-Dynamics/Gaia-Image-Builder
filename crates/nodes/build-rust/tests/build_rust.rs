@@ -1149,7 +1149,9 @@ fn two_cargos_share_one_pool_of_jobs() {
     }
     let store = dir.path().join("store");
     let pool = std::sync::Arc::new(gaia_step::jobs::Pool::new(3).expect("a pool"));
-    let log = dir.path().join("pool.log");
+    // A directory of its own: a tool writes nothing in the store's parents.
+    std::fs::create_dir(dir.path().join("log")).expect("mkdir");
+    let log = dir.path().join("log/pool.log");
     std::thread::scope(|scope| {
         for workspace in ["one", "two"] {
             let (store, sysroot, wrapper, log, pool) = (&store, &sysroot, &wrapper, &log, &pool);
@@ -1174,7 +1176,7 @@ fn two_cargos_share_one_pool_of_jobs() {
     assert_eq!(pool.free(), 3, "every job was given back");
 
     // With no pool, a cargo runs as many as it has processors for.
-    let log = dir.path().join("alone.log");
+    let log = dir.path().join("log/alone.log");
     cargo_in_a_step(
         &store,
         &sysroot,

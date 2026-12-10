@@ -152,8 +152,10 @@ impl<'a> Step<'a> {
             None => self.store.scratch(),
         }
         .map_err(&store_error)?;
+        let objects = self.store.root().join("objects");
         let mut work = Work {
             dir: scratch.path(),
+            objects: &objects,
             cx: self.cx,
             name: self.name,
             key: self.key,
@@ -329,6 +331,8 @@ fn expected_work_in(logs: &Path, name: &str, default_bytes: u64) -> u64 {
 /// cancel word and progress cells, and a way to run one tool.
 pub struct Work<'a> {
     dir: &'a Path,
+    /// The store's objects, which no tool may write.
+    objects: &'a Path,
     cx: &'a Ctx,
     name: &'a str,
     key: StepKey,
@@ -371,6 +375,8 @@ impl Work<'_> {
     /// Runs `tool` to the end. It starts in the output directory unless it
     /// names another, sees only the environment it lists, and is killed
     /// with its whole process group when the run is cancelled. Everything
+    /// It cannot write into the store's objects, the step's inputs among
+    /// them (see [`crate::guard`]). Everything
     /// it prints goes to a run log of its own ([`ToolOutput::log`],
     /// [`StepError::log`]). Its CPU time is added to the step's record,
     /// whether it succeeds or not.
@@ -398,6 +404,7 @@ impl Work<'_> {
             self.name,
             self.dir,
             self.logs,
+            self.objects,
             &self.key,
             &mut self.report.cpu_ns,
         )

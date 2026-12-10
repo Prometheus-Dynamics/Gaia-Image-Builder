@@ -109,6 +109,7 @@ impl OwnStore {
     /// directory.
     fn tool<I: IntoIterator<Item = A>, A: Into<std::ffi::OsString>>(&self, args: I) -> Tool {
         let mut tool = Tool::new(&self.program)
+            .own_root()
             .arg("--root")
             .arg(&self.root)
             .arg("--runroot")

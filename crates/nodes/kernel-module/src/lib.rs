@@ -610,6 +610,9 @@ fn make_tool(host: &KernelModuleHost, places: &Places, compiler: &Compiler<'_>) 
         .arg(kernel)
         .arg(format!("M={}", module.display()))
         .arg(format!("ARCH={}", host.arch));
+    if !host.bwrap.is_empty() {
+        tool = tool.host_root();
+    }
     // Its jobs: the build's pool when the process has one, as the kernel
     // build beside it has; else the host's count.
     let client = gaia_step::jobs::current().and_then(|pool| pool.client().ok());

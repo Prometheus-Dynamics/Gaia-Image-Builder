@@ -144,7 +144,9 @@ fn a_tool_that_exits_3_is_a_fault_naming_the_step_with_its_output_in_a_run_log()
 fn a_cancelled_tool_loses_its_whole_process_group() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store_root = dir.path().join("store");
-    let pids = dir.path().join("pids");
+    // A directory of its own: a tool writes nothing in the store's parents.
+    let pids = dir.path().join("watched/pids");
+    std::fs::create_dir(dir.path().join("watched")).expect("mkdir");
     // The shell starts a grandchild, records both pids, and waits.
     let script = format!(
         "sleep 300 & echo $! > {pids}.tmp; echo $$ >> {pids}.tmp; mv {pids}.tmp {pids}; wait",

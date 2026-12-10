@@ -487,6 +487,29 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_trees_own_directory_is_closed_and_a_copy_is_not() {
+        let base = crate::testdir::TestDir::new();
+        let (store, _) = store_in(base.path());
+        let src = base.path().join("src");
+        output_tree(&src);
+        let before = tree_digest(&src).expect("digest");
+        let object = store.put_tree(&src).expect("put");
+        let mode = |path: &Path| fs::metadata(path).expect("meta").permissions().mode() & 0o222;
+        let path = store.path(&object);
+        assert_eq!(mode(&path), 0, "nothing is added to a stored tree");
+        // Its mode is in no digest: the same name, and it checks.
+        assert_eq!(object.digest, before);
+        assert!(store.check(&object, Check::Digest));
+        let copy = base.path().join("copy");
+        fsutil::copy_tree(&path, &copy).expect("copy");
+        assert_ne!(mode(&copy), 0, "a copy is its owner's");
+        assert_eq!(store.put_tree(&path).expect("again"), object);
+        // And retention still removes it.
+        store.retain(&crate::Keep::default(), true).expect("retain");
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn emptying_the_trash_takes_this_and_dead_processes_trees() {
         let base = crate::testdir::TestDir::new();
         let (store, _) = store_in(base.path());

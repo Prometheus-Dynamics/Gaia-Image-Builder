@@ -305,7 +305,7 @@ impl Sandbox {
                 .arg(&self.bwrap),
             None => Tool::new(&self.bwrap),
         };
-        let tool = tool.args(args);
+        let tool = tool.args(args).own_root();
         Ok(match client {
             Some(client) => tool.jobs(client),
             None => tool,

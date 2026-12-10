@@ -67,6 +67,7 @@ pub(crate) fn place(
     }
     match move_into(from, to, rename) {
         Ok(()) => {
+            close_dir(to);
             if let Some(parent) = to.parent() {
                 sync_dir(parent);
             }
@@ -74,6 +75,22 @@ pub(crate) fn place(
         }
         Err(_) if fs::symlink_metadata(to).is_ok() => Ok(false),
         Err(e) => Err(Error::io("move into the store", from, e)),
+    }
+}
+
+/// Takes the write bits off a stored tree's own directory, so nothing is
+/// added to it, taken from it or renamed in it by hand: a command run with
+/// the object as its working directory fails there, instead of changing
+/// what the object's name says. Only that directory's: its mode is in no
+/// digest, where the mode of everything below it is content. Best effort, as
+/// the tree is as good without.
+fn close_dir(object: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(object)
+        && metadata.is_dir()
+    {
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(permissions.mode() & !0o222);
+        let _ = fs::set_permissions(object, permissions);
     }
 }
 
@@ -199,7 +216,10 @@ pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
             reason: "not a directory".into(),
         });
     }
-    copy_dir(from, to, metadata.permissions())
+    copy_dir(from, to, metadata.permissions())?;
+    // A stored tree's own directory is closed (see [`place`]); the copy's
+    // is the caller's to write in, or to move.
+    add_owner_write(to).map_err(|e| Error::io("chmod", to, e))
 }
 
 fn copy_dir(from: &Path, to: &Path, permissions: fs::Permissions) -> Result<()> {

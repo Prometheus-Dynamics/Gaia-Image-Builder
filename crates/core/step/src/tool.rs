@@ -19,6 +19,8 @@ use std::time::Duration;
 pub const TAIL_LINES: usize = 40;
 /// A longer line is cut to this many bytes.
 const LINE_BYTES: usize = 1024;
+/// The arguments a [`Tool::host_root`] starts with.
+const HOST_ROOT: [&str; 3] = ["--dev-bind", "/", "/"];
 /// How often a running tool is checked for exit and cancel.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -26,6 +28,18 @@ const POLL: Duration = Duration::from_millis(10);
 pub enum Stream {
     Stdout,
     Stderr,
+}
+
+/// How a tool is kept from writing into the store's objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// By Landlock (see [`crate::guard`]).
+    Guard,
+    /// It mounts a root of its own, with what it takes from the store bound
+    /// read-only.
+    OwnRoot,
+    /// It binds this machine's root, with its first three arguments.
+    HostRoot,
 }
 
 type LineFn = dyn Fn(Stream, &str) + Send + Sync;
@@ -49,6 +63,7 @@ pub struct Tool {
     nice: Option<i32>,
     /// The job pool the tool takes its jobs from, as it was given it.
     jobs: Option<crate::jobs::Client>,
+    keep: Keep,
 }
 
 impl fmt::Debug for Tool {
@@ -76,7 +91,35 @@ impl Tool {
             repeated: None,
             nice: None,
             jobs: None,
+            keep: Keep::Guard,
         }
+    }
+
+    /// Says the tool is a sandbox with a root of its own (`bwrap` as
+    /// `gaia-sandbox` starts it, `podman`), which takes what it is given of
+    /// the store's objects read-only itself. A tool that mounts cannot run
+    /// in the guard every other tool runs in (see [`crate::guard`]).
+    pub fn own_root(mut self) -> Self {
+        self.keep = Keep::OwnRoot;
+        self
+    }
+
+    /// Says the tool is a `bwrap` whose first arguments, `--dev-bind / /`,
+    /// give what it runs this machine's root: the store's objects are bound
+    /// read-only over it.
+    pub fn host_root(mut self) -> Self {
+        self.keep = Keep::HostRoot;
+        self
+    }
+
+    /// Its arguments, with the store's objects at `objects`.
+    fn arguments(&self, objects: &Path) -> Vec<OsString> {
+        let mut args = self.args.clone();
+        if self.keep == Keep::HostRoot {
+            let at = HOST_ROOT.len().min(args.len());
+            args.splice(at..at, ["--ro-bind".into(), objects.into(), objects.into()]);
+        }
+        args
     }
 
     pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
@@ -181,15 +224,17 @@ fn nice_program() -> Option<&'static Path> {
         .find(|path| path.is_file())
 }
 
-/// Runs `tool` to its end and adds the CPU time its process and the
+/// Runs `tool` to its end, unable to write below `objects`, and adds the CPU time its process and the
 /// processes it waited for took, in nanoseconds, to `cpu_ns`. The time is
 /// read before the child is reaped, so it is also read when the run fails.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     tool: &Tool,
     cx: &Ctx,
     step: &str,
     dir: &Path,
     logs: &Path,
+    objects: &Path,
     key: &StepKey,
     cpu_ns: &mut u64,
 ) -> Result<ToolOutput, StepError> {
@@ -213,7 +258,7 @@ pub(crate) fn run(
         None => Command::new(&tool.program),
     };
     command
-        .args(&tool.args)
+        .args(tool.arguments(objects))
         .env_clear()
         .envs(tool.env.iter().map(|(key, value)| (key, value)))
         .current_dir(tool.cwd.as_deref().unwrap_or(dir))
@@ -222,7 +267,11 @@ pub(crate) fn run(
         .stderr(Stdio::piped())
         // Its own process group, so cancel reaches everything it starts.
         .process_group(0);
-    let mut child = command.spawn().map_err(|error| {
+    let started = match tool.keep {
+        Keep::Guard => crate::guard::spawn(&mut command, objects),
+        Keep::OwnRoot | Keep::HostRoot => command.spawn(),
+    };
+    let mut child = started.map_err(|error| {
         let why = format!("{}: {error}", tool.program.display());
         log.end(&format!("could not start: {why}"));
         StepError::new(step, ErrorKind::Spawn(why), Vec::new()).with_log(log.path.clone())

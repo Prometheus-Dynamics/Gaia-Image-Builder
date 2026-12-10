@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Copies `from` to `to`, which must not exist.
@@ -20,13 +21,15 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             gaia_store::copy_file(&src, &dst)?;
         }
     }
-    fs::set_permissions(to, fs::metadata(from)?.permissions())
+    // A stored tree's own directory is read-only; this one is written in.
+    let mut permissions = fs::metadata(from)?.permissions();
+    permissions.set_mode(permissions.mode() | 0o200);
+    fs::set_permissions(to, permissions)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn links_and_modes_are_kept() {

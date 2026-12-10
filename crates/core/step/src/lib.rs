@@ -45,6 +45,7 @@
 //! ```
 
 mod error;
+mod guard;
 pub mod jobs;
 mod key;
 mod log;

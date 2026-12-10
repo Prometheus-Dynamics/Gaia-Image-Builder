@@ -16,6 +16,7 @@
 //!
 //! What Gaia writes or reads as the build's path (the host tools' seed, the
 //! toolchain's marked paths) is [`seen`], the path the build saw.
+use gaia_step::Tool;
 use gaia_types::BuildrootHost;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +55,17 @@ pub(crate) fn wrapped(host: &BuildrootHost, out: &Path, words: Vec<String>) -> V
     ];
     wrapped.extend(words);
     wrapped
+}
+
+/// The tool that runs [`wrapped`] `words`.
+pub(crate) fn tool(host: &BuildrootHost, out: &Path, words: Vec<String>) -> Tool {
+    let mut words = wrapped(host, out, words).into_iter();
+    let tool = Tool::new(words.next().unwrap_or_default()).args(words);
+    if host.bwrap.is_empty() {
+        tool
+    } else {
+        tool.host_root()
+    }
 }
 
 #[cfg(test)]

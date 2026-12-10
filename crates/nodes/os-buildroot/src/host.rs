@@ -664,9 +664,7 @@ fn build_steps(
             src.join("support/scripts/fix-rpath").display().to_string(),
             "host".to_string(),
         ];
-        let mut words = crate::place::wrapped(host, &out, words).into_iter();
-        let fix = Tool::new(words.next().unwrap_or_default())
-            .args(words)
+        let fix = crate::place::tool(host, &out, words)
             .cwd(src)
             .env("PATH", crate::PATH)
             .env("LC_ALL", "C")
@@ -795,9 +793,7 @@ fn compile_site_packages(
         "checked-hash".to_string(),
     ];
     words.extend(dirs);
-    let mut words = crate::place::wrapped(host, out, words).into_iter();
-    let compile = Tool::new(words.next().unwrap_or_default())
-        .args(words)
+    let compile = crate::place::tool(host, out, words)
         .cwd(src)
         .env("PATH", crate::PATH)
         .env("LC_ALL", "C")
