@@ -234,7 +234,9 @@ libs = ["libc", "libm", "libstdc++", "libatomic"]
 reason = "add-ons link these from the root"
 ```
 
-A promised toolchain runtime library is kept as if in
+A name is a library's (`lib` and its stem) or the dynamic loader's
+(`ld-` and its stem, `ld-linux-aarch64`). A promised toolchain runtime
+library is kept as if in
 `keep_runtime_libs`, and the build fails when the root lacks a promised
 library. The lock records the promise (kind `promise`, named
 `base-libs.<image>`); a library may leave it only with a new `level`, so

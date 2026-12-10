@@ -440,6 +440,15 @@ fn a_promise_grows_within_its_level_and_shrinks_only_with_a_new_one() {
         Lock::parse(&text.replace("level = \"1\"", "level = \"0\"")).is_err(),
         "level 0"
     );
+    // The dynamic loader is promised by its name, as a library is.
+    assert!(
+        Lock::parse(&text.replace("libc,libm", "ld-linux-aarch64,libc,libm")).is_ok(),
+        "the loader"
+    );
+    assert!(gaia_lock::is_promise_name("ld-linux-aarch64"));
+    for bad in ["ld-linux-aarch64.so.1", "ld-", "gcc_s", "lib"] {
+        assert!(!gaia_lock::is_promise_name(bad), "{bad}");
+    }
 
     let want = |level: &str, l: &[&str]| Want::Promise {
         level: level.into(),

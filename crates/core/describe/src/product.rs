@@ -528,16 +528,9 @@ impl Product {
                     Some(("libs", "a promise names at least one library".to_string()))
                 } else {
                     promise.libs.iter().find_map(|lib| {
-                        let plain = lib.len() > 3
-                            && lib.starts_with("lib")
-                            && !lib.contains(".so")
-                            && !lib.contains(',')
-                            && lib.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'.')
-                            });
-                        if !plain {
+                        if !gaia_lock::is_promise_name(lib) {
                             Some(("libs", format!(
-                                "`{lib}` is not a library's name: `lib` and its name, with no `.so` and no version (`libstdc++`)"
+                                "`{lib}` is not a library's name: `lib` and its name, or the loader's, `ld-` and its name, with no `.so` and no version (`libstdc++`, `ld-linux-aarch64`)"
                             )))
                         } else if !seen.insert(lib.as_str()) {
                             Some(("libs", format!("`{lib}` is listed twice")))

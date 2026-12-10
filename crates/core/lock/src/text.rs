@@ -148,7 +148,7 @@ fn check_resolved(name: &str, entry: &Entry) -> Result<(), LockError> {
                 .is_ok_and(|n| n > 0 && n.to_string() == *level);
             let libs_ok = !libs.is_empty()
                 && *libs == crate::promise_libs(&libs.split(',').collect::<Vec<_>>())
-                && libs.split(',').all(|l| l.starts_with("lib") && l.len() > 3);
+                && libs.split(',').all(crate::is_promise_name);
             if !(level_ok && libs_ok) {
                 return Err(LockError::Parse(format!(
                     "source {name}: a promise is a level (a number from 1) and its libraries, sorted, joined by `,`"

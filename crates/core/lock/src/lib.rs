@@ -86,6 +86,18 @@ pub enum Entry {
 
 /// The libraries of a promise as the lock writes them: sorted, unique,
 /// joined by `,`.
+/// Whether `name` may be in a promise: a library's name (`lib` and its
+/// stem, `libstdc++`) or the dynamic loader's (`ld-` and its stem,
+/// `ld-linux-aarch64`), with no `.so`, no version and no `,`.
+pub fn is_promise_name(name: &str) -> bool {
+    name.len() > 3
+        && (name.starts_with("lib") || name.starts_with("ld-"))
+        && !name.contains(".so")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'.'))
+}
+
 pub fn promise_libs<S: AsRef<str>>(libs: &[S]) -> String {
     let set: std::collections::BTreeSet<&str> = libs.iter().map(AsRef::as_ref).collect();
     set.into_iter().collect::<Vec<_>>().join(",")

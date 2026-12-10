@@ -108,6 +108,7 @@ fn root(cc: &str, dir: &Path, app_needs: &[&str]) -> (String, Tree) {
     );
     library(cc, dir, "libgcc_s.so.1", "libgcc_s.so.1", "gcc_s", &[]);
     library(cc, dir, "libplain.so.1", "libplain.so.1", "plain", &[]);
+    std::fs::write(lib.join("ld-linux-test.so.1"), "loader\n").expect("write");
     program(cc, dir, "app", app_needs);
     let store_path = dir.join("store");
     let store = Store::open(&store_path).expect("store");
@@ -480,16 +481,25 @@ fn a_promised_library_the_root_lacks_fails_the_step() {
         &tree,
         &[],
         &[("libstdc++", "promised at base_libs level 1: add-ons")],
-        &["libplain", "libstdc++"],
+        &["ld-linux-test", "libplain", "libstdc++"],
     )
     .expect("the promise holds");
     println!("{report}");
     assert!(has(&out, "libstdc++.so.6.0.34") && has(&out, "libplain.so.1"));
 
     // Not in the root at all.
-    let err = pruned_requiring(&store, &tree, &[], &[], &["libplain", "libz"])
-        .expect_err("libz is missing");
-    assert!(err.contains("the root has no libz.so*"), "{err}");
+    let err = pruned_requiring(
+        &store,
+        &tree,
+        &[],
+        &[],
+        &["ld-linux-other", "libplain", "libz"],
+    )
+    .expect_err("libz is missing");
+    assert!(
+        err.contains("the root has no ld-linux-other.so*, libz.so*"),
+        "{err}"
+    );
     assert!(!err.contains("libplain.so*"), "{err}");
 
     // Removed as unused, because nothing kept it.
