@@ -284,9 +284,11 @@ pub fn build_rust(
     let probe = |program: &str, arg: &str| -> Result<String, StepError> {
         let key = base
             .key(
-                KeyBuilder::new(PROBE, 1)
+                KeyBuilder::new(PROBE, 2)
                     .config("program", program)
-                    .config("arg", arg),
+                    .config("arg", arg)
+                    .input("image", root_digest)
+                    .input("toolchain", toolchain_digest),
             )
             .finish();
         let made = Step::new(&store, cx, PROBE, key).look_up_or_make(

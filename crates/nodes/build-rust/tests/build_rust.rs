@@ -17,6 +17,7 @@ use gaia_source_oci::source;
 use gaia_step::Ctx;
 use gaia_store::{Store, file_digest};
 use gaia_types::{Artifact, ArtifactKind, Tree};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -275,7 +276,6 @@ fn listing(root: &Path) -> String {
 /// only. Both caches here are trusted only with the mark written after
 /// they were made, which such a cache removes too.
 fn remove_stale(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&dir) else {
@@ -433,6 +433,75 @@ fn build(
     }
     files.sort();
     (artifacts, files)
+}
+
+/// Each toolchain is asked its own version: with two in one store, the second
+/// is not told the first one's. (The toolchains are scripts that know their
+/// version and build nothing, so each build fails after it asked.)
+#[test]
+fn every_toolchain_is_asked_its_version() {
+    if !sandbox_here() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    let Some(image) = pull(&store) else {
+        return;
+    };
+    workspace(&dir.path().join("src"));
+    vendored(&dir.path().join("vendor"));
+    let src = stored_tree(&store, &dir.path().join("src"));
+    let vendor = stored_tree(&store, &dir.path().join("vendor"));
+    for version in ["1.98.0", "1.99.0"] {
+        let sysroot = dir.path().join(version);
+        for program in ["rustc", "cargo"] {
+            let path = sysroot.join("bin").join(program);
+            write(
+                &path,
+                &format!(
+                    "#!/bin/sh\ncase $1 in -*V) echo {program} {version} ;; *) exit 1 ;; esac\n"
+                ),
+            );
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let toolchain = stored_tree(&store, &sysroot);
+        build_rust(
+            &store.display().to_string(),
+            BWRAP,
+            image.clone(),
+            toolchain,
+            src.clone(),
+            vendor.clone(),
+            "app",
+            None,
+            None,
+            TRIPLE,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &Ctx::new(),
+        )
+        .expect_err("a script builds nothing");
+    }
+    let mut asked = String::new();
+    for log in std::fs::read_dir(dir.path().join("logs/gaia.build.rust.version")).expect("logs") {
+        asked += &std::fs::read_to_string(log.expect("log").path()).expect("read");
+    }
+    for said in [
+        "rustc 1.98.0",
+        "cargo 1.98.0",
+        "rustc 1.99.0",
+        "cargo 1.99.0",
+    ] {
+        assert!(asked.contains(said), "{said} was not asked: {asked}");
+    }
 }
 
 #[test]
@@ -607,7 +676,7 @@ fn a_repository_is_vendored_from_its_lock_and_built_with_its_profile_and_flags()
     );
     std::fs::set_permissions(
         tools_dir.join("mytool"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        std::fs::Permissions::from_mode(0o755),
     )
     .expect("chmod");
     let tools = stored_tree(&store, &tools_dir);
@@ -1133,7 +1202,6 @@ fn cargo_in_a_step(
 /// is the pool they run by. A cargo with no pool is not held to it.
 #[test]
 fn two_cargos_share_one_pool_of_jobs() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(sysroot) = sysroot() else {
         return;
     };
