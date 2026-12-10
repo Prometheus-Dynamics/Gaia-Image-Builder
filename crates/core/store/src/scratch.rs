@@ -117,6 +117,12 @@ impl<'s> Scratch<'s> {
             // was already there was not read here, and gets no record.
             if fsutil::place(&path, &self.store.path(&object), rename)? {
                 self.store.record_verified(&object);
+            } else if kind == Kind::File {
+                // Already there, so this copy is not needed: one file is
+                // quick to remove, and a scratch directory left empty goes
+                // at once, where one with the copy in it would stay in the
+                // trash until the store is cleaned.
+                let _ = fs::remove_file(&path);
             }
             refs.insert(name.to_string(), object);
         }
@@ -478,6 +484,41 @@ mod tests {
         let made = second.commit(&[("out", Path::new("out"))]).expect("second");
         assert!(store.check(&made["out"], Check::Digest));
         assert!(!dir.exists(), "the drop removes what the commit left");
+    }
+
+    #[test]
+    fn a_file_already_there_leaves_nothing_in_the_trash() {
+        let base = crate::testdir::TestDir::new();
+        let (store, _) = store_in(base.path());
+        let trash = || {
+            fs::read_dir(store.root().join("trash"))
+                .into_iter()
+                .flatten()
+                .count()
+        };
+        let file = base.path().join("a");
+        fs::write(&file, b"the same bytes").expect("file");
+
+        // A step whose one output another step already made.
+        let commit = || {
+            let scratch = store.scratch().expect("scratch");
+            fs::write(scratch.path().join("f"), b"the same bytes").expect("output");
+            scratch.commit(&[("f", Path::new("f"))]).expect("commit")["f"]
+        };
+        let object = store.put_file(&file).expect("first");
+        assert_eq!(commit(), object);
+        assert_eq!(trash(), 0, "a commit of what is there");
+
+        // And a file put again, which is not even copied.
+        assert_eq!(store.put_file(&file).expect("again"), object);
+        assert_eq!(trash(), 0, "a put of what is there");
+        assert!(store.check(&object, Check::Digest));
+
+        // Other bytes are another object.
+        fs::write(&file, b"other bytes").expect("file");
+        let other = store.put_file(&file).expect("other");
+        assert_ne!(other, object);
+        assert!(store.check(&other, Check::Digest));
     }
 
     #[test]

@@ -232,8 +232,17 @@ impl Store {
         }
     }
 
-    /// Copies the file at `path` into the store.
+    /// Copies the file at `path` into the store. One the store already has
+    /// is read and not copied: a step that names its output's files by this
+    /// does so on every build, and nearly all of them are there.
     pub fn put_file(&self, path: &Path) -> Result<ObjectRef> {
+        let object = ObjectRef {
+            kind: Kind::File,
+            digest: file_digest(path)?,
+        };
+        if self.check(&object, Check::Present) {
+            return Ok(object);
+        }
         let scratch = self.scratch()?;
         let copy = scratch.path().join("file");
         fsutil::copy_file(path, &copy).map_err(|e| Error::io("copy", path, e))?;
