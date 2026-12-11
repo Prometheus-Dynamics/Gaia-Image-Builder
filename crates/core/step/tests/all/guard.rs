@@ -68,6 +68,9 @@ fn attempt(tool: Tool) -> Vec<String> {
         store.check(&object, Check::Digest),
         "the input is not what its name says any more; the tool printed {printed:?}"
     );
+    // A stored tree's own directory is closed, and the directory this test
+    // made is removed with it.
+    std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     let out = std::fs::read_to_string(store.path(&made.outputs["out"])).expect("out");
     assert_eq!(out, "content\nok\n");
     printed.retain(|line| line.chars().next().is_some_and(char::is_uppercase));

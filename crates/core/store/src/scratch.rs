@@ -496,6 +496,9 @@ mod tests {
         let object = store.put_tree(&src).expect("put");
         let mode = |path: &Path| fs::metadata(path).expect("meta").permissions().mode() & 0o222;
         let path = store.path(&object);
+        // This store is below the directory for temporary files.
+        assert_ne!(mode(&path), 0, "a passing store can be removed");
+        fsutil::close_dir(&path);
         assert_eq!(mode(&path), 0, "nothing is added to a stored tree");
         // Its mode is in no digest: the same name, and it checks.
         assert_eq!(object.digest, before);

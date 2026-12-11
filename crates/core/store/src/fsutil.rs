@@ -67,7 +67,9 @@ pub(crate) fn place(
     }
     match move_into(from, to, rename) {
         Ok(()) => {
-            close_dir(to);
+            if !passing(to) {
+                close_dir(to);
+            }
             if let Some(parent) = to.parent() {
                 sync_dir(parent);
             }
@@ -78,13 +80,20 @@ pub(crate) fn place(
     }
 }
 
+/// Whether `object` is below the directory for temporary files, where a
+/// store is a passing one: removed whole by what made it, which a closed
+/// directory would stop.
+fn passing(object: &Path) -> bool {
+    object.starts_with(std::env::temp_dir())
+}
+
 /// Takes the write bits off a stored tree's own directory, so nothing is
 /// added to it, taken from it or renamed in it by hand: a command run with
 /// the object as its working directory fails there, instead of changing
 /// what the object's name says. Only that directory's: its mode is in no
 /// digest, where the mode of everything below it is content. Best effort, as
 /// the tree is as good without.
-fn close_dir(object: &Path) {
+pub(crate) fn close_dir(object: &Path) {
     if let Ok(metadata) = fs::symlink_metadata(object)
         && metadata.is_dir()
     {
