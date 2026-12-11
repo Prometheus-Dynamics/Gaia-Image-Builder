@@ -24,6 +24,11 @@ component's `[sources]`, `<product>.<source>` for the product's own.
 | a Rust release | `rust = VERSION`, `targets = [...]` | each release file's digest |
 | an image's `base_libs` | `[images.base_libs]` | its level, libraries and the level last released (`base-libs.<image>`) |
 
+A `ref` that is a full commit, and an image named by its digest, can only lock
+to what they name. An entry that has another, after a wrong merge or an edit by
+hand, is refused by `gaia build` and `gaia lock --check`, and `gaia lock` sets it
+right.
+
 A component with a source of each common kind:
 
 ```toml file=components/server/component.toml

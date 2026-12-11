@@ -55,7 +55,9 @@ pub enum Want {
 }
 
 impl Want {
-    /// Whether `entry` was recorded for this.
+    /// Whether `entry` was recorded for this. A ref that is a commit, and an
+    /// image named by its digest, say themselves what they resolve to: an
+    /// entry that has another was not recorded for it.
     pub fn matches(&self, entry: &Entry) -> bool {
         match (self, entry) {
             (
@@ -63,11 +65,26 @@ impl Want {
                 Entry::Git {
                     url: u,
                     reference: r,
-                    ..
+                    commit,
                 },
-            ) => redact(url) == *u && reference == r,
+            ) => {
+                redact(url) == *u
+                    && reference == r
+                    && (!is_commit(reference) || reference.eq_ignore_ascii_case(commit))
+            }
             (Self::Download { url }, Entry::Download { url: u, .. }) => redact(url) == *u,
-            (Self::Image { reference }, Entry::Image { reference: r, .. }) => reference == r,
+            (
+                Self::Image { reference },
+                Entry::Image {
+                    reference: r,
+                    digest,
+                },
+            ) => {
+                reference == r
+                    && reference
+                        .split_once('@')
+                        .is_none_or(|(_, named)| named == digest)
+            }
             (Self::Tree { path }, Entry::Tree { path: p, .. }) => path == p,
             (Self::Product { path, digest }, Entry::Product { path: p, digest: d })
             | (Self::Dockerfile { path, digest }, Entry::Dockerfile { path: p, digest: d }) => {
@@ -90,6 +107,11 @@ impl Want {
             _ => false,
         }
     }
+}
+
+/// Whether a git ref is a full commit, which names only itself.
+fn is_commit(reference: &str) -> bool {
+    matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

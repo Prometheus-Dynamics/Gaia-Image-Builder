@@ -195,6 +195,58 @@ fn an_entry_locked_for_another_ref_fails_with_its_name() {
     );
 }
 
+/// A ref that is a commit, and an image named by its digest, lock to what
+/// they name and nothing else, though the entry's ref is the description's.
+#[test]
+fn an_entry_whose_ref_names_another_commit_fails_with_its_name() {
+    let named = |commit: &str, image: &str| {
+        let mut lock = Lock::default();
+        lock.insert(
+            "kernel",
+            Entry::Git {
+                url: "https://example.org/linux.git".into(),
+                reference: COMMIT.into(),
+                commit: commit.into(),
+            },
+        );
+        lock.insert(
+            "image",
+            Entry::Image {
+                reference: format!("example.org/rust@{}", digest("ab")),
+                digest: digest(image),
+            },
+        );
+        lock
+    };
+    let wants = |reference: &str| {
+        vec![
+            (
+                "kernel",
+                Want::Git {
+                    url: "https://example.org/linux.git".into(),
+                    reference: reference.into(),
+                },
+            ),
+            (
+                "image",
+                Want::Image {
+                    reference: format!("example.org/rust@{}", digest("ab")),
+                },
+            ),
+        ]
+    };
+    check(&named(COMMIT, "ab"), &wants(COMMIT)).expect("what they name");
+    let error = check(&named(&"0".repeat(40), "cd"), &wants(COMMIT)).expect_err("another");
+    assert_eq!(
+        error,
+        LockError::Mismatch {
+            missing: vec![],
+            unused: vec![],
+            changed: vec!["image".into(), "kernel".into()],
+        }
+    );
+}
+
 #[test]
 fn every_problem_is_reported_at_once() {
     let wants = vec![
