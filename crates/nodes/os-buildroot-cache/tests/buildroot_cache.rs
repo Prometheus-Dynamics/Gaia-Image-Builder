@@ -180,6 +180,8 @@ fn offline_build() {
             .into(),
         locked: false,
         patches: String::new(),
+        machine: true,
+        root: String::new(),
     };
     let (rootfs, _kernel, _dt, _modules, _bootloader, images, config, _kernel_build, _toolchain) =
         build_os(

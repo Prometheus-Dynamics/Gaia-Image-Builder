@@ -89,7 +89,7 @@ const STAMP_SECONDS: u64 = 1_000_000_000;
 #[allow(clippy::too_many_arguments)]
 #[node(
     id = "gaia.os.buildroot.host",
-    inputs(store, source, os, inputs, plan, host, downloads),
+    inputs(store, source, os, inputs, plan, host, downloads, root),
     outputs(seed)
 )]
 pub fn os_buildroot_host(
@@ -100,11 +100,42 @@ pub fn os_buildroot_host(
     plan: Tree,
     host: &BuildrootHost,
     downloads: Option<&gaia_types::Artifact>,
+    root: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<Tree, StepError> {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    let host = crate::locked(host, downloads);
+    let host = crate::in_root(NAME, store, &crate::locked(host, downloads), root)?;
     build_host(store, source, os, &inputs, &plan, &host, cx)
+}
+
+/// The seed's key: the Buildroot tree, what it builds for the host and with
+/// what, and the system that compiles it.
+pub(crate) fn seed_key(
+    prepared: &Prepared,
+    host: &BuildrootHost,
+    goals: &str,
+    text: &str,
+) -> KeyBuilder {
+    let mut key = KeyBuilder::new(NAME, KEY_VERSION)
+        .input("source", prepared.src_digest)
+        .config("make", &host.make)
+        .config(
+            "seen",
+            crate::place::seen(host, Path::new(""))
+                .display()
+                .to_string(),
+        )
+        .config("goals", goals)
+        .input("values", Digest::of_bytes(text.as_bytes()));
+    key = prepared.patch_config(key);
+    key = crate::root::keyed(key, host);
+    // An input tree the values name is one a host package is built from.
+    for (name, _, digest) in &prepared.dirs {
+        if text.contains(&format!("@{name}@")) {
+            key = key.input(&format!("input.{name}"), *digest);
+        }
+    }
+    key
 }
 
 /// The plan's file, as the plan node made it.
@@ -116,7 +147,7 @@ const PLAN_FILE: &str = "plan.txt";
 /// does not wait for the kernel's, the bootloader's or the files' trees.
 #[node(
     id = "gaia.os.buildroot.host-plan",
-    inputs(store, source, os, inputs, host),
+    inputs(store, source, os, inputs, host, root),
     outputs(plan)
 )]
 pub fn os_buildroot_host_plan(
@@ -125,10 +156,12 @@ pub fn os_buildroot_host_plan(
     os: &OsConfig,
     inputs: FanIn<'_, Tree>,
     host: &BuildrootHost,
+    root: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<Tree, StepError> {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    build_plan(store, source, os, &inputs, host, cx)
+    let host = crate::in_root(PLAN, store, host, root)?;
+    build_plan(store, source, os, &inputs, &host, cx)
 }
 
 /// The plan node's body: the plan, as a tree holding `plan.txt`.
@@ -216,25 +249,7 @@ pub fn build_host(
         });
     }
 
-    let mut key = KeyBuilder::new(NAME, KEY_VERSION)
-        .input("source", prepared.src_digest)
-        .config("make", &host.make)
-        .config(
-            "seen",
-            crate::place::seen(host, Path::new(""))
-                .display()
-                .to_string(),
-        )
-        .config("goals", &goals)
-        .input("values", Digest::of_bytes(text.as_bytes()));
-    key = prepared.patch_config(key);
-    // An input tree the values name is one a host package is built from.
-    for (name, _, digest) in &prepared.dirs {
-        if text.contains(&format!("@{name}@")) {
-            key = key.input(&format!("input.{name}"), *digest);
-        }
-    }
-    let key = key.finish();
+    let key = seed_key(&prepared, host, &goals, &text).finish();
     let current = built(&prepared, host, &goals, &text, &key);
     let record = crate::rebuild::record_path(store.root(), NAME, &config.output, &current);
     let why = crate::Why {
@@ -292,7 +307,10 @@ fn built(
             ("goals".to_string(), goals.to_string()),
             ("host packages' values".to_string(), values.to_string()),
         ]),
-        toolchain: std::collections::BTreeMap::from([("make".to_string(), host.make.clone())]),
+        toolchain: std::collections::BTreeMap::from([
+            ("make".to_string(), host.make.clone()),
+            ("build root".to_string(), crate::root::name(host)),
+        ]),
         sources,
     }
 }
@@ -561,7 +579,7 @@ fn build(
     // The make's directory, which `build_steps` chooses (see `crate::resume`).
     let mut out = work.dir().join("out");
     // How full the shared pool was while this build ran.
-    let sampler = crate::jobs::sample(&host.make, usize::try_from(host.jobs).unwrap_or(usize::MAX));
+    let sampler = crate::jobs::sample(host, usize::try_from(host.jobs).unwrap_or(usize::MAX));
     let result = crate::in_slot(NAME, work, host, "host tools", |work, slot| {
         build_steps(work, prepared, goals, host, slot, why)
     });
@@ -664,8 +682,7 @@ fn build_steps(
             src.join("support/scripts/fix-rpath").display().to_string(),
             "host".to_string(),
         ];
-        let fix = crate::place::tool(host, &out, words)
-            .cwd(src)
+        let fix = crate::place::tool(host, &out, src, words)
             .env("PATH", crate::PATH)
             .env("LC_ALL", "C")
             .env("HOST_DIR", seen.join("host").display().to_string())
@@ -793,8 +810,7 @@ fn compile_site_packages(
         "checked-hash".to_string(),
     ];
     words.extend(dirs);
-    let compile = crate::place::tool(host, out, words)
-        .cwd(src)
+    let compile = crate::place::tool(host, out, src, words)
         .env("PATH", crate::PATH)
         .env("LC_ALL", "C")
         // For an older host Python whose marshal writes a set constant in

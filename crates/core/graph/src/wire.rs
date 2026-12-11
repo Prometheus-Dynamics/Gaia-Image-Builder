@@ -3408,6 +3408,35 @@ struct Front {
     plan_node: u32,
     sources: u32,
     buildroot: gaia_types::BuildrootHost,
+    /// The node of the root filesystem the makes run in, unless they run on
+    /// the machine's own.
+    root: Option<u32>,
+}
+
+/// The node of the one root filesystem every Buildroot make of the product
+/// runs in; none where the host says the machine's own.
+fn buildroot_root(
+    g: &mut Graph<'_>,
+    at: &OsIn<'_>,
+    os_inputs: &mut BTreeMap<String, u32>,
+    buildroot: &gaia_types::BuildrootHost,
+) -> Result<Option<u32>, Error> {
+    if buildroot.machine {
+        return Ok(None);
+    }
+    if let Some(&node) = os_inputs.get("buildroot:root") {
+        return Ok(Some(node));
+    }
+    let key = format!("images[{}].os", at.index);
+    let file = &at.loaded.product.file;
+    let node = g.add(
+        "gaia.os.buildroot.root",
+        "buildroot.root".into(),
+        file,
+        &key,
+    )?;
+    os_inputs.insert("buildroot:root".into(), node);
+    Ok(Some(node))
 }
 
 fn os_front(
@@ -3459,6 +3488,7 @@ fn os_front(
             "the image has an OS, and the host gives no Buildroot setup (make, jobs, download directory)",
         )
     })?;
+    let root = buildroot_root(g, at, os_inputs, &buildroot)?;
     // The host plan: what the host tools are built with, from the Buildroot
     // tree, the config and only the input trees the plan reads or needs
     // (`OsConfig::plan_inputs`). It does not wait for the others, so it starts
@@ -3505,6 +3535,9 @@ fn os_front(
             HostInput::Buildroot(buildroot.clone()),
             (plan_node, "host"),
         )?;
+        if let Some(root) = root {
+            g.edge((root, "rootfs"), (plan_node, "root"));
+        }
         planned.push(plan_node);
     }
     Ok(Front {
@@ -3513,6 +3546,7 @@ fn os_front(
         plan_node: planned[0],
         sources: planned[1],
         buildroot,
+        root,
     })
 }
 
@@ -3625,6 +3659,7 @@ fn image_os(
         plan_node,
         sources,
         buildroot,
+        root,
     } = os_front(g, at, os_inputs, host_ports, inputs)?;
     let downloads = locked_downloads(g, at, sources, os_inputs, host_ports, inputs)?;
     g.notes.extend(os::way_in(&at.image.name, &plan.config));
@@ -3751,6 +3786,9 @@ fn image_os(
             HostInput::Buildroot(buildroot.clone()),
             (os, "host"),
         )?;
+        if let Some(root) = root {
+            g.edge((root, "rootfs"), (os, "root"));
+        }
         Ok(os)
     };
     let name = &at.image.name;
@@ -3892,6 +3930,9 @@ fn image_os(
                 HostInput::Buildroot(buildroot.clone()),
                 (node, "host"),
             )?;
+            if let Some(root) = root {
+                g.edge((root, "rootfs"), (node, "root"));
+            }
             modules = (node, "modules");
         }
         layers.push(under(g, "modules", modules, "/lib/modules")?);

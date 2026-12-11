@@ -99,6 +99,8 @@ fn buildroot_host() -> BuildrootHost {
             .into(),
         locked: false,
         patches: String::new(),
+        machine: true,
+        root: String::new(),
     }
 }
 
@@ -135,6 +137,7 @@ fn run_module(
         modules,
         "hello".into(),
         &buildroot_host(),
+        None,
         &Ctx::new(),
     )
     .map_err(|error| error.to_string())?;

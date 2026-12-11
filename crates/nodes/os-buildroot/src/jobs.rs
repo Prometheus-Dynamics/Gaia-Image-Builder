@@ -274,10 +274,13 @@ fn yield_size(main_tokens: usize) -> Result<usize, String> {
 }
 
 /// The pool of this process for `jobs` jobs, made with `make` on first use.
-pub(crate) fn pool(make: &str, jobs: usize) -> Result<&'static Jobserver, String> {
+pub(crate) fn pool(
+    host: &gaia_types::BuildrootHost,
+    jobs: usize,
+) -> Result<&'static Jobserver, String> {
     let jobs = jobs.max(1);
     let pool = POOL.get_or_init(|| {
-        let fifo = make_has_fifo_jobserver(make);
+        let fifo = make_has_fifo_jobserver(&make_command(host));
         let shared = gaia_step::jobs::set(u32::try_from(jobs).unwrap_or(u32::MAX))?;
         Ok(Jobserver::of(shared, fifo))
     });
@@ -316,9 +319,23 @@ pub(crate) fn version_has_fifo(version: &str) -> bool {
     (major, minor) >= (4, 4)
 }
 
+/// `host`'s make, as it runs: in its root, when it has one.
+fn make_command(host: &gaia_types::BuildrootHost) -> Vec<String> {
+    let mut words = if host.root.is_empty() {
+        Vec::new()
+    } else {
+        let mut words = crate::root::mounts(&host.bwrap, &host.root);
+        words.push("--".into());
+        words
+    };
+    words.push(host.make.clone());
+    words
+}
+
 /// Whether `make` reads a fifo jobserver, by its `--version`.
-pub(crate) fn make_has_fifo_jobserver(make: &str) -> bool {
-    Command::new(make)
+pub(crate) fn make_has_fifo_jobserver(make: &[String]) -> bool {
+    Command::new(&make[0])
+        .args(&make[1..])
         .arg("--version")
         .output()
         .map(|out| version_has_fifo(&String::from_utf8_lossy(&out.stdout)))
@@ -606,13 +623,13 @@ pub(crate) enum Refused {
 /// one of the process's builds gives its own back, or the run is cancelled;
 /// a yielding one with `yields` (see [`Jobserver::admit_as`]).
 pub(crate) fn admit(
-    make: &str,
+    host: &gaia_types::BuildrootHost,
     jobs: usize,
     cancelled: &dyn Fn() -> bool,
     yields: bool,
     label: &str,
 ) -> Result<Slot<'static>, Refused> {
-    pool(make, jobs)
+    pool(host, jobs)
         .map_err(Refused::Pool)?
         .admit_as(cancelled, yields, label)
 }
@@ -712,8 +729,8 @@ impl Jobserver {
 
 /// A sampler of this process's pool (for `make` and `jobs`, as [`admit`]),
 /// reading every [`SAMPLE`]; `None` without a fifo pool.
-pub(crate) fn sample(make: &str, jobs: usize) -> Option<Sampler> {
-    pool(make, jobs).ok()?.sampler(SAMPLE)
+pub(crate) fn sample(host: &gaia_types::BuildrootHost, jobs: usize) -> Option<Sampler> {
+    pool(host, jobs).ok()?.sampler(SAMPLE)
 }
 
 /// A fifo holding `tokens` tokens, and the `fifo:` name of it that a make is
@@ -814,7 +831,7 @@ t%:
     }
 
     fn fifo_pool(jobs: usize) -> Option<Jobserver> {
-        if !make_has_fifo_jobserver("/usr/bin/make") {
+        if !make_has_fifo_jobserver(&["/usr/bin/make".to_string()]) {
             eprintln!("skipped: /usr/bin/make is older than 4.4");
             return None;
         }
@@ -850,6 +867,8 @@ t%:
             bwrap: BWRAP.into(),
             locked: false,
             patches: String::new(),
+            machine: true,
+            root: String::new(),
         };
         let slot = pool.admit(&|| false).expect("a slot");
         let make = build_make(&out, &slot, pool.jobs, "all");
@@ -858,7 +877,7 @@ t%:
             make.get_args()
                 .map(|arg| arg.to_string_lossy().into_owned()),
         );
-        let words = crate::place::wrapped(&host, &out, words);
+        let words = crate::place::wrapped(&host, &out, &out, words);
         let mut command = Command::new(&words[0]);
         command.args(&words[1..]).current_dir(&out).env_clear();
         for (key, value) in make.get_envs() {
@@ -1443,6 +1462,8 @@ a% b%:
             bwrap: String::new(),
             locked: false,
             patches: String::new(),
+            machine: true,
+            root: String::new(),
         };
         let store = gaia_step::Store::open(dir.path().join("store")).expect("store");
         let cx = gaia_step::Ctx::new();

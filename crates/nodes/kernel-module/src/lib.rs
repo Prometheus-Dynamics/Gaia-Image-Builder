@@ -59,6 +59,7 @@ mod copy;
 mod module;
 
 use daedalus::prelude::*;
+use gaia_os_buildroot::root::{kept, keyed, mounts, rooted};
 use gaia_step::{Ctx, Digest, KeyBuilder, Step, StepError, Store, Tool, Work, once_per_process};
 use gaia_types::{Artifact, ArtifactKind, BuildrootHost, Tree};
 use std::fs;
@@ -105,6 +106,8 @@ struct KernelModuleHost {
     jobs: u32,
     /// bubblewrap, which runs make at [`FIXED`]; empty: none.
     bwrap: String,
+    /// The root filesystem the tools run in; empty: the machine's own.
+    root: String,
 }
 
 /// Where Buildroot records its toolchain's target compiler.
@@ -124,7 +127,8 @@ const TOOLCHAIN_FILE: &str = "share/buildroot/toolchainfile.cmake";
         kernel_toolchain,
         kernel_modules,
         names,
-        host
+        host,
+        root
     ),
     outputs(modules)
 )]
@@ -137,10 +141,12 @@ pub fn kernel_module(
     kernel_modules: Artifact,
     names: String,
     host: &BuildrootHost,
+    root: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<Artifact, StepError> {
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |why: String| StepError::body(NAME, why);
+    let host = &rooted(&store, host, root).map_err(fail)?;
     let names: Vec<String> = names.split_whitespace().map(str::to_string).collect();
     check(&names, host).map_err(fail)?;
     let (src, src_digest) = in_store(&store, &source, "the module source").map_err(fail)?;
@@ -166,6 +172,7 @@ pub fn kernel_module(
         }
         module::Compile::Llvm { .. } => String::new(),
     };
+    let buildroot = host;
     let host = KernelModuleHost {
         make: host.make.clone(),
         modinfo: kmod_tool(&tool_dir, "modinfo").map_err(fail)?,
@@ -176,6 +183,7 @@ pub fn kernel_module(
         cpus: host.cpus.clone(),
         jobs: host.jobs,
         bwrap: host.bwrap.clone(),
+        root: host.root.clone(),
     };
     let bin = tool_dir.join("bin");
     let llvm = tool_dir.join(LLVM_BIN);
@@ -220,17 +228,17 @@ pub fn kernel_module(
         )));
     }
 
-    let make = tool_version(&host.make, &["--version"]).map_err(fail)?;
-    let compiler = tool_version(&path_string(&cc), &["--version"]).map_err(fail)?;
+    let make = tool_version(&host, &host.make).map_err(fail)?;
+    let compiler = tool_version(&host, &path_string(&cc)).map_err(fail)?;
     let (rustc_version, bindgen_version) = match &rust {
         Some(rust) => (
-            tool_version(&path_string(&rust.rustc), &["--version"]).map_err(fail)?,
-            tool_version(&path_string(&rust.bindgen), &["--version"]).map_err(fail)?,
+            tool_version(&host, &path_string(&rust.rustc)).map_err(fail)?,
+            tool_version(&host, &path_string(&rust.bindgen)).map_err(fail)?,
         ),
         None => (Vec::new(), Vec::new()),
     };
-    let modinfo = tool_version(&host.modinfo, &["--version"]).map_err(fail)?;
-    let depmod = tool_version(&host.depmod, &["--version"]).map_err(fail)?;
+    let modinfo = tool_version(&host, &host.modinfo).map_err(fail)?;
+    let depmod = tool_version(&host, &host.depmod).map_err(fail)?;
     let key = KeyBuilder::new(NAME, KEY_VERSION)
         .config("release", &release)
         .config("arch", &host.arch)
@@ -246,8 +254,8 @@ pub fn kernel_module(
         .input("source", src_digest)
         .input("kernel-build", build_digest)
         .input("toolchain", tool_digest)
-        .input("modules", modules_object.digest)
-        .finish();
+        .input("modules", modules_object.digest);
+    let key = keyed(key, buildroot).finish();
 
     let made = Step::new(&store, cx, NAME, key).look_up_or_make(
         &[(OUTPUT, Path::new(OUTPUT))],
@@ -407,12 +415,43 @@ fn single_release(modules: &Path) -> Result<String, String> {
 }
 
 /// A tool's version output, read once per process: a failed run is not kept.
-fn tool_version(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
-    once_per_process(Path::new(program), || {
-        let output = Command::new(program).args(args).env_clear().output()?;
+fn tool_version(host: &KernelModuleHost, program: &str) -> Result<Vec<u8>, String> {
+    let words = in_root(host, None, vec![program.into(), "--version".into()]);
+    // Under what it runs on, too: two roots have a make at the same path.
+    once_per_process(Path::new(&format!("{}{program}", host.root)), || {
+        let output = Command::new(&words[0])
+            .args(&words[1..])
+            .env_clear()
+            .output()?;
         Ok([output.stdout, output.stderr].concat())
     })
-    .map_err(|error| format!("{program} {}: {error}", args.join(" ")))
+    .map_err(|error| format!("{program} --version: {error}"))
+}
+
+/// `words` as they run in `host`'s root, with the directory `work` written
+/// there; as they are where it has none.
+fn in_root(host: &KernelModuleHost, work: Option<&Path>, words: Vec<String>) -> Vec<String> {
+    if host.root.is_empty() {
+        return words;
+    }
+    let mut wrapped = mounts(&host.bwrap, &host.root);
+    if let Some(work) = work {
+        wrapped.extend(["--bind".into(), path_string(work), path_string(work)]);
+    }
+    wrapped.extend(["--die-with-parent".into(), "--".into()]);
+    wrapped.extend(words);
+    wrapped
+}
+
+/// The tool that runs `program` in `host`'s root, writing in `work`.
+fn tool_in_root(host: &KernelModuleHost, work: &Path, program: &str) -> Tool {
+    let mut words = in_root(host, Some(work), vec![program.into()]).into_iter();
+    let tool = Tool::new(words.next().unwrap_or_default()).args(words);
+    if host.root.is_empty() {
+        tool
+    } else {
+        tool.own_root()
+    }
 }
 
 /// The body of the step: copy the source into scratch, build each module
@@ -451,7 +490,7 @@ fn build_and_place(
             return Err(fail(format!("make built no {name}.ko")));
         }
         let vermagic = work.run(
-            &Tool::new(&host.modinfo)
+            &tool_in_root(host, &dir, &host.modinfo)
                 .arg("-F")
                 .arg("vermagic")
                 .arg(&ko)
@@ -486,7 +525,7 @@ fn build_and_place(
     }
 
     work.run(
-        &Tool::new(&host.depmod)
+        &tool_in_root(host, &dir, &host.depmod)
             .arg("-b")
             .arg(&stage)
             .arg(release)
@@ -578,11 +617,8 @@ fn make_tool(host: &KernelModuleHost, places: &Places, compiler: &Compiler<'_>) 
         for dir in [kernel, &places.toolchain, module] {
             let _ = fs::create_dir_all(dir);
         }
+        words.extend(mounts(&host.bwrap, &host.root));
         words.extend([
-            host.bwrap.clone(),
-            "--dev-bind".into(),
-            "/".into(),
-            "/".into(),
             "--ro-bind".into(),
             path_string(&places.kernel.0),
             path_string(kernel),
@@ -611,7 +647,7 @@ fn make_tool(host: &KernelModuleHost, places: &Places, compiler: &Compiler<'_>) 
         .arg(format!("M={}", module.display()))
         .arg(format!("ARCH={}", host.arch));
     if !host.bwrap.is_empty() {
-        tool = tool.host_root();
+        tool = kept(tool, &host.root);
     }
     // Its jobs: the build's pool when the process has one, as the kernel
     // build beside it has; else the host's count.
@@ -688,6 +724,7 @@ mod tests {
             cpus: String::new(),
             jobs: 1,
             bwrap: String::new(),
+            root: String::new(),
         }
     }
 

@@ -141,6 +141,8 @@ impl Fixture {
             bwrap: self.bwrap.clone(),
             locked: false,
             patches: "off".into(),
+            machine: true,
+            root: String::new(),
         }
     }
 

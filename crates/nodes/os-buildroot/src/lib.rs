@@ -99,6 +99,7 @@ mod progress;
 pub mod rebuild;
 pub mod records;
 mod resume;
+pub mod root;
 mod sources;
 mod times;
 mod tools;
@@ -177,7 +178,7 @@ pub type Outputs = (
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 #[node(
     id = "gaia.os.buildroot",
-    inputs(store, source, os, inputs, seed, host, downloads),
+    inputs(store, source, os, inputs, seed, host, downloads, root),
     outputs(
         rootfs,
         kernel,
@@ -198,6 +199,7 @@ pub fn os_buildroot(
     seed: Tree,
     host: &BuildrootHost,
     downloads: Option<&Artifact>,
+    root: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<
     (
@@ -214,7 +216,7 @@ pub fn os_buildroot(
     StepError,
 > {
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
-    let host = locked(host, downloads);
+    let host = in_root(NAME, store, &locked(host, downloads), root)?;
     build_os(store, source, os, &inputs, &seed, &host, cx)
 }
 
@@ -225,6 +227,17 @@ pub(crate) fn locked(host: &BuildrootHost, downloads: Option<&Artifact>) -> Buil
         locked: host.locked || downloads.is_some(),
         ..host.clone()
     }
+}
+
+/// [`root::rooted`], for a node.
+fn in_root(
+    step: &'static str,
+    store: &str,
+    host: &BuildrootHost,
+    given: Option<&Tree>,
+) -> Result<BuildrootHost, StepError> {
+    let store = Store::open(store).map_err(StepError::store(step))?;
+    root::rooted(&store, host, given).map_err(|why| StepError::body(step, why))
 }
 
 /// What a Buildroot run is given, worked out from the config and the input
@@ -276,6 +289,7 @@ impl Prepared {
                 "seen",
                 place::seen(host, Path::new("")).display().to_string(),
             );
+        key = root::keyed(key, host);
         for (name, _, digest) in &self.dirs {
             key = key.input(&format!("input.{name}"), *digest);
         }
@@ -334,6 +348,7 @@ impl Prepared {
             ),
             ("seed".to_string(), seed.hex()),
             ("make".to_string(), host.make.clone()),
+            ("root".to_string(), root::name(host)),
         ];
         for fragment in &self.defaults {
             parts.push((format!("defaults.{}", fragment.name), fragment.text.clone()));
@@ -667,6 +682,7 @@ fn built(
     let mut toolchain = BTreeMap::from([
         ("host tools".to_string(), seed.hex()),
         ("make".to_string(), host.make.clone()),
+        ("build root".to_string(), root::name(host)),
     ]);
     for fragment in &prepared.defaults {
         toolchain.insert(format!("defaults.{}", fragment.name), fragment.text.clone());
@@ -898,7 +914,7 @@ pub(crate) fn configure(
         move |error: io::Error| StepError::body(step, format!("{what}: {error}"))
     };
     let (src, vars) = (&prepared.src, &prepared.vars);
-    tools::write(out).map_err(io_fail("the deterministic archivers"))?;
+    tools::write(out, host).map_err(io_fail("the deterministic archivers"))?;
     dlpool::before(step, work, src, host)?;
     work.run(&make_tool(host, src, out, vars, &["allnoconfig"], slot))?;
     let config = out.join(".config");
@@ -945,7 +961,7 @@ fn build(
         None => work.dir().join("out"),
     };
     // How full the shared pool was while this build ran.
-    let sampler = crate::jobs::sample(&host.make, usize::try_from(host.jobs).unwrap_or(usize::MAX));
+    let sampler = crate::jobs::sample(host, usize::try_from(host.jobs).unwrap_or(usize::MAX));
     let label = part_label(prepared);
     let result = in_slot(NAME, work, host, label, |work, slot| {
         build_steps(work, prepared, seed, host, warm, slot, why)
@@ -1451,7 +1467,7 @@ pub(crate) fn admit(
     label: &str,
 ) -> Result<jobs::Slot<'static>, StepError> {
     let jobs = usize::try_from(host.jobs).unwrap_or(usize::MAX);
-    jobs::admit(&host.make, jobs, cancelled, yields, label).map_err(|refused| match refused {
+    jobs::admit(host, jobs, cancelled, yields, label).map_err(|refused| match refused {
         jobs::Refused::Cancelled => StepError::new(step, ErrorKind::Cancelled, Vec::new()),
         jobs::Refused::Pool(why) => StepError::body(step, why),
     })
@@ -1588,8 +1604,7 @@ pub(crate) fn make_tool(
 ) -> Tool {
     let seen = place::seen(host, out);
     let words = arguments(host, &seen, vars, goals, slot.jobs());
-    let mut tool = place::tool(host, out, words)
-        .cwd(src)
+    let mut tool = place::tool(host, out, src, words)
         .env("PATH", tools::path(&seen))
         .env("LC_ALL", "C")
         // A Python module imported during the build is compiled in memory,
@@ -1598,6 +1613,10 @@ pub(crate) fn make_tool(
         // build). Bytecode a package compiles on purpose is not affected.
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("CCACHE_MAXSIZE", CCACHE_MAX_SIZE)
+        // Python's configure tries nice(2) and records the answer in what it
+        // installs, and a build already at the lowest priority gets another
+        // answer. This is the one it gives anywhere else.
+        .env("ac_cv_broken_nice", "no")
         .env("HOME", seen.display().to_string())
         .refuse_repeated(REPEATS, REPEATS_WHY);
     for (name, value) in kbuild::env(src) {
@@ -1637,8 +1656,9 @@ const JOBSERVER_WHY: &str =
     "make could not use the build's job pool and would run one job at a time";
 
 /// The node, for a registry.
-pub const NODES: [&NodeRecord; 4] = [
+pub const NODES: [&NodeRecord; 5] = [
     &OS_BUILDROOT_NODE,
+    &root::OS_BUILDROOT_ROOT_NODE,
     &host::OS_BUILDROOT_HOST_PLAN_NODE,
     &host::OS_BUILDROOT_HOST_NODE,
     &sources::OS_BUILDROOT_SOURCES_NODE,
@@ -1799,6 +1819,8 @@ mod toolchain_tests {
             bwrap: String::new(),
             locked: false,
             patches: String::new(),
+            machine: true,
+            root: String::new(),
             ccache_dir: String::new(),
             mirror: String::new(),
         }
@@ -1899,6 +1921,8 @@ mod bound_tests {
             bwrap: String::new(),
             locked: false,
             patches: String::new(),
+            machine: true,
+            root: String::new(),
         }
     }
 
@@ -2151,7 +2175,7 @@ mod bound_tests {
     /// job. The same make with the pool's own `MAKEFLAGS` runs.
     #[test]
     fn a_pool_make_that_loses_the_jobserver_fails_at_once() {
-        if !jobs::make_has_fifo_jobserver("/usr/bin/make") {
+        if !jobs::make_has_fifo_jobserver(&["/usr/bin/make".to_string()]) {
             eprintln!("skipped: /usr/bin/make is older than 4.4");
             return;
         }

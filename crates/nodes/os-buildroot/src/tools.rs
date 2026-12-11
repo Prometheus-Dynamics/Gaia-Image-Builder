@@ -79,7 +79,15 @@ exec {ranlib} -D "$@"
 
 /// Writes the wrappers into `out`'s [`DIR`]. A machine without `ar` gets
 /// none: Buildroot's own dependency check names the missing program.
-pub(crate) fn write(out: &Path) -> io::Result<()> {
+pub(crate) fn write(out: &Path, host: &gaia_types::BuildrootHost) -> io::Result<()> {
+    // In a root of its own the build has that root's, all in one place.
+    let machine = |name: &str| {
+        if host.root.is_empty() {
+            machine(name)
+        } else {
+            Some(Path::new("/usr/bin").join(name))
+        }
+    };
     let dir = out.join(DIR);
     fs::create_dir_all(&dir)?;
     for (name, script) in [
@@ -244,7 +252,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
-        write(dir.path()).expect("wrappers");
+        write(dir.path(), &crate::place::tests::host("")).expect("wrappers");
         let tools = dir.path();
         // `path(dir)` puts `dir/.gaia-tools` first. The machine's own ar
         // asked for real dates: some hosts' ar (Debian's, Ubuntu's) writes
@@ -283,7 +291,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().expect("tempdir");
-        write(dir.path()).expect("wrappers");
+        write(dir.path(), &crate::place::tests::host("")).expect("wrappers");
         let wrapped = archive(dir.path(), "wrapped.a", "rcs", true);
         let tree = dir.path().join("tree");
         fs::create_dir_all(tree.join("lib")).expect("tree");

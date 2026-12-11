@@ -89,6 +89,8 @@ impl Fixture {
             bwrap: String::new(),
             locked: false,
             patches: "off".into(),
+            machine: true,
+            root: String::new(),
         };
         let out = build_os(
             &self.store.display().to_string(),

@@ -47,7 +47,7 @@ pub struct Listed {
 /// The config's downloads: a tree of `sources.json`.
 #[node(
     id = "gaia.os.buildroot.sources",
-    inputs(store, source, os, inputs, host),
+    inputs(store, source, os, inputs, host, root),
     outputs(sources)
 )]
 pub fn os_buildroot_sources(
@@ -56,8 +56,10 @@ pub fn os_buildroot_sources(
     os: &OsConfig,
     inputs: FanIn<'_, Tree>,
     host: &BuildrootHost,
+    root: Option<&Tree>,
     cx: &Ctx,
 ) -> Result<Tree, StepError> {
+    let host = &crate::in_root(NAME, store, host, root)?;
     let inputs: Vec<Tree> = inputs.iter().map(|tree| (*tree).clone()).collect();
     let store = Store::open(store).map_err(StepError::store(NAME))?;
     let fail = |why: String| StepError::body(NAME, why);

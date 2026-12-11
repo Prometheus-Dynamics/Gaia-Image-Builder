@@ -629,6 +629,8 @@ fn buildroot_host(
         bwrap: found("bwrap").unwrap_or_default(),
         locked: false,
         patches: std::env::var("GAIA_BUILDROOT_PATCHES").unwrap_or_default(),
+        machine: std::env::var("GAIA_BUILDROOT_ROOT").is_ok_and(|root| root == "machine"),
+        root: String::new(),
     })
 }
 

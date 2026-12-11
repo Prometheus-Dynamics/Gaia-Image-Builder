@@ -243,7 +243,7 @@ with the toolchain that kernel was built with. The modules are placed
 under `lib/modules` with a `depmod` index, and a module whose release or
 vermagic does not match the kernel fails the step.
 
-- takes: `store`, `source`, `kernel_build`, `toolchain`, `kernel_toolchain`, `kernel_modules`, `names`, `host`
+- takes: `store`, `source`, `kernel_build`, `toolchain`, `kernel_toolchain`, `kernel_modules`, `names`, `host`, `root`
 - gives: `modules`
 
 ## Operating system
@@ -259,7 +259,7 @@ trees, the bootloader, the modules, the `images/` files and the resolved
 `.config`. When the build has a kernel, it also gives `kernel-build` and
 `toolchain` for an external module build.
 
-- takes: `store`, `source`, `os`, `seed`, `host`, `downloads`, `inputs0…`
+- takes: `store`, `source`, `os`, `seed`, `host`, `downloads`, `root`, `inputs0…`
 - gives: `rootfs`, `kernel`, `device_trees`, `modules`, `bootloader`, `images`, `config`, `kernel_build`, `toolchain`
 
 ### `gaia.os.buildroot.downloads`
@@ -277,7 +277,7 @@ Builds the host tools of a Buildroot config once, so that each Buildroot
 build in an image starts with them in place. The output is the `seed`, a
 Buildroot `host/` directory with the stamps of the packages built.
 
-- takes: `store`, `source`, `os`, `plan`, `host`, `downloads`, `inputs0…`
+- takes: `store`, `source`, `os`, `plan`, `host`, `downloads`, `root`, `inputs0…`
 - gives: `seed`
 
 ### `gaia.os.buildroot.host-plan`
@@ -287,7 +287,7 @@ expanded value of their variables. The `plan` is the input to
 `gaia.os.buildroot.host`, so the host tools are keyed on the plan and
 not on the whole config.
 
-- takes: `store`, `source`, `os`, `host`, `inputs0…`
+- takes: `store`, `source`, `os`, `host`, `root`, `inputs0…`
 - gives: `plan`
 
 ### `gaia.os.buildroot.locked-downloads`
@@ -300,13 +300,24 @@ Buildroot runs.
 - takes: `store`, `sources`, `host`, `entry`, `files`, `fetched0…`
 - gives: `downloads`
 
+### `gaia.os.buildroot.root`
+
+Makes the root filesystem every Buildroot and kernel module make runs in:
+Debian, with a compiler and what Buildroot asks its machine for, at pinned
+versions. So the host tools are the same whatever the machine building them
+has. It is built with podman, once, and its digest is in the key of each
+step that takes it as `root`.
+
+- takes: `store`, `podman`
+- gives: `rootfs`
+
 ### `gaia.os.buildroot.sources`
 
 Lists every file Buildroot would download for a config, with its place
 and the sha256 of its `.hash` line where one exists. The output,
 `sources.json`, is what `gaia lock` records for the image.
 
-- takes: `store`, `source`, `os`, `host`, `inputs0…`
+- takes: `store`, `source`, `os`, `host`, `root`, `inputs0…`
 - gives: `sources`
 
 ### `gaia.os.import`

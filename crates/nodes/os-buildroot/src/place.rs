@@ -8,11 +8,11 @@
 //! the run), a dev build in its warm directory, each store in another place:
 //! left to itself, each would make a different image from the same inputs.
 //!
-//! So every make runs under `bwrap` (bubblewrap), with the host's own root as
-//! it is and the real output directory bound at [`FIXED`]: the same path for
-//! every build on every machine. The bind is in a mount namespace of the
-//! make's own, so builds that run at once each see their own directory
-//! there. Files land in the real directory, owned by the caller.
+//! So every make runs under `bwrap` (bubblewrap), on the pinned root (see
+//! [`crate::root`]) or the host's own, with the real output directory bound
+//! at [`FIXED`]: the same path for every build on every machine. The bind is
+//! in a mount namespace of the make's own, so builds that run at once each
+//! see their own directory there. Files land in the real directory, owned by the caller.
 //!
 //! What Gaia writes or reads as the build's path (the host tools' seed, the
 //! toolchain's marked paths) is [`seen`], the path the build saw.
@@ -33,46 +33,58 @@ pub(crate) fn seen(host: &BuildrootHost, out: &Path) -> PathBuf {
     }
 }
 
-/// `words`, a command run in `out`, wrapped so that it sees `out` at
-/// [`FIXED`]. Unchanged where no `bwrap` is given.
-pub(crate) fn wrapped(host: &BuildrootHost, out: &Path, words: Vec<String>) -> Vec<String> {
+/// `words`, a command run in the directory `cwd`, wrapped so that it sees
+/// `out` at [`FIXED`]. Unchanged where no `bwrap` is given.
+pub(crate) fn wrapped(
+    host: &BuildrootHost,
+    out: &Path,
+    cwd: &Path,
+    words: Vec<String>,
+) -> Vec<String> {
     if host.bwrap.is_empty() {
         return words;
     }
     // The mount point. Empty, and never removed: each build binds over it
     // in its own namespace.
     let _ = std::fs::create_dir_all(FIXED);
-    let mut wrapped = vec![
-        host.bwrap.clone(),
-        "--dev-bind".into(),
-        "/".into(),
-        "/".into(),
-        "--bind".into(),
-        out.display().to_string(),
-        FIXED.into(),
-        "--die-with-parent".into(),
-        "--".into(),
-    ];
+    let mut wrapped = crate::root::mounts(&host.bwrap, &host.root);
+    wrapped.extend(["--bind".into(), out.display().to_string(), FIXED.into()]);
+    if !host.root.is_empty() {
+        // What else of the machine a make writes.
+        for dir in [&host.download_dir, &host.ccache_dir] {
+            if !dir.is_empty() {
+                let _ = std::fs::create_dir_all(dir);
+                wrapped.extend(["--bind".into(), dir.clone(), dir.clone()]);
+            }
+        }
+        // By its name: bwrap goes back to the directory it was started in by
+        // where that really is, and a root of its own has the store only
+        // under the name it was given, which may lead there through a link.
+        wrapped.extend(["--chdir".into(), cwd.display().to_string()]);
+    }
+    wrapped.extend(["--die-with-parent".into(), "--".into()]);
     wrapped.extend(words);
     wrapped
 }
 
-/// The tool that runs [`wrapped`] `words`.
-pub(crate) fn tool(host: &BuildrootHost, out: &Path, words: Vec<String>) -> Tool {
-    let mut words = wrapped(host, out, words).into_iter();
-    let tool = Tool::new(words.next().unwrap_or_default()).args(words);
+/// The tool that runs [`wrapped`] `words` in the directory `cwd`.
+pub(crate) fn tool(host: &BuildrootHost, out: &Path, cwd: &Path, words: Vec<String>) -> Tool {
+    let mut words = wrapped(host, out, cwd, words).into_iter();
+    let tool = Tool::new(words.next().unwrap_or_default())
+        .args(words)
+        .cwd(cwd);
     if host.bwrap.is_empty() {
         tool
     } else {
-        tool.host_root()
+        crate::root::kept(tool, &host.root)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn host(bwrap: &str) -> BuildrootHost {
+    pub(crate) fn host(bwrap: &str) -> BuildrootHost {
         BuildrootHost {
             make: "/usr/bin/make".into(),
             taskset: String::new(),
@@ -87,6 +99,8 @@ mod tests {
             bwrap: bwrap.into(),
             locked: false,
             patches: String::new(),
+            machine: true,
+            root: String::new(),
         }
     }
 
@@ -95,7 +109,12 @@ mod tests {
         let out = Path::new("/dev/shm/gaia-1234/run-7/out");
         let bound = host("/usr/bin/bwrap");
         assert_eq!(seen(&bound, out), Path::new(FIXED));
-        let words = wrapped(&bound, out, vec!["make".into(), format!("O={FIXED}")]);
+        let words = wrapped(
+            &bound,
+            out,
+            Path::new("/src"),
+            vec!["make".into(), format!("O={FIXED}")],
+        );
         assert_eq!(words[0], "/usr/bin/bwrap");
         let bind = words.iter().position(|w| w == "--bind").expect("a bind");
         assert_eq!(words[bind + 1], out.display().to_string());
@@ -106,8 +125,27 @@ mod tests {
             ["make".to_string(), format!("O={FIXED}")]
         );
 
+        // In a root of its own, in its directory under the name it has there.
+        let rooted = BuildrootHost {
+            root: "/store/objects/tree/ab/abcd".into(),
+            download_dir: String::new(),
+            ..host("/usr/bin/bwrap")
+        };
+        let src = Path::new("/store/objects/tree/cd/cdef");
+        let words = wrapped(&rooted, out, src, vec!["make".into()]).join(" ");
+        assert!(
+            words.ends_with(&format!(
+                "--chdir {} --die-with-parent -- make",
+                src.display()
+            )),
+            "{words}"
+        );
+
         let bare = host("");
         assert_eq!(seen(&bare, out), out);
-        assert_eq!(wrapped(&bare, out, vec!["make".into()]), ["make"]);
+        assert_eq!(
+            wrapped(&bare, out, Path::new("/src"), vec!["make".into()]),
+            ["make"]
+        );
     }
 }

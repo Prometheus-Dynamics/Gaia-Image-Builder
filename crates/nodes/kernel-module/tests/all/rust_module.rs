@@ -147,6 +147,8 @@ fn host() -> BuildrootHost {
             .into(),
         locked: false,
         patches: String::new(),
+        machine: true,
+        root: String::new(),
     }
 }
 
@@ -187,6 +189,7 @@ fn a_rust_module_builds_against_an_llvm_kernel_and_gcc_is_refused() {
             modules.clone(),
             "gaia_hello".into(),
             &host(),
+            None,
             &Ctx::new(),
         )
         .map_err(|error| error.to_string())
@@ -302,6 +305,7 @@ fn a_module_is_the_same_bytes_from_any_store() {
             modules,
             "gaia_where gaia_hello".into(),
             &host(),
+            None,
             &Ctx::new(),
         )
         .unwrap_or_else(|error| panic!("{}: {error}", root.display()));

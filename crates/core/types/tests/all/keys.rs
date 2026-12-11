@@ -93,7 +93,7 @@ const RECORDED: &str = "
     gaia:raw-blob a34597c3a0a074cb
     gaia:os-config 59f1fd9952b3ef44
     gaia:buildroot-fragment 2847827726c91ae9
-    gaia:buildroot-host 6ae718d0020f72f0
+    gaia:buildroot-host 29368a558e9f1878
     gaia:source-override d72cbdcff1dd0ea1
     gaia:kernel-contract 8e9aa241a307528f
     gaia:object-kind 8ea567075e428736

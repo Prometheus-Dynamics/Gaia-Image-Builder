@@ -97,6 +97,8 @@ fn gaia(dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("GAIA_STORE", dir.join("store"))
+        // On this machine: the pinned root is podman's work, and another test's.
+        .env("GAIA_BUILDROOT_ROOT", "machine")
         .env_remove("XDG_CACHE_HOME")
         .output()
         .expect("runs");

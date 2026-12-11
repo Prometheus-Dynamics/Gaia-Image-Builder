@@ -91,6 +91,15 @@ pub struct BuildrootHost {
     /// itself: the patches' key entry says which.
     #[serde(default)]
     pub patches: String,
+    /// What `GAIA_BUILDROOT_ROOT` says: `machine` runs every make on this
+    /// machine's own root, with its compilers in the key; empty, in the
+    /// pinned one (`gaia.os.buildroot.root`). In no key itself.
+    #[serde(default)]
+    pub machine: bool,
+    /// Absolute path of the stored root filesystem the makes run in. Set by
+    /// the step, from its `root` input. Empty: this machine's own.
+    #[serde(default)]
+    pub root: String,
 }
 
 /// A package Buildroot builds from one of the input trees instead of

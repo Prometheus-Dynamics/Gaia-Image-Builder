@@ -1040,6 +1040,7 @@ dependencies = [
  "daedalus-registry",
  "daedalus-types",
  "gaia-fs-ext4",
+ "gaia-source-oci",
  "gaia-step",
  "gaia-store",
  "gaia-types",

@@ -77,3 +77,18 @@ BR2_PACKAGE_DROPBEAR=y
 Each line is one Buildroot would otherwise leave off here. Check the resolved
 config with `gaia build --config-only`: Gaia fails a fragment line Buildroot
 did not keep, so a symbol a dependency refuses is named, not silently lost.
+
+## Where it builds
+
+Buildroot compiles its own host tools, with the compiler of the machine it runs
+on. So that every machine makes the same ones, Gaia runs every Buildroot and
+kernel module make in one pinned root filesystem: Debian, its base image pinned
+by digest and its packages by date
+([`root/Dockerfile`](../crates/nodes/os-buildroot/root/Dockerfile)). The step
+`buildroot.root` makes it once with podman and keeps it in the store. Its digest
+is in the key of every step that runs in it. The makes have no network: their
+downloads come from the lock.
+
+On a machine with no podman, `GAIA_BUILDROOT_ROOT=machine` runs the makes on the
+machine itself. The versions of its compiler, linker and C library are then in
+the keys instead, so such a build shares no Buildroot step with a pinned one.
