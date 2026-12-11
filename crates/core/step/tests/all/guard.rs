@@ -4,6 +4,7 @@
 //! other directories, a temporary directory.
 
 use gaia_step::{Check, Ctx, KeyBuilder, Step, Store, Tool};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -32,10 +33,15 @@ t=$(mktemp -p "$TMP"); rm "$t"
 echo ok >> out
 "#;
 
+/// A directory that is not below `/tmp`, where a store is not guarded.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir")
+}
+
 /// Runs [`TRY`] on a stored tree, by `tool` (a shell, as it is started), and
 /// returns what it did that it should not.
 fn attempt(tool: Tool) -> Vec<String> {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempdir();
     let store = Store::open(dir.path().join("store")).expect("store");
     let src = dir.path().join("src");
     std::fs::create_dir(dir.path().join("tmp")).expect("mkdir");
@@ -91,4 +97,25 @@ fn a_tool_on_the_hosts_root_under_bwrap_cannot_either() {
     let none: Vec<String> = Vec::new();
     let bound = Tool::new(BWRAP).args(["--dev-bind", "/", "/", "--", "/bin/sh"]);
     assert_eq!(attempt(bound.host_root()), none);
+}
+
+/// With the store below a directory for temporary files (`/tmp`, on a machine
+/// whose store is there), a tool makes its own in that directory.
+#[test]
+fn a_tool_makes_a_temporary_file_where_the_store_is_below() {
+    let dir = tempdir();
+    let shared = dir.path().join("tmp");
+    std::fs::create_dir(&shared).expect("mkdir");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).expect("chmod");
+    let store = Store::open(shared.join("mine/store")).expect("store");
+    let key = KeyBuilder::new("test.guard.tmp", 1).finish();
+    Step::new(&store, &Ctx::new(), "test.guard.tmp", key)
+        .look_up_or_make(&[("out", Path::new("out"))], |work| {
+            let tool = Tool::new("/bin/sh")
+                .args(["-c", "mktemp -p \"$1\" > out", "sh"])
+                .arg(&shared)
+                .env("PATH", "/usr/bin:/bin");
+            work.run(&tool).map(|_| ())
+        })
+        .expect("a temporary file");
 }
