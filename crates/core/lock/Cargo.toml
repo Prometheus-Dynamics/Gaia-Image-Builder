@@ -1,0 +1,24 @@
+[package]
+name = "gaia-lock"
+description = "Gaia's lock: every source, image and download resolved to a commit or digest"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lib]
+# No unit tests: its cases are in tests/. Building an empty unit-test
+# binary on every change costs the gate a link (gaia tests/all/lib_tests.rs).
+test = false
+
+[dependencies]
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+[package]
+name = "gaia-check"
+description = "Nodes: checks on a built image's tree that fail the build: required modules and firmware, kernel config options, device tree nodes, service start limits, and every binary's interpreter and libraries"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# No unit tests: its cases are in tests/. Building an empty unit-test
+# binary on every change costs the gate a link (gaia tests/all/lib_tests.rs).
+test = false
+
+[dependencies]
+daedalus = { workspace = true }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+gaia-step = { path = "../../core/step" }
+gaia-types = { path = "../../core/types" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+gaia-store = { path = "../../core/store" }
+tempfile = "3"
+
+[lints]
+workspace = true

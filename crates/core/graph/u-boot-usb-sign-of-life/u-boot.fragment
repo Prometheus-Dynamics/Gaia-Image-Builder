@@ -1,0 +1,12 @@
+# Gaia's USB sign of life (a family's `[bootloader] usb_sign_of_life`):
+# U-Boot's console goes to a USB CDC ACM gadget as well as the serial port,
+# from the preboot command on, so a host with no serial cable sees the
+# board reach the bootloader (a new ttyACM) and can read and type on it.
+# The serial port stays: `serial` is U-Boot's own console device, and a
+# gadget that fails to start is left out of the list, not the serial port.
+CONFIG_USB_GADGET=y
+CONFIG_USB_GADGET_DOWNLOAD=y
+CONFIG_USB_FUNCTION_ACM=y
+CONFIG_CONSOLE_MUX=y
+CONFIG_USE_PREBOOT=y
+CONFIG_PREBOOT="setenv stdin serial,usbacm; setenv stdout serial,usbacm; setenv stderr serial,usbacm"

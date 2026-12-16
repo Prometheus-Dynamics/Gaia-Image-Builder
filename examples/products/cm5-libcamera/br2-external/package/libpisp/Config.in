@@ -1,0 +1,11 @@
+config BR2_PACKAGE_LIBPISP
+	bool "libpisp"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on !BR2_STATIC_LIBS
+	select BR2_PACKAGE_JSON_FOR_MODERN_CPP
+	help
+	  A helper library to generate run-time configuration for the
+	  Raspberry Pi ISP (PiSP).
+
+	  https://github.com/raspberrypi/libpisp

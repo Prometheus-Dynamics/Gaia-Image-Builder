@@ -1,0 +1,3 @@
+# udhcpd for S41usb0 (gives the USB host 10.55.0.2).
+CONFIG_UDHCPD=y
+CONFIG_DHCPD_LEASES_FILE="/tmp/udhcpd.leases"

@@ -1,0 +1,35 @@
+[package]
+name = "gaia-flash-image"
+description = "Node: the first-flash .img.xz a board accepts (xz limits checked, optional Ed25519 signature record as a second stream)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+base64 = "=0.23.1"
+blake2 = "=0.11.0"
+daedalus = { workspace = true }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+ed25519-dalek = "=3.0.0"
+gaia-step = { path = "../../core/step" }
+gaia-store = { path = "../../core/store" }
+gaia-types = { path = "../../core/types" }
+lzma-sys = { version = "=0.1.20", features = ["static"] }
+rustix = { version = "1", features = ["fs", "time"] }
+serde_json = "1"
+sha2 = "=0.11.3"
+xz2 = "=0.1.7"
+zeroize = "1"
+
+[dev-dependencies]
+gaia-verdict = { path = "../../test/verdict" }
+gaia-sign = { path = "../sign" }
+tempfile = "3"
+
+[lints]
+workspace = true

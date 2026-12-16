@@ -1,29 +1,9 @@
-# Cargo outputs
 target/
-debug/
-
-# Builder outputs / caches
-.codex
-build/
-out/
-output/
+# Gaia's own content store and work directories, wherever a run puts them.
 .gaia/
-**/build-*/
-**/out-*/
-**/output-*/
-**/.gaia/
-examples/**/seed/*.img
-examples/**/seed/*.tar
-examples/**/seed/*.tar.gz
-examples/**/seed/rootfs/
-examples/**/seed-*-repo/
-examples/**/seed-app-repo/
-
-# Vendored SDK cache (optional/local)
-assets/sdk/offline/
-
-# Rustfmt backups
-**/*.rs.bk
-
-# MSVC debug info
-*.pdb
+**/__pycache__/
+*.py[cod]
+.DS_Store
+.idea/
+.vscode/
+.claude/

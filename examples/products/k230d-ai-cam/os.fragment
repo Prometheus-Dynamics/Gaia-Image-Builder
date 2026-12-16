@@ -1,0 +1,42 @@
+# The K230D's Buildroot options on top of what the board gives: a system with
+# DHCP on eth0 and a root login. The toolchain is not named here: the speed
+# branch's default (Bootlin riscv64) applies, and the first build decides whether
+# it builds the C908 code and the SDK U-Boot. The vendor Xuantie GCC 10 was a host
+# path and waits on a fetchable URL (BR2_TOOLCHAIN_EXTERNAL_URL): coordinator's.
+BR2_riscv=y
+BR2_RISCV_ISA_RVC=y
+BR2_RISCV_ISA_RVV=y
+BR2_TARGET_GENERIC_HOSTNAME="k230d-ai-cam"
+BR2_TARGET_GENERIC_ISSUE="Welcome to the CanMV K230D AI-CAM"
+BR2_SYSTEM_DHCP="eth0"
+BR2_PACKAGE_BUSYBOX=y
+BR2_PACKAGE_DROPBEAR=y
+BR2_TARGET_OPENSBI=y
+BR2_TARGET_OPENSBI_PLAT="generic"
+# The vendor's FW_TEXT_START: fw_jump then jumps to FW_JUMP_ADDR = 0x200000, the
+# kernel address U-Boot loads to (OpenSBI 1.4 generic objects.mk).
+BR2_TARGET_OPENSBI_ADDITIONAL_VARIABLES="FW_TEXT_START=0"
+BR2_TARGET_UBOOT=y
+BR2_PACKAGE_HOST_EROFS_UTILS=y
+# Interim: until the Rust verity lands (another worker); then this line goes.
+# U-Boot's host tools need openssl/engine.h (the junroc config sets CONFIG_FIT_SIGNATURE);
+# Buildroot's host OpenSSL supplies it. This U-Boot config has no binman and builds its own dtc.
+BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
+
+# The kernel Image into the root filesystem's /boot, which the environment's
+# bootcmd loads (ext4load mmc 1:1 /boot/Image). The device tree is the board's.
+BR2_LINUX_KERNEL_INSTALL_TARGET=y
+
+# OpenSBI's fw_jump.bin, installed into the bootloader output (images/) for the
+# board's area. U-Boot's own files there (u-boot-spl.bin, u-boot.bin) need no line
+# here: the board's areas name them, and the build installs what they name. The
+# wrapping is gaia.firmware.k230 (the board's wrap keys), not a post-image script.
+BR2_TARGET_OPENSBI_INSTALL_JUMP_IMG=y
+
+# The config starts from Buildroot's allnoconfig, so the console login is named
+# here: root's login and a getty on the debug UART (UART0, ttyS0, 115200).
+BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW=y
+BR2_TARGET_ENABLE_ROOT_LOGIN=y
+BR2_TARGET_GENERIC_GETTY=y
+BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
+BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y

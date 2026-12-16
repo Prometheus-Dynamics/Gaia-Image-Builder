@@ -1,0 +1,138 @@
+Build u-boot-rockchip.bin from source for RV1126B (v2 IDB + FIT).
+
+- tools/rkcommon.c: add rv1126b (110F, v2 IDB, 60 KiB TPL SRAM from
+  CONFIG_TPL_MAX_SIZE, SPL load address 0x4FE00000 from RV1126BMINIALL.ini
+  and CONFIG_SPL_TEXT_BASE), use exact strcmp so rv1126b does not match
+  rv1126, and apply loader_address_infos to 2-image v2 headers.
+- arch/arm/mach-rockchip/decode_bl31.py: honor the BL31 environment variable.
+- arch/arm/mach-rockchip/fit_{args,nodes}.sh: omit OP-TEE when tee.bin is
+  absent (and avoid calling bc).
+- Makefile: build idbloader.img + u-boot.itb into u-boot-rockchip.bin at
+  sector 64 with u-boot.itb placed at CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR.
+
+diff --git a/Makefile b/Makefile
+index 2e0fd9b..c83ee34 100644
+--- a/Makefile
++++ b/Makefile
+@@ -827,6 +827,8 @@ ifneq ($(CONFIG_BUILD_TARGET),)
+ ALL-y += $(CONFIG_BUILD_TARGET:"%"=%)
+ endif
+ 
++ALL-$(CONFIG_ROCKCHIP_RV1126B) += u-boot-rockchip.bin
++
+ LDFLAGS_u-boot += $(LDFLAGS_FINAL)
+ 
+ # Avoid 'Not enough room for program headers' error on binutils 2.28 onwards.
+@@ -1056,9 +1058,18 @@ u-boot-dtb.img u-boot.img u-boot.kwb u-boot.pbl u-boot-ivt.img: \
+ 		$(if $(CONFIG_SPL_LOAD_FIT),u-boot-nodtb.bin dts/dt.dtb,u-boot.bin) FORCE
+ 	$(call if_changed,mkimage)
+ 
+-u-boot.itb: u-boot-nodtb.bin dts/dt.dtb $(U_BOOT_ITS) FORCE
++u-boot.itb: u-boot-nodtb.bin dts/dt.dtb u-boot.dtb $(U_BOOT_ITS) FORCE
+ 	$(call if_changed,mkfitimage)
+ 
++ifdef CONFIG_ROCKCHIP_RV1126B
++idbloader.img: spl/u-boot-spl.bin tools FORCE
++	$(Q)$(objtree)/tools/mkimage -n rv1126b -T rksd -d $(ROCKCHIP_TPL):spl/u-boot-spl.bin $@
++
++u-boot-rockchip.bin: idbloader.img u-boot.itb FORCE
++	$(Q)cp idbloader.img $@
++	$(Q)dd if=u-boot.itb of=$@ bs=512 seek=$$(( $(CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR) - 64 )) conv=notrunc status=none
++endif
++
+ u-boot-spl.kwb: u-boot.img spl/u-boot-spl.bin FORCE
+ 	$(call if_changed,mkimage)
+ 
+diff --git a/arch/arm/mach-rockchip/decode_bl31.py b/arch/arm/mach-rockchip/decode_bl31.py
+index c0db739..a94d7fe 100644
+--- a/arch/arm/mach-rockchip/decode_bl31.py
++++ b/arch/arm/mach-rockchip/decode_bl31.py
+@@ -41,7 +41,7 @@ def generate_atf_binary(bl31_file_name):
+             atf.write(data)
+ 
+ def main():
+-    bl31_elf="./bl31.elf"
++    bl31_elf = os.environ.get("BL31") or "./bl31.elf"
+     generate_atf_binary(bl31_elf);
+ 
+ if __name__ == "__main__":
+diff --git a/arch/arm/mach-rockchip/fit_args.sh b/arch/arm/mach-rockchip/fit_args.sh
+index 80a3a85..57eaca2 100644
+--- a/arch/arm/mach-rockchip/fit_args.sh
++++ b/arch/arm/mach-rockchip/fit_args.sh
+@@ -40,9 +40,11 @@ function help()
+ DRAM_BASE=`sed -n "/CONFIG_SYS_SDRAM_BASE=/s/CONFIG_SYS_SDRAM_BASE=//p" ${srctree}/include/autoconf.mk|tr -d '\r'`
+ 
+ if [ $# -eq 1 ]; then
+-	# default
+-	TEE_OFFSET=0x08400000
+-	TEE_LOAD_ADDR="0x"$(echo "obase=16;$((DRAM_BASE+TEE_OFFSET))"|bc)
++	# default: include OP-TEE only when tee.bin is present
++	if [ -f "${srctree}/tee.bin" ]; then
++		TEE_OFFSET=0x08400000
++		TEE_LOAD_ADDR=$(printf "0x%x" $((DRAM_BASE+TEE_OFFSET)))
++	fi
+ else
+ 	# args
+ 	while [ $# -gt 0 ]; do
+diff --git a/arch/arm/mach-rockchip/fit_nodes.sh b/arch/arm/mach-rockchip/fit_nodes.sh
+index 8d5bd5e..8770d5d 100644
+--- a/arch/arm/mach-rockchip/fit_nodes.sh
++++ b/arch/arm/mach-rockchip/fit_nodes.sh
+@@ -174,7 +174,7 @@ function gen_bl31_node()
+ 
+ function gen_bl32_node()
+ {
+-	if [ -z ${TEE_LOAD_ADDR} ]; then
++	if [ -z ${TEE_LOAD_ADDR} ] || [ ! -f "${srctree}/tee.bin" ]; then
+ 		return
+ 	fi
+ 
+diff --git a/tools/rkcommon.c b/tools/rkcommon.c
+index 3f8ba1c..4aed981 100644
+--- a/tools/rkcommon.c
++++ b/tools/rkcommon.c
+@@ -129,6 +129,7 @@ struct loader_address_info {
+ 
+ static struct loader_address_info loader_address_infos[] = {
+ 	{ "rk3576", {0x3FFC0000, 0x3FF81000, 0xFFFFFFFF, 0xFFFFFFFF}},
++	{ "rv1126b", {0xFFFFFFFF, 0x4FE00000, 0xFFFFFFFF, 0xFFFFFFFF}},
+ };
+ 
+ static struct spl_info spl_infos[] = {
+@@ -156,6 +157,7 @@ static struct spl_info spl_infos[] = {
+ 	{ "rk3506", "RK35", 0x40000 - 0x1000, false, RK_HEADER_V2 , 2048 },
+ 	{ "rv1103b", "110E", 0x40000 - 0x1000, false, RK_HEADER_V2 , 2048 },
+ 	{ "rv1106", "110C", 0x28000 - 0x1000, false, RK_HEADER_V2 , 2048 },
++	{ "rv1126b", "110F", 0x10000 - 0x1000, false, RK_HEADER_V2 , 2048 },
+ };
+ 
+ /**
+@@ -191,7 +193,7 @@ static struct spl_info *rkcommon_get_spl_info(char *imagename)
+ 		return NULL;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(spl_infos); i++)
+-		if (!strncmp(imagename, spl_infos[i].imagename, 6))
++		if (!strcmp(imagename, spl_infos[i].imagename))
+ 			return spl_infos + i;
+ 
+ 	return NULL;
+@@ -205,7 +207,7 @@ static struct loader_address_info *rkcommon_get_loader_address_info(char *imagen
+ 		return NULL;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(loader_address_infos); i++)
+-		if (!strncmp(imagename, loader_address_infos[i].imagename, 6))
++		if (!strcmp(imagename, loader_address_infos[i].imagename))
+ 			return loader_address_infos + i;
+ 
+ 	return NULL;
+@@ -402,8 +404,7 @@ static void rkcommon_set_header0_v2(void *buf, struct image_tool_params *params)
+ 
+ 	hdr->size_and_nimage = cpu_to_le32((nimage << 16) + 384);
+ 
+-	if (nimage > 2)
+-		address_info = rkcommon_get_loader_address_info(params->imagename);
++	address_info = rkcommon_get_loader_address_info(params->imagename);
+ 
+ 	for (i = 0; i < nimage; i++) {
+ 		image_sector_count = image_size_array[i] / RK_BLK_SIZE;

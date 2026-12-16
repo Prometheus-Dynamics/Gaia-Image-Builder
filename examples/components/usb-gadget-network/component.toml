@@ -1,0 +1,23 @@
+# A USB network gadget (CDC NCM, made through configfs: the kernel needs
+# CONFIG_USB_CONFIGFS_NCM=y) with usb0 at 10.55.0.1/24, and a DHCP server
+# that gives the host 10.55.0.2. Its Ethernet addresses are derived from the
+# board's id and serial number, so they are the same on every boot. The id
+# is the image's to install, as the one line of /etc/usb-gadget.family;
+# without it the addresses are random, as the script says at boot.
+#
+# For bring-up images only, and never beside a gadget a daemon manages: it
+# presents 1d6b:0103 with bcdDevice 0x0b00, apart from a managed gadget's
+# 1d6b:0104 and 0x0100 to 0x0aff, for the reason its script gives.
+# Untested on board.
+version = 1
+name = "usb-gadget-network"
+
+[[install]]
+from = { file = "files/S41usb0" }
+to = "/etc/init.d/S41usb0"
+mode = "0755"
+
+[[install]]
+from = { file = "files/udhcpd.usb0.conf" }
+to = "/etc/udhcpd.usb0.conf"
+mode = "0644"

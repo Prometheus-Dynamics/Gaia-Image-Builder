@@ -1,0 +1,26 @@
+# BPI-CanMV-K230D-Zero (bench product). Builds (2026-11-21, mainline 7.3.3
+# with LLVM, Buildroot 2026.08). The U-Boot environment is the board's
+# (assets/u-boot-env.txt): OpenSBI from the raw area, the kernel and this
+# board's device tree from /boot on partition 1. The SPL, U-Boot and OpenSBI
+# wraps are the family's, as for the AI-CAM. SD card only. Untested on board.
+version = 1
+name = "k230d-zero"
+
+[sources.buildroot]
+git = "https://gitlab.com/buildroot.org/buildroot.git"
+ref = "2026.08"
+
+[components]
+usb-gadget-network = "../../components/usb-gadget-network/component.toml"
+
+[[images]]
+name = "k230d-zero"
+board = "../../boards/k230d-zero/board.toml"
+components = ["usb-gadget-network"]
+os = { provider = "buildroot", source = "buildroot", fragments = ["os.fragment"] }
+recipe = "sd-image"
+budget = "1G"
+
+[images.settings]
+id = "k230d-zero"
+root_bootable = false

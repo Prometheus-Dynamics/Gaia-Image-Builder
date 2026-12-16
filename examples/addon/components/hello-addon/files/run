@@ -1,0 +1,2 @@
+#!/bin/sh
+exec echo "hello from $(cat "$(dirname "$0")/config/hello.conf")"

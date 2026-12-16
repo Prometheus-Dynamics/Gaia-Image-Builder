@@ -1,88 +1,24 @@
-# Gaia Image Builder
+# Gaia
 
-Gaia Image Builder is a Rust workspace for composing OS images from typed TOML build definitions.
+Gaia builds what a device needs in order to run: OS images, slots, recovery and flasher images,
+packages for other installers, and MCU firmware (merged images, OTA bundles, fleet releases). It
+builds them from descriptions of a board, its components and a product, with every source pinned
+in one lock. Each build step is a node run by
+[Daedalus](https://github.com/Prometheus-Dynamics/Daedalus).
 
-Current Gaia is organized around canonical build domains:
-- `sources`
-- `artifacts`
-- `install`
-- `stage`
-- `image`
-- `checkpoints`
-- `clean`
-- `reporting`
-- `policy`
+`dev` is the live branch.
 
-The rewrite is no longer the old `buildroot` / `program` / `stage` bucket model. Legacy config compatibility was explicitly revoked. If you have an older Gaia tree, migrate it to the new typed config model described in [docs/migration-from-legacy.md](docs/migration-from-legacy.md).
+- [`docs/design.md`](docs/design.md): the design.
+- [`docs/guide/`](docs/guide/README.md): a first image, the lock, the commands, the descriptions,
+  recipes and nodes.
+- [`examples/`](examples): boards, components and products to start from.
+- [`recipes/`](recipes): the general layouts a product's image names.
+- [`AGENTS.md`](AGENTS.md): how work lands here, and the rules.
 
-## Install
+Gaia owns the builder and the general recipes. The descriptions of the shipped devices live in
+HeliOS, under `devices/` (boards, families, components, products) and `boards/` (MCU firmware
+sources); Gaia reads them.
 
-Install directly from Git:
+## Licence
 
-```bash
-cargo install --git https://github.com/Prometheus-Dynamics/Gaia-Image-Builder gaia
-```
-
-Or install from a local checkout or source archive:
-
-```bash
-cargo install --path crates/core/gaia
-```
-
-For local installation, download and extract the repository source archive or
-use an existing checkout, open a shell in the `Gaia-Image-Builder` directory,
-then run the local command above.
-
-## Commands
-
-```bash
-# show the installed Gaia version
-gaia --version
-
-# resolve the final typed build
-cargo run -q -p gaia -- resolve examples/default-workspace/configs/default.toml
-
-# validate it
-cargo run -q -p gaia -- validate examples/default-workspace/configs/default.toml
-
-# inspect the execution plan
-cargo run -q -p gaia -- plan examples/default-workspace/configs/default.toml
-
-# remove build/output directories without running a build
-cargo run -q -p gaia -- clean examples/default-workspace/configs/default.toml --target all
-
-# use the interactive terminal UI
-cargo run -q -p gaia -- tui examples/default-workspace/configs/default.toml
-
-# execute it
-cargo run -q -p gaia -- run examples/default-workspace/configs/default.toml
-```
-
-Supported CLI modifiers:
-- `--preset <name>`
-- `--env-file <path>`
-- `--env KEY=VALUE`
-- `--set key=value`
-
-## Where To Start
-
-- [docs/README.md](docs/README.md): documentation index
-- [docs/configuration.md](docs/configuration.md): the build file, one page per part
-- [docs/reference/config-keys.md](docs/reference/config-keys.md): every table and key, generated
-- [docs/cli.md](docs/cli.md): command-line behavior
-- [docs/execution.md](docs/execution.md): planning, execution, rollback, cancellation, reuse
-- [docs/ci.md](docs/ci.md): the GitHub Action and running Gaia on CI runners
-- [docs/providers.md](docs/providers.md): source, artifact, and image providers
-- [docs/reporting-and-state.md](docs/reporting-and-state.md): reports, runtime state, provider state, reuse state
-- [docs/migration-from-legacy.md](docs/migration-from-legacy.md): how to translate old Gaia configs
-- [docs/future-features.md](docs/future-features.md): planned work, such as storage-backed checkpoints
-- [examples/README.md](examples/README.md): commented template configs
-
-## Repository Reality
-
-This repo now contains:
-- active rewrite crates under `crates/`
-- a default workspace fixture under `examples/default-workspace/`
-- `examples/templates/` for user-facing config templates
-
-Planned work is tracked in [docs/future-features.md](docs/future-features.md).
+GPL-2.0-or-later; see [`LICENSE`](LICENSE). Third-party and vendored files keep their own licence.

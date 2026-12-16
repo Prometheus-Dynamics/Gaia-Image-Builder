@@ -1,97 +1,47 @@
 [workspace]
-members = [
-  "crates/core/gaia",
-  "crates/core/app",
-  "crates/core/config",
-  "crates/core/process",
-  "crates/core/spec",
-  "crates/core/validate",
-  "crates/core/plan",
-  "crates/core/exec",
-  "crates/core/report",
-  "crates/core/testkit",
-  "crates/providers/source/source-providers",
-  "crates/providers/default-providers",
-  "crates/providers/artifact/artifact-providers",
-  "crates/providers/artifact/artifact-provider-rust",
-  "crates/providers/artifact/artifact-provider-java",
-  "crates/providers/artifact/artifact-provider-node",
-  "crates/providers/artifact/artifact-provider-python",
-  "crates/providers/artifact/artifact-provider-go",
-  "crates/providers/image/image-providers",
-  "crates/providers/image/image-provider-buildroot",
-  "crates/providers/image/image-provider-starting-point",
-]
-default-members = ["crates/core/gaia"]
+# Every directory directly inside a crates/<folder>/ is a crate. Adding a crate
+# never edits this file.
+members = ["crates/*/*"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "2.0.1-dev"
-license = "MIT OR Apache-2.0"
+version = "3.0.0"
+license = "GPL-2.0-or-later"
+rust-version = "1.100.1"
 repository = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder"
-homepage = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder"
-rust-version = "1.99"
 
 [workspace.dependencies]
-gaia = { path = "crates/core/gaia", version = "2.0.1-dev" }
-gaia-app = { path = "crates/core/app", version = "2.0.1-dev" }
-gaia-config = { path = "crates/core/config", version = "2.0.1-dev" }
-gaia-process = { path = "crates/core/process", version = "2.0.1-dev" }
-gaia-spec = { path = "crates/core/spec", version = "2.0.1-dev" }
-gaia-validate = { path = "crates/core/validate", version = "2.0.1-dev" }
-gaia-plan = { path = "crates/core/plan", version = "2.0.1-dev" }
-gaia-exec = { path = "crates/core/exec", version = "2.0.1-dev" }
-gaia-report = { path = "crates/core/report", version = "2.0.1-dev" }
-# Dev-only and never published: no version, so `cargo package` drops it.
-gaia-testkit = { path = "crates/core/testkit" }
-gaia-source-providers = { path = "crates/providers/source/source-providers", version = "2.0.1-dev" }
-gaia-default-providers = { path = "crates/providers/default-providers", version = "2.0.1-dev" }
-gaia-artifact-providers = { path = "crates/providers/artifact/artifact-providers", version = "2.0.1-dev" }
-gaia-image-providers = { path = "crates/providers/image/image-providers", version = "2.0.1-dev" }
-gaia-artifact-provider-rust = { path = "crates/providers/artifact/artifact-provider-rust", version = "2.0.1-dev" }
-gaia-artifact-provider-java = { path = "crates/providers/artifact/artifact-provider-java", version = "2.0.1-dev" }
-gaia-artifact-provider-node = { path = "crates/providers/artifact/artifact-provider-node", version = "2.0.1-dev" }
-gaia-artifact-provider-python = { path = "crates/providers/artifact/artifact-provider-python", version = "2.0.1-dev" }
-gaia-artifact-provider-go = { path = "crates/providers/artifact/artifact-provider-go", version = "2.0.1-dev" }
-gaia-image-provider-buildroot = { path = "crates/providers/image/image-provider-buildroot", version = "2.0.1-dev" }
-gaia-image-provider-starting-point = { path = "crates/providers/image/image-provider-starting-point", version = "2.0.1-dev" }
-crossterm = "0.29"
-libc = "0.2"
-memchr = "2"
-ratatui = "0.30"
-serde = { version = "1", features = ["derive"] }
-semver = "1"
-serde_json = "1"
-sha2 = "0.11.0"
-tempfile = "3"
-toml = "1.1.6"
-toml_parser = "1.1.3"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
+# Daedalus `3.0.0`, locked by commit. Moving the lock is its own PR.
+daedalus = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8", features = ["std", "threads"] }
 
 [workspace.lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-unused_lifetimes = "deny"
-unused_attributes = "deny"
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
-unimplemented = "deny"
-
-[profile.release]
-# Gaia is a single binary; LTO, one codegen unit and stripped symbols keep it
-# small. `panic` stays "unwind": `gaia-app` converts command panics into a
-# failed outcome with catch_unwind, which "abort" would turn into a crash.
-lto = "thin"
-codegen-units = 1
-strip = "symbols"
+unwrap_used = "warn"
 
 [profile.dev]
-# Line tables keep panics and backtraces readable at a fraction of full
-# debuginfo: a test build's target dir drops from ~19 GB and links faster.
+# Line tables keep file:line in backtraces and panics; full debug info more
+# than doubled the target dir (6.9 GB against 3.0 GB) with no build or test time to show for it.
 debug = "line-tables-only"
 
-[profile.dev.package."*"]
-debug = false
+# The xz library is C that lzma-sys builds; unoptimized, the flash step's
+# tests spent minutes in it. Its bytes do not depend on the optimization.
+[profile.dev.package.lzma-sys]
+opt-level = 3
+
+# The store hashes every file it takes in (sha256). Unoptimized, putting a
+# Rust toolchain (744 MB) into a test's store took 52 s against 1.8 s for the
+# cargo build that used it. The digests do not depend on the optimization.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"

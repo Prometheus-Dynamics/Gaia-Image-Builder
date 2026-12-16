@@ -1,144 +1,163 @@
-# TODO
+# Gaia `dev`: open work and the record
 
-Open work, checked against the code on 2026-11-01. Every open item says what it
-is, why, when it is done and what blocks it. Finished items are in "Done" with
-their commits.
+Work lands on `dev` straight from a local pass (`AGENTS.md`). Gaia owns the builder and the
+general recipes; the device descriptions are in HeliOS `devices/` and the MCU firmware sources in
+HeliOS `boards/`. Rows about one shipped image (its sizes, its board-side proofs) are that
+image's, in HeliOS, not rows here.
 
-Board work gets tested on boards before anything ships, unless the user says
-otherwise. "Written" below means built and checked on the host, not booted.
+## Open, in working order
 
-## Boards: test what is written
+1. [x] Daedalus pin: at `7d1cf8ab` (was `0bca3c82`). No source change was needed.
+2. [x] A web UI's static files as a component: an `[[install]]` entry that names a directory
+   installs it whole (6917e8a6); the build itself is `builder = "make"` with a `[prefetch]`,
+   which needed nothing new.
+3. [x] B2 env check on a real build: `zero-3e-demo`'s U-Boot built from source (RK3566, the
+   rk35xx fragment) carries `ENV_IS_IN_MMC`, two 64K copies, `PARTITION_TYPE_GUID` and
+   `ENV_MMC_USE_DT`; through the disk step on the ZERO 3E layout it is accepted, and with the
+   fallback turned back on it is refused naming both raw offsets (over the loader at 0x8000 and
+   over the partition table). `a_real_rk35xx_u_boot_keeps_its_environment_in_its_partition`
+   reruns it on any built U-Boot (`GAIA_UBOOT_BUILD`). Untested on board.
+4. [ ] G4 Cubie A7A, A7S and A7Z: blocked on the device files (HeliOS `devices/families/sun60i`):
+   the A7S kernel is 43,538,944 B over the 33,554,432 B bay (needs the `UBOOT_FORMAT_CUSTOM`
+   lines in the fragment), and an A7A/A7Z Makefile hunk fails at fuzz 0.
+5. [ ] H3 lock and hand-over: waits on the user's word.
 
-- **Boot the board examples**
-  - What: boot each image in `examples/boards/` on its board: ROCK 5C, ROCK 4D, Luckfox Pico Pro, BPI-CanMV-K230D-Zero, and the CM4 and Pi 5 cast receivers. Read the RK3576 maskrom USB product id with `lsusb` on the ROCK 4D.
-  - Why: all of them build and pass `image check` on the host, but none has booted.
-  - Done when: each boots from its image, and `examples/boards/README.md` says so.
-  - Blocked by: each of those boards on a bench, with a serial console.
-- **Luckfox NAND slots on a board**
-  - What: the checks in `examples/boards/README.md#nand-slots`: `mtd list` names `spi-nand0`; a trial of each slot, killed in Linux, returns to the committed slot; `/data` formats and mounts on first boot; `/dev/watchdog` appears; an uncommitted trial resets at about 600 s plus the watchdog timeout, and a commit stands the watchdog down; `/proc/cpuinfo` has a non-zero `Serial`; `atlas ls` finds the board.
-  - Why: the slot contract (942746b), the watchdog, `/data` and slot bundle (720c211) and Atlas's device package (17c20df) were written from the SDK's source. The `spi-nand0` name is the riskiest assumption, and if it is wrong a trial cannot fall back by itself. The fix from `rk-nand` to `spi-nand0` in `mtdparts` is also unproven on a board.
-  - Done when: every check passes on a Luckfox Pico Pro.
-  - Blocked by: a Luckfox Pico Pro on a bench, with a serial console.
-- **UBI image on real SPI-NAND**
-  - What: attach the image on a board, with no VID offset given.
-  - Why: the kernel attached it on nandsim (44fc94b, kernel 7.2), but nandsim has 512-byte sub-pages and was given offset 2048. That a board needs no offset comes from reading the vendor driver.
-  - Done when: a Luckfox Pico Pro attaches `ubi.img` at boot with its three volumes.
-  - Blocked by: a Luckfox Pico Pro on a bench. Tested together with the slots above.
-- **CM5 on-device checks**
-  - What: confirm that the `ov9782` and `raze-fan` boot overlays load, once Atlas has fixed their install path (the 2026-10-23 PV camera incident). If Atlas adopts EROFS 1 MiB pclusters (LZMA level 6, 47.2 to 44.2 MB), measure boot time and first-use reads.
-  - Why: both change the boot path and cannot be checked off-device.
-  - Done when: the overlays load on a CM5, and the pcluster numbers are measured if Atlas adopts them.
-  - Blocked by: the CM5, away since 2026-10-20.
+Board checks owed (each needs a board slot from the coordinator; flashing goes through Atlas):
 
-## Boards: images and support
+- [ ] USB sign of life on the ZERO 3E. The example board sets `usb_sign_of_life = true`
+  (`examples/boards/zero-3e/board.toml`); off-board, the U-Boot built with it carries `usbacm`
+  and the preboot line. See on the board: (1) boot with no USB host attached: boot time as
+  without the option, no wait; (2) a host that opens the ttyACM and never reads: the boot goes on
+  (at most one 100 ms wait); (3) the gadget gone when Linux's gadget comes up: the host sees
+  U-Boot's ttyACM disconnect before the kernel's USB gadget enumerates.
+- [ ] Luckfox Aura loader from source. `luckfox-aura-bench` builds `u-boot-rockchip.bin` from
+  source (v2 IDB `110F`, SPL at `0x4FE00000`, `u-boot.itb` at sector `0x4000`) and packs a
+  complete GPT SD disk image. The steps are in `examples/boards/luckfox-aura/README.md`, "What
+  the first bench run confirms".
+- [ ] G6 K230D Zero and AI-CAM on hardware: both reach login in QEMU; the board run also needs
+  the NAND and strap facts.
+- [ ] `cm5-libcamera` RAM boot on a CM5 (Styx's H6 runs on it).
 
-- **Remote install on the Luckfox**
-  - What: a way for Atlas to start `atlas-ubi nand-slot install` on the board. The image has no SSH, Orion or USB console, and `board-lite` is read-only.
-  - Why: without it, an update can only be started by hand on the serial console.
-  - Done when: Atlas installs and commits a slot from another machine.
-  - Blocked by: the user's security decision, which Atlas has taken to the user. Atlas then supplies the layer; a USB gadget may also need kernel or device-tree changes here.
-- **G8: NAND layouts other than the Luckfox**
-  - What: Rockchip's SPI-NAND idblock layout for the L variants, and the K230 NAND image layout. Gaia has no code for either: the Luckfox uses the idblock its vendor SDK's `make.sh` builds.
-  - Why: the K230D boards and the Rockchip L variants boot from SPI-NAND.
-  - Done when: each layout is built with byte-level tests against the vendor SDK's format, and boots on its board.
-  - Blocked by: nothing for the formats (the K230 SDK and rkbin are fetched). The board for the boot.
-- **G6: per-board size budget**
-  - What: a whole-device budget for disk images (eMMC/SD), so a disk larger than the board's part fails and names the smallest size it needs, and the smallest-flash number for each board.
-  - Why: two slots plus data has to fit the cheapest flash. Raw NAND is covered: `flash_size` fails the build when the volumes do not fit, and UBI builds report `minimum_flash_bytes` (1a81221). A disk image only fails when an image is larger than its partition.
-  - Done when: a current real HeliOS and PV build pass and an oversized one fails, and the numbers go to the PCB session.
-  - Blocked by: nothing. The board examples supply the configs; the check has to run on real HeliOS and PV builds before it can fail a build.
-- **G10: CPU profiles on real builds**
-  - What: build HeliOS's backend with the CM5 profile, and report each board's flags and any crate that breaks to HeliOS.
-  - Why: the profiles work in tests (1966f26) and the four board examples set them, but HeliOS's `dev` has no `[cpu]` table, so its aarch64 builds still target generic armv8-a.
-  - Done when: HeliOS's backend builds with `cortex-a76`, and the report is sent.
-  - Blocked by: HeliOS adding `[cpu] profile = "cortex-a76"` to its CM5 build, or trying it with one here.
-- **G7: board examples left**
-  - What: examples for the RK3566 and RK3562, a K230 SPI-NAND layout (the Zero only has a TF slot), and running the board examples in the gate.
-  - Why: each chip needs a full config to build from. The gate does not read `examples/boards/` or `examples/sim-x86_64` today, so a config change can break them unnoticed.
-  - Done when: each example builds where its sources are present, and every board example validates and plans in `scripts/ci.sh`.
-  - Blocked by: nothing.
-- **Noisy firmware warnings**
-  - What: fewer `asks for firmware` lines from `image check`, for example one summary per image with the list in the report.
-  - Why: the ROCK 5C build printed 832 such lines, which bury warnings that matter. The Luckfox prints two, for `cfg80211`'s `regulatory.db`.
-  - Done when: a ROCK 5C build prints a short summary, and the whole list is still in its report.
-  - Blocked by: nothing.
-- **K230D BSP (HVS_U01, HVS_I02)**
-  - What: Canaan's Linux-only SDK with Linux on the big C908 (CPU1, the only core with RVV), vendor U-Boot and OpenSBI, and SPI-NAND boot. Size the media memory reservation from Styx's estimate of 20–25 MB.
-  - Why: the smart USB camera and the Inferno host.
-  - Done when: a board boots slot A, falls back from a bad slot B, and `grep isa /proc/cpuinfo` shows `v`.
-  - Blocked by: the boards (PCB).
-- **Rockchip BSP: RK3588S/RK3582 (HVS_MH01) and RK3576 (HVS_MM01)**
-  - What: Rockchip's vendor 6.1 kernel with rkisp, rkcif, RGA, MPP (rkvenc) and RKNN, but no rkaiq and no librga. Boot chain: mainline U-Boot, TF-A and the rkbin DDR blob. GPU: libmali with Vulkan (Daedalus). eMMC (E) and SPI-NAND (L) variants. The ROCK examples build a mainline kernel (6.19), so the vendor kernel is fetched but not built by any example yet.
-  - rkbin licence (checked 2026-10-30 at rkbin 3e288fe): Rockchip grants a non-exclusive licence to use, copy and distribute. It forbids decompiling or reverse engineering, and the copyright notices must stay. Ship rkbin's `LICENSE` in the image's licence directory and in each export; the ROCK examples do not do this yet. DDR blobs for RK3588, RK3576, RK3566 and RK3562 are in `bin/rk35`.
-  - Why: the CM5-format camera modules.
-  - Done when: each module boots A/B from both storage variants, and Styx and Daedalus see their devices.
-  - Blocked by: the boards.
-- **Mainline RK3588S track**
-  - What: a second kernel option for the RK3588S, with capture working.
-  - Why: it is needed once rkisp2 and rkvenc are upstream. The ROCK 5C example already builds mainline, without them.
-  - Done when: the module boots mainline with capture working.
-  - Blocked by: rkisp2 and rkvenc landing upstream, and a board.
-- **Flame BSP (RV1106G2, HVS_F02)**
-  - What: an RV1106 vendor BSP (armv7) with SPI-NAND boot and the same support as the other targets: EROFS and verity slots, layers, env sets and size reporting. The Luckfox Pico Pro example is the same chip family and builds from the RV1106 SDK, but its root is squashfs without verity: the SDK's kernel config has `CONFIG_EROFS_FS` off and no `CONFIG_DM_VERITY`.
-  - Why: Flame.
-  - Done when: it boots A/B with EROFS and verity slots.
-  - Blocked by: the kernel options, which can be written now; the board for the boot.
-- **Low-cost tier: RK3566 and RK3562 (HVS_ML01)**
-  - What: both chips (the user said "make both"). The vendor 6.1 BSP and boot chain are shared with the other Rockchip modules. RK3562 boards use 256–512 MB DDR3L, and 16-bit DDR3 boot on the RK3562 is unproven.
-  - Device tree inputs (from the PCB session; more pin changes may follow): in `HW-Helios-Platform`, the J1 GPIO map is in `projects/HVS_ML01_DEV01/README.md` ("Software / device tree: J1 GPIO map"). The CM5-header SPI0 (J1 GPIO7–11) uses the RK3562 SPI0 **M1** pin group, not M0. The DDR3L DQ swaps are in `projects/HVS_ML01_DEV01/docs/DDR-MATCHING.md` section 18. Read both again when writing the board's DTS, not this copy.
-  - Why: the low-cost module tier.
-  - Done when: each chip's module boots A/B from SPI-NAND and from eMMC.
-  - Blocked by: the boards.
+Parked: dev LTO override; shared host stage (design accepted, no code); `.ipk` plan; kernel Rust
+(mechanism done); SPL check hook; Cubie A7A/A7Z dts as patches; F14 Android boot image (until a
+product needs `fastboot boot`: an RK35xx flasher would).
 
-## Release mechanics
+## M. MCU firmware (done)
 
-- **Changelog, version and tag**
-  - What: move `[Unreleased]` to a version, set the workspace version (now `2.0.1-dev`), tag it, and create the GitHub release. The next one is a major version, because config v3 changes the build-file format.
-  - Why: HeliOS, PV and Atlas pin a released Gaia.
-  - Done when: `cargo package --workspace` and the gate pass at that version, the tag and release exist, and the three projects pin it.
-  - Blocked by: the user, who alone decides releases.
+- [x] `gaia.firmware.espflash` and the `esp-flash`, `esp-flash-prebuilt` recipes: a merged ESP
+  image from a built or prebuilt ELF, with ELF checks and flash/RAM budgets (`gaia.size.elf`).
+- [x] `[target].triple` on a board and the plain `linker`, `icf`, `strip` knobs on
+  `gaia.build.rust`, for `no_std` builds.
+- [x] `mcu-firmware`, `mcu-firmware-prebuilt`: `.bin`, `.hex` and `.uf2` with no external tool.
+- [x] OTA: `ota-bundle*` recipes, `esp-flash-ota-prebuilt` (fdff9ef4) and `esp-flash-ota` for a source build, delta and verify-chain nodes.
+- [x] `esp-flash-ota-web` (37a67651): the web UI in a flash partition of its own (`gaia.web-partition`), the product's partition table, the OTA bundle over the firmware slot alone, and a report of firmware, UI and total against the flash.
+- [x] Fleets: `firmware-fleet` (with the flash manifest, fdff9ef4), `-signed`, `-ci`, `-release`,
+  `-full`; `cargo-sbom`; `clip-bundle` (fdff9ef4); `firmware-composed-device`,
+  `firmware-mcu-factory-ota`.
+- [x] Release reports: the fleet policy, the 55 MCU policy gates and the HTML release report.
 
-## Pinned for later
+## A. Proof
 
-The user pinned these on 2026-10-30.
+Three real steps as Daedalus nodes, in parallel, with a forced failure and a retry. If this does not hold, the plan changes here.
 
-- **Signing proof (minisign and cosign)**
-  - What: sign and verify an export with real minisign and cosign in the gate.
-  - Why: the signing paths are tested only against Gaia's own reading of the formats. Neither tool is installed, and neither `scripts/ci.sh` nor GitHub CI uses them.
-  - Done when: `scripts/ci.sh` and GitHub CI sign and verify with both tools, and skip with a visible line when a tool is missing.
-  - Blocked by: the user, who approved this through HeliOS on 2026-11-01. Gaia's session still needs: `sudo dnf install minisign` run by the user (0.12-3.fc44 is in the Nobara repo), and the user's yes in Gaia's chat to a source for cosign, which dnf does not have (proposed: the Sigstore release binary with its checksum verified).
-- **Registry backend**
-  - What: the registry cache pushed to a real registry. The push and pull code passes its round trip against a fake registry in `crates/core/process/src/registry/tests.rs`.
-  - Why: CI and boards share built layers.
-  - Done when: a push and pull round trip runs against GHCR.
-  - Blocked by: the user, who said yes to GHCR through HeliOS on 2026-11-01. Still needed: the account or organization that owns the packages, a token with `write:packages` for the checkpoint's `token`, and the user's yes in Gaia's chat to the first real push.
-- **`gaia run` image job on the self-hosted runner**
-  - What: the image job of HeliOS's `.github/workflows/gaia-builds.yml` (814e4893). The workflow's validate jobs already pass on GitHub's hosted runners, and Gaia's own `Gaia action` workflow builds `imported-rootfs-minimal` on them (last green on 17c20df), so only HeliOS's image job needs the runner.
-  - Why: real image builds per change, not just unit tests.
-  - Done when: a `workflow_dispatch` run of that workflow goes green with an image. None has run yet.
-  - Blocked by: the user, on `Prometheus-Dynamics/HeliOS`, which has no runners or secrets today, following HeliOS's `docs/ci/gaia-builds.md`: register a runner labelled `gaia` (admin rights, about 100 GB free), add the `EIDOS_READ_TOKEN` secret with `gh secret set EIDOS_READ_TOKEN --repo Prometheus-Dynamics/HeliOS`, and set the fork-PR policy.
-- **Atlas's signing key**
-  - What: the key Atlas signs updates with, and where it lives.
-  - Why: signed updates on boards.
-  - Done when: Atlas verifies a Gaia-signed export on a board.
-  - Blocked by: the user's choice of key and where it lives, the signing proof above, and a board.
+- [x] [A1](docs/prs/A1.md) The step kit (wave 1; needs nothing) — done 08a057d9 (#2, 2026-11-11)
+- [x] [A2](docs/prs/A2.md) Proof: fetch, build, pack (wave 2; needs A1, B1) — done ee52e2b2 (#4, 2026-11-11)
+- [x] [A3](docs/prs/A3.md) Proof: the second run skips (wave 3; needs A2) — done 0b3b4287 (#6, 2026-11-11)
 
-## Backlog
+## B. Model
 
-Cut and staying cut: emulated QEMU boot, TUI cleanup, deb packaging niceties.
+The content store, the port types, the lock and the descriptions.
 
-## Done
+- [x] [B1](docs/prs/B1.md) The content store (wave 1; needs nothing) — done 4ce21a04 (#1, 2026-11-11)
+- [x] [B2](docs/prs/B2.md) Port types (wave 2; needs A1) — done 43f31e1f (#3, 2026-11-11)
+- [x] [B3](docs/prs/B3.md) The lock (wave 2; needs B1) — done 65e91870 (#5, 2026-11-11)
+- [x] [B4](docs/prs/B4.md) Descriptions (wave 3; needs B2, B3) — done 6123718a (#7, 2026-11-11)
+- [x] B5 (no brief; pr/B5) — done 56f34f23 (#47, 2026-11-12)
 
-- Config v3 enums: e411aef.
-- `examples/sim-x86_64` and the app-layer fast path: a78b53a.
-- G1, bootloaders at fixed disk offsets: 0b09e38.
-- G2, U-Boot boot model in `image check`: 6ab2216. It checks a FIT's hashes; a FIT signed with RSA is not verified.
-- G3, `uboot-env` transform: 56568df, with the `mkenvimage` and `fw_printenv` test in 1966f26. `copies` for the Luckfox's two env copies: 942746b.
-- G4, riscv64 aliases and lp64d loader dirs: 8170082.
-- G5, `gaia layer delta --max-window`: 69aecf2.
-- G9, armv7 aliases and armhf closure: 3e51c14.
-- G8, the UBI writer: 1a81221. The kernel attaching the Luckfox image on nandsim: 44fc94b. Atlas read the real `ubi.img`, so it has the volume layout.
-- G10, CPU profile flags in cargo and Buildroot: 1966f26, with `cortex-a72` in a2aeb06.
-- G7, the examples that exist: ROCK 5C, ROCK 4D, Luckfox Pico Pro and K230D Zero in 006284a and 3d1f249; the cast receivers in a2aeb06 and db7b92a.
-- `${source.<id>.commit_count}`: b47a9e5.
-- Luckfox NAND slots, written and untested on board: 942746b, 720c211, 17c20df.
+## C. Sources and builders
+
+Every way Gaia gets source and turns it into artifacts, as nodes.
+
+- [x] [C1](docs/prs/C1.md) Git source (wave 3; needs B2) — done 96261ea2 (#8, 2026-11-11)
+- [x] [C2](docs/prs/C2.md) Path, archive and download sources (wave 3; needs B2) — done 7e1d3a3a (#9, 2026-11-11)
+- [x] [C3](docs/prs/C3.md) OCI images (wave 3; needs B2) — done c77c2a26 (#10, 2026-11-11)
+- [x] [C4](docs/prs/C4.md) Running a step inside a pinned image (wave 4; needs C3, A1) — done 978006a0 (#12, 2026-11-11)
+- [x] [C5](docs/prs/C5.md) Rust builder (wave 5; needs C4, C1) — done 203e8d83 (#21, 2026-11-11)
+- [x] [C6](docs/prs/C6.md) Command builder (wave 5; needs C4) — done 59389fc2 (#19, 2026-11-11)
+- [x] [C7](docs/prs/C7.md) Java builder (wave 5; needs C4) — done 1d926547 (#23, 2026-11-11)
+- [x] [C8](docs/prs/C8.md) Node.js builder (wave 5; needs C4) — done be0f607d (#27, 2026-11-11)
+- [x] [C9](docs/prs/C9.md) Python builder (wave 5; needs C4) — done 8a15d000 (#22, 2026-11-11)
+- [x] [C10](docs/prs/C10.md) Go builder (wave 5; needs C4) — done 2ef6d3d7 (#26, 2026-11-11)
+
+## D. OS providers
+
+Where a root filesystem and kernel come from: Buildroot, an imported image, or none.
+
+- [x] [D1](docs/prs/D1.md) Buildroot (wave 5; needs C4, C1) — done 3c3dc145 (#42, 2026-11-11)
+- [x] [D2](docs/prs/D2.md) Buildroot caches and offline builds (wave 6; needs D1) — done d6a475f7 (#66, 2026-11-12)
+- [x] [D3](docs/prs/D3.md) Out-of-tree kernel modules (wave 6; needs D1) — done e90ee038 (#61, 2026-11-12)
+- [x] [D4](docs/prs/D4.md) Imported image (wave 4; needs C2) — done bc09a01a (#20, 2026-11-11)
+- [x] [D5](docs/prs/D5.md) No OS (wave 3; needs B2) — done 74019a38 (#14, 2026-11-11)
+
+## E. Assembly, integrity, checks, reports
+
+Turning artifacts into filesystems, disks, packages and proofs about them.
+
+- [x] [E1](docs/prs/E1.md) File trees (wave 3; needs B2) — done 84cc16c0 (#15, 2026-11-11)
+- [x] [E2](docs/prs/E2.md) ext4 (wave 4; needs E1) — done df1cb91a (#24, 2026-11-11)
+- [x] [E3](docs/prs/E3.md) EROFS (wave 4; needs E1) — done 17a3d871 (#28, 2026-11-11)
+- [x] [E4](docs/prs/E4.md) vfat (wave 4; needs E1) — done aabc7d49 (#32, 2026-11-11)
+- [x] [E5](docs/prs/E5.md) UBI (wave 4; needs E1) — done b0701853 (#35, 2026-11-11)
+- [x] [E6](docs/prs/E6.md) Partition tables and disks (wave 5; needs E2, E4) — done cf975d0d (#39, 2026-11-11)
+- [x] [E7](docs/prs/E7.md) initramfs (wave 4; needs E1) — done 86670710 (#31, 2026-11-11)
+- [x] [E8](docs/prs/E8.md) Compression (wave 3; needs B2) — done 9bdf1956 (#16, 2026-11-11)
+- [x] [E9](docs/prs/E9.md) Strip and runtime closure (wave 4; needs E1) — done b292574a (#36, 2026-11-11)
+- [x] [E10](docs/prs/E10.md) dm-verity (wave 5; needs E3) — done a3edf9c2 (#33, 2026-11-11)
+- [x] [E11](docs/prs/E11.md) Signing and verification (wave 3; needs B2) — done 2775d2d2 (#17, 2026-11-11)
+- [x] [E12](docs/prs/E12.md) Image checks (wave 6; needs E6) — done 41822606 (#45, 2026-11-12)
+- [x] [E13](docs/prs/E13.md) Size budgets (wave 6; needs E6) — done 086a34de (#46, 2026-11-12)
+- [x] [E14](docs/prs/E14.md) Reports (wave 6; needs E6) — done e46adce3 (#49, 2026-11-12)
+- [x] [E15](docs/prs/E15.md) Packages for other installers (wave 4; needs E1, E8) — done aff8f666 (#38, 2026-11-11)
+- [x] E16 The runtime-lib strip reads the ELF files inside jars (coordinator 2026-11-30, after pv1495): `gaia.strip.runtime-libs` removes a toolchain runtime library when no ELF in the root needs it, and a jar's JNI natives (extracted at run time) are not seen, so a product with JNI in a jar loses what they need. PV 2027's pv1494 lost libatomic.so.1 (21 WPILib/apriltag natives) and libstdc++.so.6 (85) and PhotonVision died on Raze #1 (`libwpiutiljni.so: libatomic.so.1: cannot open shared object file`); pv1495 keeps them by hand (`keep_runtime_libs`). The strip should read the DT_NEEDED of the root architecture's natives in each `.jar` (zip) it finds, and the report name the jar that kept a library — done: each `.jar`'s `*.so`/`*.so.*` members (stored or deflated, zip64 read) built for an architecture of the root's ELF files count as needers, named `<jar>!<member>`; an unreadable jar keeps every listed library and says why; the step's key moved to version 2
+- [x] E17 A run record carries its provenance (coordinator 2026-11-30, after pv1495): gaia's version and commit, the product's source revision (the git HEAD of the repo holding the product, and whether its tree was dirty), each `--git-local`/`--recipes`/`--setting`/`--tool` flag, and the full command line. pv1494's record (cache/runs/1796060583367516488.json) had none of them, and its plan log was deleted, so pv1495's inputs were reconstructed by hand. Paths only, never a key's bytes; secret-bearing environment is named, not valued. `gaia show` prints them — done: `provenance` in the run record (gaia, command, cwd, product repo HEAD/dirty, lock and inputs by sha256, settings, git-local, recipes, tools, env names set/unset), printed by `gaia show`
+
+## F. Recipes, graph, command
+
+Recipes as data, descriptions to a GraphDocument, and the `gaia` command.
+
+- [x] [F1](docs/prs/F1.md) Recipes as data (wave 3; needs A2, B2) — done 7756a784 (#18, 2026-11-11)
+- [x] [F2](docs/prs/F2.md) Descriptions to a graph (wave 4; needs F1, B4) — done ee18ba9e (#29, 2026-11-11)
+- [x] [F3](docs/prs/F3.md) The `gaia` command (wave 5; needs F2) — done 28c2d137 (#34, 2026-11-11)
+- [x] [F4](docs/prs/F4.md) Progress and failure output (wave 6; needs F3) — done 9054deb8 (#50, 2026-11-12)
+- [x] [F5](docs/prs/F5.md) Standard recipes (wave 7; needs F2, E6, E7, E10, D1) — done 448be64f (#60, 2026-11-12)
+- [x] [F6](docs/prs/F6.md) `gaia lock` (wave 6; needs F3, C1, C2, C3) — done 01f2793c (#40, 2026-11-11)
+- [x] [F7](docs/prs/F7.md) SD/eMMC disk image recipe — done 10beed87 (#72, 2026-11-13)
+- [x] [F8](docs/prs/F8.md) The OS and the board in the graph — done 5afedf67 (#69, 2026-11-13)
+- [x] [F9](docs/prs/F9.md) Buildroot's downloads in the lock, and D2's caches on the os step — done: shared downloads by sha256 db9f61f1, ccache 67c82036, resume f8888603; the lock records every Buildroot download (`<image>.os.downloads`, proven end to end 2026-11-30 on rock-5c-demo: a package added is refused naming its files and `gaia lock --update`, the re-lock adds them, a changed digest fails the fetch), and a locked make fetches nothing (BR2_PRIMARY_SITE_ONLY to an empty site); a build from nothing says why in its log and the run summary (config, toolchain, source, cache missing, forced); a make on disk resumes after a failed or killed step (proven 2026-11-30: rock-5c-demo's host tools killed with 8 packages installed, the rerun redid the 33 in progress and none of the 8, same seed as a clean build), and a RAM one says it is not resumable
+- [x] [F10](docs/prs/F10.md) A disk that boots from the slot — done 0f11917e (recipes/slot-disk.toml), bootloader areas c0d084fa (#152)
+- [x] [F11](docs/prs/F11.md) A small OS change is a short rebuild — done 265f9a63 (--dev-reuse Buildroot), host seed 7d34b4bd, dev erofs c7198359, Rust target eb5c9bd2
+- [x] [F12](docs/prs/F12.md) The firmware-boot family, and files a tool makes at build time — done 987984b3 + bb98a262 (rpi-ramdisk-boot), 7a5bbb16 (assembled files), c3cef016 (generator in sandbox)
+- [x] [F13](docs/prs/F13.md) A pinned build root — done 08e71181 (Rust toolchain a pinned source); the C compiler is the product's (old row 26 closed 2026-11-23)
+- [~] [F14](docs/prs/F14.md) A flasher's outputs — partly done: initramfs-boot and rpi-ramdisk-boot recipes, flasher initramfs (rows 41/42); parked (coordinator 2026-11-30): an Android boot image for `fastboot boot`, as no product or bench board needs one
+- [x] [F15](docs/prs/F15.md) Smaller things the board files need — done: board `patches` series, `--input` (args.rs), `kernel-module` builder 9f741405; no-way-in notice 92a17bb1; bootloader USB sign of life (board check owed); `trial_attempts` counter: Lemnos's generator, not Gaia's (2026-11-30)
+
+## G. Boards
+
+Example boards built from descriptions.
+
+- [x] [G1](docs/prs/G1.md) Raze — the Raze build is a device recipe: HeliOS `devices/products/raze-base` and the products on it
+- [x] [G2](docs/prs/G2.md) RK35xx family and ZERO 3E — done (rk35xx + zero-3e on next; DO row 1 accepted 2026-11-22)
+- [x] [G3](docs/prs/G3.md) ROCK 5C and ROCK 4D — ROCK 5C done b5d7b99f; ROCK 4D dropped (coordinator)
+- [ ] [G4](docs/prs/G4.md) Cubie A7A, A7S and A7Z — open row 4 above
+- [x] [G5](docs/prs/G5.md) Luckfox Pico Pro and Aura — Aura builds end-to-end with from-source `u-boot-rockchip.bin` (v2 IDB + FIT, 74509393; board check owed, above); Pico Pro dropped (coordinator)
+- [x] [G6](docs/prs/G6.md) K230D Zero and AI-CAM — landed 8e05f304, both reach login in QEMU 69b06039; the run on K230 hardware is a board check owed, above
+- [~] [G7](docs/prs/G7.md) Cast receiver — dropped (coordinator)
+- [x] [G8](docs/prs/G8.md) Packages for SystemCore-style installers (wave 8; needs E15, F6) — done b98701eb (#55, 2026-11-12)
+
+## H. Finish
+
+CI, docs, and the lock committed. The hand-over is the user's call.
+
+- [x] [H1](docs/prs/H1.md) CI and the GitHub action (wave 6; needs F3) — done d51e6d56 (#41, 2026-11-11)
+- [x] [H2](docs/prs/H2.md) Docs — docs/guide/: a first image, the lock, the command, descriptions, recipes and nodes, each run by `guide::every_guide_page_runs`; nodes.md checked against the registry
+- [ ] [H3](docs/prs/H3.md) Lock and hand-over — waits on the user's word

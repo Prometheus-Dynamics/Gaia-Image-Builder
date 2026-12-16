@@ -1,0 +1,23 @@
+# A product whose output is a signed add-on package for another device's
+# installer: one component's files, its [package] as the control data and
+# its member files. It names a board for the architecture and extends no
+# image: an add-on is installed onto an image, never built as one. The
+# key is the builder's: key_env, key_id and trusted_env are given with
+# --setting (see README.md).
+version = 1
+name = "hello-addon"
+
+[components]
+hello-addon = "components/hello-addon/component.toml"
+
+[[images]]
+name = "hello-addon"
+board = "../packages/boards/systemcore/board.toml"
+components = ["hello-addon"]
+recipe = "signed-archive"
+
+[images.settings]
+version = "1.0.0"
+domain = "example-addon"
+signature = "addon.sig"
+extension = "addon"

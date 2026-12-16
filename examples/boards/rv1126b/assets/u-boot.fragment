@@ -1,0 +1,23 @@
+# The environment lives at the top of the 128K "uboot-env" GPT partition
+# (16 MiB from the card's start), on mmc 0. Rockchip's next-dev U-Boot is
+# older than mainline's environment options: it has no lookup of the
+# partition by its type GUID, keeps the device (CONFIG_SYS_MMC_ENV_DEV 0,
+# include/configs/evb_rv1126b.h) and the redundant copy in C headers, and
+# without an offset would put the environment at 0x3f8000, inside the
+# loader. So the offset is given: one copy, 64K, at 16 MiB + 64K. Whether
+# mmc 0 is the board's microSD is UNVERIFIED (no board run). Rockchip's
+# own environment fragment (ENVF) needs ENV_IS_NOWHERE, so it is off.
+CONFIG_ENV_SIZE=0x10000
+# CONFIG_ENV_IS_NOWHERE is not set
+CONFIG_ENV_IS_IN_MMC=y
+CONFIG_ENV_OFFSET=0x1010000
+# Rockchip's partition table in the environment (blkdevparts) goes with
+# ENVF; the card's GPT is the partition table here.
+# CONFIG_ENV_PARTITION is not set
+# CONFIG_SPL_ENV_PARTITION is not set
+# SPL loads u-boot.itb from raw sector 0x4000 (8 MiB, packed into
+# u-boot-rockchip.bin at byte 0x7f8000 from sector 64), matching mainline
+# Rockchip SD layouts instead of Rockchip's separate "uboot" GPT partition.
+# CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_PARTITION is not set
+CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_USE_SECTOR=y
+CONFIG_SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR=0x4000

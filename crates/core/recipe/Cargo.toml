@@ -1,0 +1,30 @@
+[package]
+name = "gaia-recipe"
+description = "Recipes as data: a named, parameterized Daedalus node group read from a file"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# No unit tests: its cases are in tests/. Building an empty unit-test
+# binary on every change costs the gate a link (gaia tests/all/lib_tests.rs).
+test = false
+
+[dependencies]
+daedalus = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_path_to_error = "0.1"
+toml = "1.2"
+
+[dev-dependencies]
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+serde_json = "1"
+tempfile = "3"
+
+[lints]
+workspace = true

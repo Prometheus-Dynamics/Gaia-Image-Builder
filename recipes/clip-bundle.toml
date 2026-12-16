@@ -1,0 +1,71 @@
+# Packages a recorded real-camera frame stream (`frames.bin`) into a
+# deterministic, fail-closed Gaia clip bundle (`clip-bundle/` +
+# `clip-manifest.json` + `clip-verify.json`) verified with whole-clip and
+# per-frame SHA-256 and Castagnoli CRC-32C.
+version = 1
+name = "clip-bundle"
+description = "Packages and verifies a real-camera frame sequence using gaia.firmware.clip-bundle and gaia.check.clip-bundle."
+
+[stages]
+pick_clip = "gaia.tree.pick"
+art_clip = "gaia.tree.artifact"
+clip_bundle = "gaia.firmware.clip-bundle"
+clip_verify = "gaia.check.clip-bundle"
+
+[consts]
+"art_clip.kind" = "bin"
+
+[[connects]]
+from = "pick_clip.tree"
+to = "art_clip.tree"
+
+[[connects]]
+from = "art_clip.artifact"
+to = "clip_bundle.frames"
+
+[[connects]]
+from = "clip_bundle.bundle"
+to = "clip_verify.bundle"
+
+[inputs]
+source = ["pick_clip.tree"]
+
+[outputs]
+bundle = "clip_bundle.bundle"
+manifest = "clip_bundle.manifest"
+verify = "clip_verify.report"
+
+[parameters.clip_path]
+type = "string"
+description = "Relative path inside the clip component source tree to frames.bin."
+sets = ["pick_clip.path"]
+
+[parameters.clip_name]
+type = "string"
+description = "Logical name recorded in clip-manifest.json."
+sets = ["clip_bundle.name", "clip_verify.expected_name"]
+
+[parameters.clip_width]
+type = "int"
+description = "Frame width in pixels."
+sets = ["clip_bundle.width", "clip_verify.expected_width"]
+
+[parameters.clip_height]
+type = "int"
+description = "Frame height in pixels."
+sets = ["clip_bundle.height", "clip_verify.expected_height"]
+
+[parameters.clip_fourcc]
+type = "string"
+description = "Pixel format / FourCC (e.g. BTC4X4, R8, BAYER8)."
+sets = ["clip_bundle.fourcc", "clip_verify.expected_fourcc"]
+
+[parameters.clip_frame_count]
+type = "int"
+description = "Number of frames in frames.bin."
+sets = ["clip_bundle.frame_count"]
+
+[parameters.clip_fps_x10]
+type = "int"
+description = "Nominal capture frame rate in tenths of FPS (e.g. 600 = 60.0 fps)."
+sets = ["clip_bundle.fps_x10"]

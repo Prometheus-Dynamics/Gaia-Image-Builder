@@ -1,0 +1,4021 @@
+# End-to-end zero-external-tool MCU Factory-to-OTA Firmware Recipe.
+#
+# Takes one device source component (holding `bin/app.elf`, `bin/base_app.elf`,
+# `boot.bin`, `app.bin`, `base_app.bin`, `bench.json`, `calib.json`, `nvs.json`,
+# `quad-stability.json`, `link-health.json`, `optics.json`, `clock-sync.json`, `frame-budget.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`, `nvram-health.json`, `alerts.json`, `calib-session.json`, `power-rails.json`, `fleet-peers.json`, `stage-profiler.json`, `frame-pacer.json`, `memory-headroom.json`, `exposure-telemetry.json`, `max-latency-sla.json`, `core-balance.json`, `dma-contention.json`, `health-rollup.json`, `work-scheduler.json`, `fleet-beacons.json`, `vision-compliance.json`, `vision-budget.json`, `camera-integrity.json`, `relay-link.json`, `display-health.json`, `media-receipt.json`, `node-executive.json`, `fleet-executive.json`, `ops-health.json`, `reliability-health.json`, `peripherals-health.json`, `full-node-health.json`, `full-fleet-health.json`, `vision-pacing.json`, `compute-efficiency.json`, `display-subsystem.json`, `arch-audit.json`, and `web/` static UI assets) plus declarative
+# partition-table, MCU memory-budget, regression-diff, worst-case latency, calibration,
+# quad stability, link health, optics/AE/AWB, clock-discipline/trigger-sync, VSYNC frame-budget/camera-fault, A/B OTA rollout, cooperative watchdog soak, SoC thermal/power-envelope, NVRAM crash/event ring, active diagnostic alerts, lens calibration coverage/reprojection, multi-rail power/brownout/PoE budget, multi-MCU fleet peer health/coordinator/RTT, multi-stage pipeline latency profiler/spike attribution, camera/display frame pacer discipline/VSYNC slip, SRAM/PSRAM/stack memory headroom/fragmentation/OOM, AE/AWB exposure telemetry, hard worst-case MAX latency SLA guard, dual-core load balance & parallel efficiency, concurrent DMA bus contention & underrun, 16-subsystem health rollup, anti-collision periodic work scheduler, multi-MCU fleet health beacons, 6-monitor vision compliance, 5-stage vision budget, camera frame integrity, multi-sink relay link health, display pipeline commit & VSYNC health, 4-stage media pipeline receipt, 4-domain node executive receipt, multi-node fleet executive rollup, 4-monitor operations health receipt, 3-monitor persistence & reliability receipt, 3-monitor peripherals health receipt, 7-domain full-node health crown receipt, 7-domain full-fleet health rollup receipt, vision pacing receipt, compute efficiency receipt, 3-monitor display subsystem receipt, and NVS parameters, and produces with ZERO external tools (`PATH=""`):
+#  1. `gaia.size.elf` (ELF target-arch & footprint report)
+#  2. `gaia.firmware.partition-table` + `gaia.check.partition-table`
+#     (3,072 B MD5 `partitions.bin`, `partitions.json`, `partitions.md`)
+#  3. `gaia.firmware.web-bundle` (`prefer_gzip = true`) + `gaia.check.web-bundle`
+#     (`assets.bin`, `web-bundle.json`, zero-alloc `no_std` `web_bundle_index.rs`)
+#  4. `gaia.firmware.mcu-image-pack` + `gaia.check.mcu-image-pack`
+#     (Flash/SRAM/PSRAM budget headroom + `no-soft-f64,no-u64-div` symbol hygiene)
+#  5. `gaia.report.mcu-budget-diff` + `gaia.check.mcu-budget-diff`
+#     (signed baseline-vs-candidate Flash/SRAM/PSRAM & forbidden-symbol diff gate)
+#  6. `gaia.report.mcu-latency-gate` + `gaia.check.mcu-latency-gate`
+#     (hard worst-case `MAX` frame-time, P99, detection & `max/p50` spike gate;
+#      strictly rejects `min` latency keys)
+#  7. `gaia.firmware.flash-image-compose` + `gaia.check.flash-image-compose`
+#     (merged `flash-image.bin` w/ `0xFF` erased gaps, `flash-image.json`, `flash-image.md`)
+#  8. `gaia.firmware.ota-sector-diff` + `gaia.check.ota-sector-diff`
+#     (4 KiB `GSPD` v1 `ota-patch.bin`, `ota-patch.json`, `ota-patch.md`, in-memory apply proof)
+#  9. `gaia.firmware.ota-apply-verify` + `gaia.check.ota-apply-verify`
+#     (offline `GSPD` v1 delta applier & round-trip byte-exact SHA-256 verification gate)
+# 10. `gaia.report.mcu-calib-gate` + `gaia.check.mcu-calib-gate`
+#     (factory camera calibration validator & 128 B `DMCA` v1 NVS blob generator)
+# 11. `gaia.firmware.boot-health-pack` + `gaia.check.boot-health-pack`
+#     (64 B LE `DMBH` v1 factory A/B OTA boot-health blob bound to candidate `app.bin`
+#      via Castagnoli CRC-32C + fail-closed offline verifier)
+# 12. `gaia.firmware.nvs-pack` + `gaia.check.nvs-pack`
+#     (ESP-IDF NVS v2 24 KiB partition binary embedding `calib.dmca.bin` + `boot.dmbh.bin`
+#      + KV metadata, stitched directly into `flash-image-compose`'s `nvs` partition at `0x9000`)
+# 13. `gaia.report.mcu-fleet-manifest` + `gaia.check.mcu-fleet-manifest`
+#     (cross-architecture factory release index with Flash/SRAM/PSRAM headroom,
+#      app/factory/NVS/OTA SHA-256s, MAX us / floor FPS, DMCA CRC-32C, zero `min`)
+# 14. `gaia.firmware.release-merkle-seal` + `gaia.check.release-merkle-seal`
+#     (domain-separated SHA-256 binary Merkle tree sealing fleet-manifest.json,
+#      flash-image.bin, ota-delta.gspd, nvs.bin, calib.dmca.bin, partitions.bin,
+#      and assets.bin into one 64-hex `merkle_root_sha256` with per-leaf proofs)
+# 15. `gaia.report.mcu-quad-stability-gate` + `gaia.check.mcu-quad-stability-gate`
+#     (quad corner-stability jitter, opposite-side trapezoid skew, 3D pose-flip &
+#      corner-drift factory quality gate; strictly rejects `min` keys)
+# 16. `gaia.report.mcu-link-health-gate` + `gaia.check.mcu-link-health-gate`
+#     (multi-transport network RTT/CRC/loss & browser-smoke readiness gate;
+#      strictly rejects `min` keys)
+# 17. `gaia.report.mcu-optics-gate` + `gaia.check.mcu-optics-gate`
+#     (factory focus-peaking, anti-flicker AE, and Q8.8 AWB readiness gate;
+#      strictly rejects `min` keys)
+# 18. `gaia.report.mcu-clock-sync-gate` + `gaia.check.mcu-clock-sync-gate`
+#     (multi-MCU fleet clock-discipline & synchronized trigger readiness gate;
+#      strictly rejects `min` keys)
+# 19. `gaia.report.mcu-frame-budget-gate` + `gaia.check.mcu-frame-budget-gate`
+#     (VSYNC frame-budget & fault-free camera readiness gate; strictly rejects `min` keys)
+# 20. `gaia.report.mcu-ota-rollout-gate` + `gaia.check.mcu-ota-rollout-gate`
+#     (Canary-to-Fleet A/B OTA trial-boot rollout readiness gate; strictly rejects `min` keys)
+# 21. `gaia.report.mcu-watchdog-gate` + `gaia.check.mcu-watchdog-gate`
+#     (multi-task cooperative watchdog & soak readiness gate; strictly rejects `min` keys)
+# 22. `gaia.report.mcu-thermal-power-gate` + `gaia.check.mcu-thermal-power-gate`
+#     (SoC thermal & power-envelope soak readiness gate; strictly rejects `min` keys)
+# 23. `gaia.report.mcu-nvram-health-gate` + `gaia.check.mcu-nvram-health-gate`
+#     (Retention-RAM / NVRAM crash & event ring readiness gate; strictly rejects `min` keys)
+# 24. `gaia.report.mcu-alert-gate` + `gaia.check.mcu-alert-gate`
+#     (active diagnostic alert readiness gate; strictly rejects `min` keys)
+# 25. `gaia.report.mcu-calib-session-gate` + `gaia.check.mcu-calib-session-gate`
+#     (factory camera calibration coverage & reprojection readiness gate; strictly rejects `min` keys)
+# 26. `gaia.report.mcu-power-rails-gate` + `gaia.check.mcu-power-rails-gate`
+#     (multi-rail power, brownout & PoE budget readiness gate; strictly rejects `min` keys)
+# 27. `gaia.report.mcu-fleet-peers-gate` + `gaia.check.mcu-fleet-peers-gate`
+#     (multi-MCU fleet peer health, coordinator & RTT readiness gate; strictly rejects `min` keys)
+# 28. `gaia.report.mcu-stage-profiler-gate` + `gaia.check.mcu-stage-profiler-gate`
+#     (multi-stage pipeline latency profiler & worst-frame spike attribution gate; strictly rejects `min` keys)
+# 29. `gaia.report.mcu-frame-pacer-gate` + `gaia.check.mcu-frame-pacer-gate`
+#     (camera/display frame pacer discipline & VSYNC slip readiness gate; strictly rejects `min` keys)
+# 30. `gaia.report.mcu-memory-headroom-gate` + `gaia.check.mcu-memory-headroom-gate`
+#     (SRAM/PSRAM & stack memory headroom, fragmentation & OOM readiness gate; strictly rejects `min` keys)
+# 31. `gaia.report.mcu-exposure-gate` + `gaia.check.mcu-exposure-gate`
+#     (MCU AE/AWB exposure telemetry & frame-budget overrun readiness gate; strictly rejects `min` keys)
+# 32. `gaia.report.mcu-max-latency-sla-gate` + `gaia.check.mcu-max-latency-sla-gate`
+#     (hard worst-case per-stage & loop MAX latency SLA compliance, breach streak & shedding action gate; strictly rejects `min` keys)
+# 33. `gaia.report.mcu-core-balance-gate` + `gaia.check.mcu-core-balance-gate`
+#     (dual-core MCU load balance, peer-starvation & parallel efficiency readiness gate; strictly rejects `min` keys)
+# 34. `gaia.report.mcu-dma-contention-gate` + `gaia.check.mcu-dma-contention-gate`
+#     (concurrent MCU DMA bus contention, stall & underrun readiness gate; strictly rejects `min` keys)
+# 35. `gaia.report.mcu-health-rollup-gate` + `gaia.check.mcu-health-rollup-gate`
+#     (16-subsystem `0xFFFF` unified MCU system health rollup readiness gate; strictly rejects `min` keys)
+# 36. `gaia.report.mcu-work-scheduler-gate` + `gaia.check.mcu-work-scheduler-gate`
+#     (anti-collision periodic frame work scheduler, deferral-age & EWMA cost readiness gate; strictly rejects `min` keys)
+# 37. `gaia.report.mcu-fleet-beacons-gate` + `gaia.check.mcu-fleet-beacons-gate`
+#     (multi-MCU fleet health beacons aggregator `/v1/fleet/beacons` readiness gate; strictly rejects `min` keys)
+# 38. `gaia.report.mcu-vision-compliance-gate` + `gaia.check.mcu-vision-compliance-gate`
+#     (6-monitor `0x3F` unified vision compliance receipt `/v1/vision/compliance` readiness gate; strictly rejects `min` keys)
+# 39. `gaia.report.mcu-vision-budget-gate` + `gaia.check.mcu-vision-budget-gate`
+#     (real-time 5-stage vision pipeline frame budget `/v1/vision/budget` readiness gate; strictly rejects `min` keys)
+# 40. `gaia.report.mcu-camera-integrity-gate` + `gaia.check.mcu-camera-integrity-gate`
+#     (camera capture & relay frame integrity `/v1/camera/integrity` readiness gate; strictly rejects `min` keys)
+# 41. `gaia.report.mcu-relay-link-gate` + `gaia.check.mcu-relay-link-gate`
+#     (multi-sink relay link health `/v1/relay/health` readiness gate; strictly rejects `min` keys)
+# 42. `gaia.report.mcu-display-health-gate` + `gaia.check.mcu-display-health-gate`
+#     (display pipeline commit & VSYNC health `/v1/display/health` readiness gate; strictly rejects `min` keys)
+# 43. `gaia.report.mcu-media-receipt-gate` + `gaia.check.mcu-media-receipt-gate`
+#     (4-stage media pipeline receipt `/v1/media/receipt` readiness gate; strictly rejects `min` keys)
+# 44. `gaia.report.mcu-node-executive-gate` + `gaia.check.mcu-node-executive-gate`
+#     (4-domain node executive receipt `/v1/node/executive` readiness gate; strictly rejects `min` keys)
+# 45. `gaia.report.mcu-fleet-executive-gate` + `gaia.check.mcu-fleet-executive-gate`
+#     (multi-node fleet executive rollup `/v1/fleet/executive` readiness gate; strictly rejects `min` keys)
+# 46. `gaia.report.firmware` -> `gaia.report.firmware-bundle` -> `gaia.check.firmware-bundle`
+#     -> `gaia.report.firmware-release` -> `gaia.check.release-verify` (`SHA256SUMS`)
+# 47. `gaia.check.fleet-policy` (unified 46-gate compliance scorecard)
+# 48. `gaia.report.release-html` (self-contained dark-mode zero-`<script>` offline dossier
+#     with Flash partition layout bar, MCU budget headroom bars, signed budget diff,
+#     hard worst-case MAX latency table, factory flash map, 4 KiB OTA sector delta
+#     wire-savings summary, GSPD v1 round-trip apply proof, 128 B DMCA v1 calib card,
+#     64 B DMBH v1 factory A/B boot-health card, ESP-IDF NVS v2 provisioning partition
+#     card, multi-arch MCU fleet release matrix, SHA-256 Merkle release bundle seal,
+#     quad corner-stability & pose-flip card, multi-transport link & browser-smoke card,
+#     factory optics & AE/AWB readiness card, fleet clock-discipline & trigger-sync card,
+#     VSYNC frame-budget & fault-free camera readiness card, Canary-to-Fleet A/B OTA
+#     rollout readiness card, multi-task cooperative watchdog soak readiness card,
+#     SoC thermal & power-envelope readiness card, Retention-RAM / NVRAM crash &
+#     event ring readiness card, active diagnostic alert readiness card, factory
+#     camera calibration coverage & reprojection readiness card, multi-rail power,
+#     brownout & PoE budget readiness card, multi-MCU fleet peer health, coordinator
+#     & RTT readiness card, multi-stage pipeline latency profiler & spike attribution
+#     readiness card, camera/display frame pacer discipline & VSYNC slip card,
+#     SRAM/PSRAM & stack memory headroom readiness card, AE/AWB exposure telemetry
+#     readiness card, hard worst-case MAX latency SLA guard readiness card,
+#     dual-core load balance & parallel efficiency readiness card, concurrent
+#     DMA bus contention & underrun readiness card, 16-subsystem health rollup
+#     readiness card, anti-collision periodic work scheduler readiness card,
+#     multi-MCU fleet health beacons readiness card, 6-monitor vision compliance
+#     readiness card, 5-stage vision pipeline budget readiness card, camera frame
+#     integrity readiness card, multi-sink relay link health readiness card,
+#     display pipeline commit & VSYNC health readiness card, 4-stage media
+#     pipeline receipt readiness card, 4-domain node executive receipt readiness
+#     card, and multi-node fleet executive rollup readiness card)
+#
+# Reproduces byte-for-byte across fresh stores under `PATH=""`.
+version = 1
+name = "firmware-mcu-factory-ota"
+description = "Complete zero-external-tool MCU factory-to-OTA recipe uniting partition-table, web-bundle, mcu-image-pack, mcu-budget-diff, mcu-latency-gate, mcu-calib-gate, boot-health-pack, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-vision-budget-gate, mcu-camera-integrity-gate, mcu-relay-link-gate, mcu-display-health-gate, mcu-media-receipt-gate, mcu-node-executive-gate, mcu-fleet-executive-gate, nvs-pack, flash-image-compose, ota-sector-diff, ota-apply-verify, mcu-fleet-manifest, release-merkle-seal, all 46 verifiers, fleet-policy, and dark-mode release-html."
+
+[stages]
+size = "gaia.size.elf"
+pick_elf = "gaia.tree.pick"
+art_elf = "gaia.tree.artifact"
+pick_base_elf = "gaia.tree.pick"
+art_base_elf = "gaia.tree.artifact"
+pick_boot = "gaia.tree.pick"
+art_boot = "gaia.tree.artifact"
+pick_app = "gaia.tree.pick"
+art_app = "gaia.tree.artifact"
+pick_base_app = "gaia.tree.pick"
+art_base_app = "gaia.tree.artifact"
+pick_bench = "gaia.tree.pick"
+art_bench = "gaia.tree.artifact"
+pick_calib = "gaia.tree.pick"
+art_calib = "gaia.tree.artifact"
+pick_nvs_kv = "gaia.tree.pick"
+art_nvs_kv = "gaia.tree.artifact"
+pick_quad = "gaia.tree.pick"
+art_quad = "gaia.tree.artifact"
+pick_link = "gaia.tree.pick"
+art_link = "gaia.tree.artifact"
+pick_optics = "gaia.tree.pick"
+art_optics = "gaia.tree.artifact"
+pick_clock = "gaia.tree.pick"
+art_clock = "gaia.tree.artifact"
+pick_frame_budget = "gaia.tree.pick"
+art_frame_budget = "gaia.tree.artifact"
+pick_ota_rollout = "gaia.tree.pick"
+art_ota_rollout = "gaia.tree.artifact"
+pick_watchdog = "gaia.tree.pick"
+art_watchdog = "gaia.tree.artifact"
+pick_thermal_power = "gaia.tree.pick"
+art_thermal_power = "gaia.tree.artifact"
+pick_nvram_health = "gaia.tree.pick"
+art_nvram_health = "gaia.tree.artifact"
+pick_alerts = "gaia.tree.pick"
+art_alerts = "gaia.tree.artifact"
+pick_calib_session = "gaia.tree.pick"
+art_calib_session = "gaia.tree.artifact"
+pick_power_rails = "gaia.tree.pick"
+art_power_rails = "gaia.tree.artifact"
+pick_fleet_peers = "gaia.tree.pick"
+art_fleet_peers = "gaia.tree.artifact"
+pick_stage_profiler = "gaia.tree.pick"
+art_stage_profiler = "gaia.tree.artifact"
+pick_frame_pacer = "gaia.tree.pick"
+art_frame_pacer = "gaia.tree.artifact"
+pick_memory_headroom = "gaia.tree.pick"
+art_memory_headroom = "gaia.tree.artifact"
+pick_exposure = "gaia.tree.pick"
+art_exposure = "gaia.tree.artifact"
+pick_max_latency_sla = "gaia.tree.pick"
+art_max_latency_sla = "gaia.tree.artifact"
+pick_core_balance = "gaia.tree.pick"
+art_core_balance = "gaia.tree.artifact"
+pick_dma_contention = "gaia.tree.pick"
+art_dma_contention = "gaia.tree.artifact"
+pick_health_rollup = "gaia.tree.pick"
+art_health_rollup = "gaia.tree.artifact"
+pick_work_scheduler = "gaia.tree.pick"
+art_work_scheduler = "gaia.tree.artifact"
+pick_fleet_beacons = "gaia.tree.pick"
+art_fleet_beacons = "gaia.tree.artifact"
+pick_vision_compliance = "gaia.tree.pick"
+art_vision_compliance = "gaia.tree.artifact"
+pick_vision_budget = "gaia.tree.pick"
+art_vision_budget = "gaia.tree.artifact"
+pick_camera_integrity = "gaia.tree.pick"
+art_camera_integrity = "gaia.tree.artifact"
+pick_relay_link = "gaia.tree.pick"
+art_relay_link = "gaia.tree.artifact"
+pick_display_health = "gaia.tree.pick"
+art_display_health = "gaia.tree.artifact"
+pick_media_receipt = "gaia.tree.pick"
+art_media_receipt = "gaia.tree.artifact"
+pick_node_executive = "gaia.tree.pick"
+art_node_executive = "gaia.tree.artifact"
+pick_fleet_executive = "gaia.tree.pick"
+art_fleet_executive = "gaia.tree.artifact"
+pick_ops_health = "gaia.tree.pick"
+art_ops_health = "gaia.tree.artifact"
+pick_reliability = "gaia.tree.pick"
+art_reliability = "gaia.tree.artifact"
+pick_peripherals_health = "gaia.tree.pick"
+art_peripherals_health = "gaia.tree.artifact"
+pick_full_node_health = "gaia.tree.pick"
+art_full_node_health = "gaia.tree.artifact"
+pick_full_fleet_health = "gaia.tree.pick"
+art_full_fleet_health = "gaia.tree.artifact"
+pick_vision_pacing = "gaia.tree.pick"
+art_vision_pacing = "gaia.tree.artifact"
+pick_compute_efficiency = "gaia.tree.pick"
+art_compute_efficiency = "gaia.tree.artifact"
+pick_display_subsystem = "gaia.tree.pick"
+art_display_subsystem = "gaia.tree.artifact"
+pick_arch_audit = "gaia.tree.pick"
+art_arch_audit = "gaia.tree.artifact"
+partition_table = "gaia.firmware.partition-table"
+partition_verify = "gaia.check.partition-table"
+web_bundle = "gaia.firmware.web-bundle"
+web_verify = "gaia.check.web-bundle"
+mcu_pack_base = "gaia.firmware.mcu-image-pack"
+mcu_pack = "gaia.firmware.mcu-image-pack"
+mcu_pack_verify = "gaia.check.mcu-image-pack"
+mcu_budget_diff = "gaia.report.mcu-budget-diff"
+mcu_budget_diff_verify = "gaia.check.mcu-budget-diff"
+mcu_latency_gate = "gaia.report.mcu-latency-gate"
+mcu_latency_verify = "gaia.check.mcu-latency-gate"
+mcu_calib_gate = "gaia.report.mcu-calib-gate"
+mcu_calib_verify = "gaia.check.mcu-calib-gate"
+boot_health_pack = "gaia.firmware.boot-health-pack"
+boot_health_verify = "gaia.check.boot-health-pack"
+nvs_pack = "gaia.firmware.nvs-pack"
+nvs_verify = "gaia.check.nvs-pack"
+flash_compose = "gaia.firmware.flash-image-compose"
+flash_verify = "gaia.check.flash-image-compose"
+ota_diff = "gaia.firmware.ota-sector-diff"
+ota_diff_verify = "gaia.check.ota-sector-diff"
+ota_apply = "gaia.firmware.ota-apply-verify"
+ota_apply_verify = "gaia.check.ota-apply-verify"
+mcu_fleet_manifest = "gaia.report.mcu-fleet-manifest"
+mcu_fleet_verify = "gaia.check.mcu-fleet-manifest"
+release_merkle_seal = "gaia.firmware.release-merkle-seal"
+release_merkle_verify = "gaia.check.release-merkle-seal"
+mcu_quad_gate = "gaia.report.mcu-quad-stability-gate"
+mcu_quad_verify = "gaia.check.mcu-quad-stability-gate"
+mcu_link_gate = "gaia.report.mcu-link-health-gate"
+mcu_link_verify = "gaia.check.mcu-link-health-gate"
+mcu_optics_gate = "gaia.report.mcu-optics-gate"
+mcu_optics_verify = "gaia.check.mcu-optics-gate"
+mcu_clock_gate = "gaia.report.mcu-clock-sync-gate"
+mcu_clock_verify = "gaia.check.mcu-clock-sync-gate"
+mcu_frame_budget_gate = "gaia.report.mcu-frame-budget-gate"
+mcu_frame_budget_verify = "gaia.check.mcu-frame-budget-gate"
+mcu_ota_rollout_gate = "gaia.report.mcu-ota-rollout-gate"
+mcu_ota_rollout_verify = "gaia.check.mcu-ota-rollout-gate"
+mcu_watchdog_gate = "gaia.report.mcu-watchdog-gate"
+mcu_watchdog_verify = "gaia.check.mcu-watchdog-gate"
+mcu_thermal_power_gate = "gaia.report.mcu-thermal-power-gate"
+mcu_thermal_power_verify = "gaia.check.mcu-thermal-power-gate"
+mcu_nvram_health_gate = "gaia.report.mcu-nvram-health-gate"
+mcu_nvram_health_verify = "gaia.check.mcu-nvram-health-gate"
+mcu_alert_gate = "gaia.report.mcu-alert-gate"
+mcu_alert_verify = "gaia.check.mcu-alert-gate"
+mcu_calib_session_gate = "gaia.report.mcu-calib-session-gate"
+mcu_calib_session_verify = "gaia.check.mcu-calib-session-gate"
+mcu_power_rails_gate = "gaia.report.mcu-power-rails-gate"
+mcu_power_rails_verify = "gaia.check.mcu-power-rails-gate"
+mcu_fleet_peers_gate = "gaia.report.mcu-fleet-peers-gate"
+mcu_fleet_peers_verify = "gaia.check.mcu-fleet-peers-gate"
+mcu_stage_profiler_gate = "gaia.report.mcu-stage-profiler-gate"
+mcu_stage_profiler_verify = "gaia.check.mcu-stage-profiler-gate"
+mcu_frame_pacer_gate = "gaia.report.mcu-frame-pacer-gate"
+mcu_frame_pacer_verify = "gaia.check.mcu-frame-pacer-gate"
+mcu_memory_headroom_gate = "gaia.report.mcu-memory-headroom-gate"
+mcu_memory_headroom_verify = "gaia.check.mcu-memory-headroom-gate"
+mcu_exposure_gate = "gaia.report.mcu-exposure-gate"
+mcu_exposure_verify = "gaia.check.mcu-exposure-gate"
+mcu_max_latency_sla_gate = "gaia.report.mcu-max-latency-sla-gate"
+mcu_max_latency_sla_verify = "gaia.check.mcu-max-latency-sla-gate"
+mcu_core_balance_gate = "gaia.report.mcu-core-balance-gate"
+mcu_core_balance_verify = "gaia.check.mcu-core-balance-gate"
+mcu_dma_contention_gate = "gaia.report.mcu-dma-contention-gate"
+mcu_dma_contention_verify = "gaia.check.mcu-dma-contention-gate"
+mcu_health_rollup_gate = "gaia.report.mcu-health-rollup-gate"
+mcu_health_rollup_verify = "gaia.check.mcu-health-rollup-gate"
+mcu_work_scheduler_gate = "gaia.report.mcu-work-scheduler-gate"
+mcu_work_scheduler_verify = "gaia.check.mcu-work-scheduler-gate"
+mcu_fleet_beacons_gate = "gaia.report.mcu-fleet-beacons-gate"
+mcu_fleet_beacons_verify = "gaia.check.mcu-fleet-beacons-gate"
+mcu_vision_compliance_gate = "gaia.report.mcu-vision-compliance-gate"
+mcu_vision_compliance_verify = "gaia.check.mcu-vision-compliance-gate"
+mcu_vision_budget_gate = "gaia.report.mcu-vision-budget-gate"
+mcu_vision_budget_verify = "gaia.check.mcu-vision-budget-gate"
+mcu_camera_integrity_gate = "gaia.report.mcu-camera-integrity-gate"
+mcu_camera_integrity_verify = "gaia.check.mcu-camera-integrity-gate"
+mcu_relay_link_gate = "gaia.report.mcu-relay-link-gate"
+mcu_relay_link_verify = "gaia.check.mcu-relay-link-gate"
+mcu_display_health_gate = "gaia.report.mcu-display-health-gate"
+mcu_display_health_verify = "gaia.check.mcu-display-health-gate"
+mcu_media_receipt_gate = "gaia.report.mcu-media-receipt-gate"
+mcu_media_receipt_verify = "gaia.check.mcu-media-receipt-gate"
+mcu_node_executive_gate = "gaia.report.mcu-node-executive-gate"
+mcu_node_executive_verify = "gaia.check.mcu-node-executive-gate"
+mcu_fleet_executive_gate = "gaia.report.mcu-fleet-executive-gate"
+mcu_fleet_executive_verify = "gaia.check.mcu-fleet-executive-gate"
+mcu_ops_health_gate = "gaia.report.mcu-ops-health-gate"
+mcu_ops_health_verify = "gaia.check.mcu-ops-health-gate"
+mcu_reliability_gate = "gaia.report.mcu-reliability-gate"
+mcu_reliability_verify = "gaia.check.mcu-reliability-gate"
+mcu_peripherals_health_gate = "gaia.report.mcu-peripherals-health-gate"
+mcu_peripherals_health_verify = "gaia.check.mcu-peripherals-health-gate"
+mcu_full_node_health_gate = "gaia.report.mcu-full-node-health-gate"
+mcu_full_node_health_verify = "gaia.check.mcu-full-node-health-gate"
+mcu_full_fleet_health_gate = "gaia.report.mcu-full-fleet-health-gate"
+mcu_full_fleet_health_verify = "gaia.check.mcu-full-fleet-health-gate"
+mcu_vision_pacing_gate = "gaia.report.mcu-vision-pacing-gate"
+mcu_vision_pacing_verify = "gaia.check.mcu-vision-pacing-gate"
+mcu_compute_efficiency_gate = "gaia.report.mcu-compute-efficiency-gate"
+mcu_compute_efficiency_verify = "gaia.check.mcu-compute-efficiency-gate"
+mcu_display_subsystem_gate = "gaia.report.mcu-display-subsystem-gate"
+mcu_display_subsystem_verify = "gaia.check.mcu-display-subsystem-gate"
+mcu_arch_audit_gate = "gaia.report.mcu-arch-audit-gate"
+mcu_arch_audit_verify = "gaia.check.mcu-arch-audit-gate"
+fw_manifest = "gaia.report.firmware"
+bundle = "gaia.report.firmware-bundle"
+bundle_verify = "gaia.check.firmware-bundle"
+release = "gaia.report.firmware-release"
+release_verify = "gaia.check.release-verify"
+policy = "gaia.check.fleet-policy"
+release_html = "gaia.report.release-html"
+
+[consts]
+"art_elf.kind" = "elf"
+"art_base_elf.kind" = "elf"
+"art_boot.kind" = "bin"
+"art_app.kind" = "bin"
+"art_base_app.kind" = "bin"
+"art_bench.kind" = "report"
+"art_calib.kind" = "report"
+"art_nvs_kv.kind" = "report"
+"art_quad.kind" = "report"
+"art_link.kind" = "report"
+"art_optics.kind" = "report"
+"art_clock.kind" = "report"
+"art_frame_budget.kind" = "report"
+"art_ota_rollout.kind" = "report"
+"art_watchdog.kind" = "report"
+"art_thermal_power.kind" = "report"
+"art_nvram_health.kind" = "report"
+"art_alerts.kind" = "report"
+"art_calib_session.kind" = "report"
+"art_power_rails.kind" = "report"
+"art_fleet_peers.kind" = "report"
+"art_stage_profiler.kind" = "report"
+"art_frame_pacer.kind" = "report"
+"art_memory_headroom.kind" = "report"
+"art_exposure.kind" = "report"
+"art_max_latency_sla.kind" = "report"
+"art_core_balance.kind" = "report"
+"art_dma_contention.kind" = "report"
+"art_health_rollup.kind" = "report"
+"art_work_scheduler.kind" = "report"
+"art_fleet_beacons.kind" = "report"
+"art_vision_compliance.kind" = "report"
+"art_vision_budget.kind" = "report"
+"art_camera_integrity.kind" = "report"
+"art_relay_link.kind" = "report"
+"art_display_health.kind" = "report"
+"art_media_receipt.kind" = "report"
+"art_node_executive.kind" = "report"
+"art_fleet_executive.kind" = "report"
+"art_ops_health.kind" = "report"
+"art_reliability.kind" = "report"
+"art_peripherals_health.kind" = "report"
+"art_full_node_health.kind" = "report"
+"art_full_fleet_health.kind" = "report"
+"art_vision_pacing.kind" = "report"
+"art_compute_efficiency.kind" = "report"
+"art_display_subsystem.kind" = "report"
+"art_arch_audit.kind" = "report"
+"size.expected_float_abi" = ""
+"size.forbid_symbols" = ""
+"size.section_caps" = ""
+"size.top_symbols" = 15
+"fw_manifest.flash_mode" = "dio"
+"fw_manifest.flash_freq" = "80m"
+"fw_manifest.xtal_freq" = ""
+"bundle_verify.max_total_flash_bytes" = 0
+"bundle_verify.max_total_ram_bytes" = 0
+"release_merkle_seal.names" = "fleet-manifest.json,flash-image.bin,ota-delta.gspd,nvs.bin,calib.dmca.bin,partitions.bin,assets.bin"
+"release_merkle_verify.names" = "fleet-manifest.json,flash-image.bin,ota-delta.gspd,nvs.bin,calib.dmca.bin,partitions.bin,assets.bin"
+
+[[connects]]
+from = "pick_elf.tree"
+to = "art_elf.tree"
+
+[[connects]]
+from = "pick_base_elf.tree"
+to = "art_base_elf.tree"
+
+[[connects]]
+from = "pick_boot.tree"
+to = "art_boot.tree"
+
+[[connects]]
+from = "pick_app.tree"
+to = "art_app.tree"
+
+[[connects]]
+from = "pick_base_app.tree"
+to = "art_base_app.tree"
+
+[[connects]]
+from = "pick_bench.tree"
+to = "art_bench.tree"
+
+[[connects]]
+from = "pick_calib.tree"
+to = "art_calib.tree"
+
+[[connects]]
+from = "pick_nvs_kv.tree"
+to = "art_nvs_kv.tree"
+
+[[connects]]
+from = "pick_quad.tree"
+to = "art_quad.tree"
+
+[[connects]]
+from = "pick_link.tree"
+to = "art_link.tree"
+
+[[connects]]
+from = "pick_optics.tree"
+to = "art_optics.tree"
+
+[[connects]]
+from = "pick_clock.tree"
+to = "art_clock.tree"
+
+[[connects]]
+from = "pick_frame_budget.tree"
+to = "art_frame_budget.tree"
+
+[[connects]]
+from = "pick_ota_rollout.tree"
+to = "art_ota_rollout.tree"
+
+[[connects]]
+from = "pick_watchdog.tree"
+to = "art_watchdog.tree"
+
+[[connects]]
+from = "pick_thermal_power.tree"
+to = "art_thermal_power.tree"
+
+[[connects]]
+from = "pick_nvram_health.tree"
+to = "art_nvram_health.tree"
+
+[[connects]]
+from = "pick_alerts.tree"
+to = "art_alerts.tree"
+
+[[connects]]
+from = "pick_calib_session.tree"
+to = "art_calib_session.tree"
+
+[[connects]]
+from = "pick_power_rails.tree"
+to = "art_power_rails.tree"
+
+[[connects]]
+from = "pick_fleet_peers.tree"
+to = "art_fleet_peers.tree"
+
+[[connects]]
+from = "pick_stage_profiler.tree"
+to = "art_stage_profiler.tree"
+
+[[connects]]
+from = "pick_frame_pacer.tree"
+to = "art_frame_pacer.tree"
+
+[[connects]]
+from = "pick_memory_headroom.tree"
+to = "art_memory_headroom.tree"
+
+[[connects]]
+from = "pick_exposure.tree"
+to = "art_exposure.tree"
+
+[[connects]]
+from = "pick_max_latency_sla.tree"
+to = "art_max_latency_sla.tree"
+
+[[connects]]
+from = "pick_core_balance.tree"
+to = "art_core_balance.tree"
+
+[[connects]]
+from = "pick_dma_contention.tree"
+to = "art_dma_contention.tree"
+
+[[connects]]
+from = "pick_health_rollup.tree"
+to = "art_health_rollup.tree"
+
+[[connects]]
+from = "pick_work_scheduler.tree"
+to = "art_work_scheduler.tree"
+
+[[connects]]
+from = "pick_fleet_beacons.tree"
+to = "art_fleet_beacons.tree"
+
+[[connects]]
+from = "pick_vision_compliance.tree"
+to = "art_vision_compliance.tree"
+
+[[connects]]
+from = "pick_vision_budget.tree"
+to = "art_vision_budget.tree"
+
+[[connects]]
+from = "pick_camera_integrity.tree"
+to = "art_camera_integrity.tree"
+
+[[connects]]
+from = "pick_relay_link.tree"
+to = "art_relay_link.tree"
+
+[[connects]]
+from = "pick_display_health.tree"
+to = "art_display_health.tree"
+
+[[connects]]
+from = "pick_media_receipt.tree"
+to = "art_media_receipt.tree"
+
+[[connects]]
+from = "pick_node_executive.tree"
+to = "art_node_executive.tree"
+
+[[connects]]
+from = "pick_fleet_executive.tree"
+to = "art_fleet_executive.tree"
+
+[[connects]]
+from = "pick_ops_health.tree"
+to = "art_ops_health.tree"
+
+[[connects]]
+from = "pick_reliability.tree"
+to = "art_reliability.tree"
+
+[[connects]]
+from = "pick_peripherals_health.tree"
+to = "art_peripherals_health.tree"
+
+[[connects]]
+from = "pick_full_node_health.tree"
+to = "art_full_node_health.tree"
+
+[[connects]]
+from = "pick_full_fleet_health.tree"
+to = "art_full_fleet_health.tree"
+
+[[connects]]
+from = "pick_vision_pacing.tree"
+to = "art_vision_pacing.tree"
+
+[[connects]]
+from = "pick_compute_efficiency.tree"
+to = "art_compute_efficiency.tree"
+
+[[connects]]
+from = "pick_display_subsystem.tree"
+to = "art_display_subsystem.tree"
+
+[[connects]]
+from = "pick_arch_audit.tree"
+to = "art_arch_audit.tree"
+
+[[connects]]
+from = "partition_table.bundle"
+to = "partition_verify.bundle"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "web_verify.bundle"
+
+[[connects]]
+from = "art_base_elf.artifact"
+to = "mcu_pack_base.elf"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "mcu_pack_base.web_bundle"
+
+[[connects]]
+from = "art_elf.artifact"
+to = "mcu_pack.elf"
+
+[[connects]]
+from = "web_bundle.bundle"
+to = "mcu_pack.web_bundle"
+
+[[connects]]
+from = "mcu_pack.bundle"
+to = "mcu_pack_verify.bundle"
+
+[[connects]]
+from = "mcu_pack_base.manifest"
+to = "mcu_budget_diff.baseline"
+
+[[connects]]
+from = "mcu_pack.manifest"
+to = "mcu_budget_diff.candidate"
+
+[[connects]]
+from = "mcu_budget_diff.report"
+to = "mcu_budget_diff_verify.diff_report"
+
+[[connects]]
+from = "art_bench.artifact"
+to = "mcu_latency_gate.metrics_report"
+
+[[connects]]
+from = "mcu_latency_gate.report"
+to = "mcu_latency_verify.latency_report"
+
+[[connects]]
+from = "art_calib.artifact"
+to = "mcu_calib_gate.calibration_json"
+
+[[connects]]
+from = "mcu_calib_gate.report"
+to = "mcu_calib_verify.receipt"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "mcu_calib_verify.blob"
+
+[[connects]]
+from = "art_app.artifact"
+to = "boot_health_pack.app_image"
+
+[[connects]]
+from = "boot_health_pack.blob"
+to = "boot_health_verify.blob"
+
+[[connects]]
+from = "boot_health_pack.report"
+to = "boot_health_verify.manifest"
+
+[[connects]]
+from = "art_app.artifact"
+to = "boot_health_verify.app_image"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "nvs_pack.calib_dmca_bin"
+
+[[connects]]
+from = "boot_health_pack.blob"
+to = "nvs_pack.boot_dmbh_bin"
+
+[[connects]]
+from = "art_nvs_kv.artifact"
+to = "nvs_pack.kv_manifest"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "nvs_verify.nvs_bin"
+
+[[connects]]
+from = "nvs_pack.report"
+to = "nvs_verify.manifest"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "nvs_verify.calib_dmca_bin"
+
+[[connects]]
+from = "boot_health_pack.blob"
+to = "nvs_verify.boot_dmbh_bin"
+
+[[connects]]
+from = "art_boot.artifact"
+to = "flash_compose.bootloader"
+
+[[connects]]
+from = "partition_table.bin"
+to = "flash_compose.partition_table"
+
+[[connects]]
+from = "art_app.artifact"
+to = "flash_compose.app"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "flash_compose.data_payloads0"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "flash_compose.data_payloads1"
+
+[[connects]]
+from = "flash_compose.bundle"
+to = "flash_verify.bundle"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_diff.base"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_diff.target"
+
+[[connects]]
+from = "ota_diff.bundle"
+to = "ota_diff_verify.bundle"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_diff_verify.base"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_diff_verify.target"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_apply.base_image"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "ota_apply.delta_patch"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_apply.expected_image"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "ota_apply.delta_manifest"
+
+[[connects]]
+from = "ota_apply.report"
+to = "ota_apply_verify.receipt"
+
+[[connects]]
+from = "art_base_app.artifact"
+to = "ota_apply_verify.base_image"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "ota_apply_verify.delta_patch"
+
+[[connects]]
+from = "art_app.artifact"
+to = "ota_apply_verify.expected_image"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "ota_apply_verify.delta_manifest"
+
+[[connects]]
+from = "size.report"
+to = "fw_manifest.elf_report"
+
+[[connects]]
+from = "flash_compose.image"
+to = "fw_manifest.image"
+
+[[connects]]
+from = "fw_manifest.manifest"
+to = "bundle.manifests0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "bundle_verify.bundle"
+
+[[connects]]
+from = "flash_compose.image"
+to = "bundle_verify.images0"
+
+[[connects]]
+from = "bundle.bundle"
+to = "release.bundle"
+
+[[connects]]
+from = "bundle.summary"
+to = "release.summary"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "release.verify"
+
+[[connects]]
+from = "flash_compose.image"
+to = "release.images0"
+
+[[connects]]
+from = "web_bundle.manifest"
+to = "release.web_bundle_manifest"
+
+[[connects]]
+from = "release.release"
+to = "release_verify.release"
+
+[[connects]]
+from = "bundle_verify.report"
+to = "policy.gates0"
+
+[[connects]]
+from = "partition_verify.report"
+to = "policy.gates1"
+
+[[connects]]
+from = "web_verify.report"
+to = "policy.gates2"
+
+[[connects]]
+from = "mcu_pack_verify.report"
+to = "policy.gates3"
+
+[[connects]]
+from = "flash_verify.report"
+to = "policy.gates4"
+
+[[connects]]
+from = "ota_diff_verify.report"
+to = "policy.gates5"
+
+[[connects]]
+from = "release_verify.report"
+to = "policy.gates6"
+
+[[connects]]
+from = "mcu_budget_diff_verify.report"
+to = "policy.gates7"
+
+[[connects]]
+from = "mcu_latency_verify.report"
+to = "policy.gates8"
+
+[[connects]]
+from = "ota_apply_verify.report"
+to = "policy.gates9"
+
+[[connects]]
+from = "mcu_calib_verify.report"
+to = "policy.gates10"
+
+[[connects]]
+from = "nvs_verify.report"
+to = "policy.gates11"
+
+[[connects]]
+from = "mcu_pack.manifest"
+to = "mcu_fleet_manifest.artifacts0"
+
+[[connects]]
+from = "flash_compose.manifest"
+to = "mcu_fleet_manifest.artifacts1"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "mcu_fleet_manifest.artifacts2"
+
+[[connects]]
+from = "mcu_calib_gate.report"
+to = "mcu_fleet_manifest.artifacts3"
+
+[[connects]]
+from = "nvs_pack.report"
+to = "mcu_fleet_manifest.artifacts4"
+
+[[connects]]
+from = "mcu_latency_gate.report"
+to = "mcu_fleet_manifest.artifacts5"
+
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "mcu_fleet_verify.manifest"
+
+[[connects]]
+from = "mcu_fleet_verify.report"
+to = "policy.gates12"
+
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "release_merkle_seal.artifacts0"
+
+[[connects]]
+from = "flash_compose.image"
+to = "release_merkle_seal.artifacts1"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "release_merkle_seal.artifacts2"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "release_merkle_seal.artifacts3"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "release_merkle_seal.artifacts4"
+
+[[connects]]
+from = "partition_table.bin"
+to = "release_merkle_seal.artifacts5"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "release_merkle_seal.artifacts6"
+
+[[connects]]
+from = "release_merkle_seal.report"
+to = "release_merkle_verify.seal"
+
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "release_merkle_verify.artifacts0"
+
+[[connects]]
+from = "flash_compose.image"
+to = "release_merkle_verify.artifacts1"
+
+[[connects]]
+from = "ota_diff.patch"
+to = "release_merkle_verify.artifacts2"
+
+[[connects]]
+from = "nvs_pack.bin"
+to = "release_merkle_verify.artifacts3"
+
+[[connects]]
+from = "mcu_calib_gate.blob"
+to = "release_merkle_verify.artifacts4"
+
+[[connects]]
+from = "partition_table.bin"
+to = "release_merkle_verify.artifacts5"
+
+[[connects]]
+from = "web_bundle.assets_bin"
+to = "release_merkle_verify.artifacts6"
+
+[[connects]]
+from = "release_merkle_verify.report"
+to = "policy.gates13"
+
+[[connects]]
+from = "art_quad.artifact"
+to = "mcu_quad_gate.stability_json"
+
+[[connects]]
+from = "mcu_quad_gate.report"
+to = "mcu_quad_verify.receipt"
+
+[[connects]]
+from = "mcu_quad_verify.report"
+to = "policy.gates14"
+
+[[connects]]
+from = "boot_health_verify.report"
+to = "policy.gates15"
+
+[[connects]]
+from = "art_link.artifact"
+to = "mcu_link_gate.link_health_json"
+
+[[connects]]
+from = "mcu_link_gate.report"
+to = "mcu_link_verify.receipt"
+
+[[connects]]
+from = "mcu_link_verify.report"
+to = "policy.gates16"
+
+[[connects]]
+from = "art_optics.artifact"
+to = "mcu_optics_gate.optics_json"
+
+[[connects]]
+from = "mcu_optics_gate.report"
+to = "mcu_optics_verify.receipt"
+
+[[connects]]
+from = "mcu_optics_verify.report"
+to = "policy.gates17"
+
+[[connects]]
+from = "art_clock.artifact"
+to = "mcu_clock_gate.clock_sync_json"
+
+[[connects]]
+from = "mcu_clock_gate.report"
+to = "mcu_clock_verify.receipt"
+
+[[connects]]
+from = "mcu_clock_verify.report"
+to = "policy.gates18"
+
+[[connects]]
+from = "art_frame_budget.artifact"
+to = "mcu_frame_budget_gate.frame_budget_json"
+
+[[connects]]
+from = "mcu_frame_budget_gate.report"
+to = "mcu_frame_budget_verify.receipt"
+
+[[connects]]
+from = "mcu_frame_budget_verify.report"
+to = "policy.gates19"
+
+[[connects]]
+from = "art_ota_rollout.artifact"
+to = "mcu_ota_rollout_gate.ota_rollout_json"
+
+[[connects]]
+from = "mcu_ota_rollout_gate.report"
+to = "mcu_ota_rollout_verify.receipt"
+
+[[connects]]
+from = "mcu_ota_rollout_verify.report"
+to = "policy.gates20"
+
+[[connects]]
+from = "art_watchdog.artifact"
+to = "mcu_watchdog_gate.watchdog_json"
+
+[[connects]]
+from = "mcu_watchdog_gate.report"
+to = "mcu_watchdog_verify.receipt"
+
+[[connects]]
+from = "mcu_watchdog_verify.report"
+to = "policy.gates21"
+
+[[connects]]
+from = "art_thermal_power.artifact"
+to = "mcu_thermal_power_gate.thermal_power_json"
+
+[[connects]]
+from = "mcu_thermal_power_gate.report"
+to = "mcu_thermal_power_verify.receipt"
+
+[[connects]]
+from = "mcu_thermal_power_verify.report"
+to = "policy.gates22"
+
+[[connects]]
+from = "art_nvram_health.artifact"
+to = "mcu_nvram_health_gate.nvram_health_json"
+
+[[connects]]
+from = "mcu_nvram_health_gate.report"
+to = "mcu_nvram_health_verify.receipt"
+
+[[connects]]
+from = "mcu_nvram_health_verify.report"
+to = "policy.gates23"
+
+[[connects]]
+from = "art_alerts.artifact"
+to = "mcu_alert_gate.alerts_json"
+
+[[connects]]
+from = "mcu_alert_gate.report"
+to = "mcu_alert_verify.receipt"
+
+[[connects]]
+from = "mcu_alert_verify.report"
+to = "policy.gates24"
+
+[[connects]]
+from = "art_calib_session.artifact"
+to = "mcu_calib_session_gate.calib_session_json"
+
+[[connects]]
+from = "mcu_calib_session_gate.report"
+to = "mcu_calib_session_verify.receipt"
+
+[[connects]]
+from = "mcu_calib_session_verify.report"
+to = "policy.gates25"
+
+[[connects]]
+from = "art_power_rails.artifact"
+to = "mcu_power_rails_gate.power_rails_json"
+
+[[connects]]
+from = "mcu_power_rails_gate.report"
+to = "mcu_power_rails_verify.receipt"
+
+[[connects]]
+from = "mcu_power_rails_verify.report"
+to = "policy.gates26"
+
+[[connects]]
+from = "art_fleet_peers.artifact"
+to = "mcu_fleet_peers_gate.fleet_peers_json"
+
+[[connects]]
+from = "mcu_fleet_peers_gate.report"
+to = "mcu_fleet_peers_verify.receipt"
+
+[[connects]]
+from = "mcu_fleet_peers_verify.report"
+to = "policy.gates27"
+
+[[connects]]
+from = "art_stage_profiler.artifact"
+to = "mcu_stage_profiler_gate.stage_profiler_json"
+
+[[connects]]
+from = "mcu_stage_profiler_gate.report"
+to = "mcu_stage_profiler_verify.receipt"
+
+[[connects]]
+from = "mcu_stage_profiler_verify.report"
+to = "policy.gates28"
+
+[[connects]]
+from = "art_frame_pacer.artifact"
+to = "mcu_frame_pacer_gate.frame_pacer_json"
+
+[[connects]]
+from = "mcu_frame_pacer_gate.report"
+to = "mcu_frame_pacer_verify.receipt"
+
+[[connects]]
+from = "mcu_frame_pacer_verify.report"
+to = "policy.gates29"
+
+[[connects]]
+from = "art_memory_headroom.artifact"
+to = "mcu_memory_headroom_gate.memory_headroom_json"
+
+[[connects]]
+from = "mcu_memory_headroom_gate.report"
+to = "mcu_memory_headroom_verify.receipt"
+
+[[connects]]
+from = "mcu_memory_headroom_verify.report"
+to = "policy.gates30"
+
+[[connects]]
+from = "art_exposure.artifact"
+to = "mcu_exposure_gate.telemetry"
+
+[[connects]]
+from = "mcu_exposure_gate.report"
+to = "mcu_exposure_verify.report"
+
+[[connects]]
+from = "mcu_exposure_verify.report"
+to = "policy.gates31"
+
+[[connects]]
+from = "art_max_latency_sla.artifact"
+to = "mcu_max_latency_sla_gate.telemetry"
+
+[[connects]]
+from = "mcu_max_latency_sla_gate.report"
+to = "mcu_max_latency_sla_verify.report"
+
+[[connects]]
+from = "mcu_max_latency_sla_verify.report"
+to = "policy.gates32"
+
+[[connects]]
+from = "art_core_balance.artifact"
+to = "mcu_core_balance_gate.telemetry"
+
+[[connects]]
+from = "mcu_core_balance_gate.report"
+to = "mcu_core_balance_verify.report"
+
+[[connects]]
+from = "mcu_core_balance_verify.report"
+to = "policy.gates33"
+
+[[connects]]
+from = "art_dma_contention.artifact"
+to = "mcu_dma_contention_gate.telemetry"
+
+[[connects]]
+from = "mcu_dma_contention_gate.report"
+to = "mcu_dma_contention_verify.report"
+
+[[connects]]
+from = "mcu_dma_contention_verify.report"
+to = "policy.gates34"
+
+[[connects]]
+from = "art_health_rollup.artifact"
+to = "mcu_health_rollup_gate.telemetry"
+
+[[connects]]
+from = "mcu_health_rollup_gate.report"
+to = "mcu_health_rollup_verify.report"
+
+[[connects]]
+from = "mcu_health_rollup_verify.report"
+to = "policy.gates35"
+
+[[connects]]
+from = "art_work_scheduler.artifact"
+to = "mcu_work_scheduler_gate.telemetry"
+
+[[connects]]
+from = "mcu_work_scheduler_gate.report"
+to = "mcu_work_scheduler_verify.report"
+
+[[connects]]
+from = "mcu_work_scheduler_verify.report"
+to = "policy.gates36"
+
+[[connects]]
+from = "art_fleet_beacons.artifact"
+to = "mcu_fleet_beacons_gate.telemetry"
+
+[[connects]]
+from = "mcu_fleet_beacons_gate.report"
+to = "mcu_fleet_beacons_verify.report"
+
+[[connects]]
+from = "mcu_fleet_beacons_verify.report"
+to = "policy.gates37"
+
+[[connects]]
+from = "art_vision_compliance.artifact"
+to = "mcu_vision_compliance_gate.telemetry"
+
+[[connects]]
+from = "mcu_vision_compliance_gate.report"
+to = "mcu_vision_compliance_verify.report"
+
+[[connects]]
+from = "mcu_vision_compliance_verify.report"
+to = "policy.gates38"
+
+[[connects]]
+from = "art_vision_budget.artifact"
+to = "mcu_vision_budget_gate.telemetry"
+
+[[connects]]
+from = "mcu_vision_budget_gate.report"
+to = "mcu_vision_budget_verify.report"
+
+[[connects]]
+from = "mcu_vision_budget_verify.report"
+to = "policy.gates39"
+
+[[connects]]
+from = "art_camera_integrity.artifact"
+to = "mcu_camera_integrity_gate.telemetry"
+
+[[connects]]
+from = "mcu_camera_integrity_gate.report"
+to = "mcu_camera_integrity_verify.report"
+
+[[connects]]
+from = "mcu_camera_integrity_verify.report"
+to = "policy.gates40"
+
+[[connects]]
+from = "art_relay_link.artifact"
+to = "mcu_relay_link_gate.telemetry"
+
+[[connects]]
+from = "mcu_relay_link_gate.report"
+to = "mcu_relay_link_verify.report"
+
+[[connects]]
+from = "mcu_relay_link_verify.report"
+to = "policy.gates41"
+
+[[connects]]
+from = "art_display_health.artifact"
+to = "mcu_display_health_gate.telemetry"
+
+[[connects]]
+from = "mcu_display_health_gate.report"
+to = "mcu_display_health_verify.report"
+
+[[connects]]
+from = "mcu_display_health_verify.report"
+to = "policy.gates42"
+
+[[connects]]
+from = "art_media_receipt.artifact"
+to = "mcu_media_receipt_gate.telemetry"
+
+[[connects]]
+from = "mcu_media_receipt_gate.report"
+to = "mcu_media_receipt_verify.report"
+
+[[connects]]
+from = "mcu_media_receipt_verify.report"
+to = "policy.gates43"
+
+[[connects]]
+from = "art_node_executive.artifact"
+to = "mcu_node_executive_gate.telemetry"
+
+[[connects]]
+from = "mcu_node_executive_gate.report"
+to = "mcu_node_executive_verify.report"
+
+[[connects]]
+from = "mcu_node_executive_verify.report"
+to = "policy.gates44"
+
+[[connects]]
+from = "art_fleet_executive.artifact"
+to = "mcu_fleet_executive_gate.telemetry"
+
+[[connects]]
+from = "mcu_fleet_executive_gate.report"
+to = "mcu_fleet_executive_verify.report"
+
+[[connects]]
+from = "mcu_fleet_executive_verify.report"
+to = "policy.gates45"
+
+[[connects]]
+from = "art_ops_health.artifact"
+to = "mcu_ops_health_gate.ops_health"
+
+[[connects]]
+from = "mcu_ops_health_gate.report"
+to = "mcu_ops_health_verify.report"
+
+[[connects]]
+from = "mcu_ops_health_verify.report"
+to = "policy.gates46"
+
+[[connects]]
+from = "art_reliability.artifact"
+to = "mcu_reliability_gate.reliability"
+
+[[connects]]
+from = "mcu_reliability_gate.report"
+to = "mcu_reliability_verify.report"
+
+[[connects]]
+from = "mcu_reliability_verify.report"
+to = "policy.gates47"
+
+[[connects]]
+from = "art_peripherals_health.artifact"
+to = "mcu_peripherals_health_gate.peripherals_health"
+
+[[connects]]
+from = "mcu_peripherals_health_gate.report"
+to = "mcu_peripherals_health_verify.report"
+
+[[connects]]
+from = "mcu_peripherals_health_verify.report"
+to = "policy.gates48"
+
+[[connects]]
+from = "art_full_node_health.artifact"
+to = "mcu_full_node_health_gate.full_node_health"
+
+[[connects]]
+from = "mcu_full_node_health_gate.report"
+to = "mcu_full_node_health_verify.report"
+
+[[connects]]
+from = "mcu_full_node_health_verify.report"
+to = "policy.gates49"
+
+[[connects]]
+from = "art_full_fleet_health.artifact"
+to = "mcu_full_fleet_health_gate.full_fleet_health"
+
+[[connects]]
+from = "mcu_full_fleet_health_gate.report"
+to = "mcu_full_fleet_health_verify.report"
+
+[[connects]]
+from = "mcu_full_fleet_health_verify.report"
+to = "policy.gates50"
+
+[[connects]]
+from = "art_vision_pacing.artifact"
+to = "mcu_vision_pacing_gate.vision_pacing"
+
+[[connects]]
+from = "mcu_vision_pacing_gate.report"
+to = "mcu_vision_pacing_verify.report"
+
+[[connects]]
+from = "mcu_vision_pacing_verify.report"
+to = "policy.gates51"
+
+[[connects]]
+from = "art_compute_efficiency.artifact"
+to = "mcu_compute_efficiency_gate.compute_efficiency"
+
+[[connects]]
+from = "mcu_compute_efficiency_gate.report"
+to = "mcu_compute_efficiency_verify.report"
+
+[[connects]]
+from = "mcu_compute_efficiency_verify.report"
+to = "policy.gates52"
+
+[[connects]]
+from = "art_display_subsystem.artifact"
+to = "mcu_display_subsystem_gate.display_subsystem"
+
+[[connects]]
+from = "mcu_display_subsystem_gate.report"
+to = "mcu_display_subsystem_verify.report"
+
+[[connects]]
+from = "mcu_display_subsystem_verify.report"
+to = "policy.gates53"
+
+[[connects]]
+from = "art_arch_audit.artifact"
+to = "mcu_arch_audit_gate.arch_audit"
+
+[[connects]]
+from = "mcu_arch_audit_gate.report"
+to = "mcu_arch_audit_verify.report"
+
+[[connects]]
+from = "mcu_arch_audit_verify.report"
+to = "policy.gates54"
+
+[[connects]]
+from = "release.release"
+to = "release_html.release"
+
+[[connects]]
+from = "policy.report"
+to = "release_html.policy_report"
+
+[[connects]]
+from = "partition_table.manifest"
+to = "release_html.partition_table"
+
+[[connects]]
+from = "mcu_pack.manifest"
+to = "release_html.mcu_image_pack"
+
+[[connects]]
+from = "flash_compose.manifest"
+to = "release_html.flash_image_compose"
+
+[[connects]]
+from = "ota_diff.manifest"
+to = "release_html.ota_sector_diff"
+
+[[connects]]
+from = "mcu_budget_diff.report"
+to = "release_html.mcu_budget_diff"
+
+[[connects]]
+from = "mcu_latency_gate.report"
+to = "release_html.mcu_latency_gate"
+
+[[connects]]
+from = "ota_apply.report"
+to = "release_html.ota_apply_verify"
+
+[[connects]]
+from = "mcu_calib_gate.report"
+to = "release_html.mcu_calib_gate"
+
+[[connects]]
+from = "nvs_pack.report"
+to = "release_html.nvs_pack"
+
+[[connects]]
+from = "mcu_fleet_manifest.report"
+to = "release_html.mcu_fleet_manifest"
+
+[[connects]]
+from = "release_merkle_seal.report"
+to = "release_html.release_merkle_seal"
+
+[[connects]]
+from = "mcu_quad_gate.report"
+to = "release_html.mcu_quad_stability_gate"
+
+[[connects]]
+from = "boot_health_pack.report"
+to = "release_html.boot_health_pack"
+
+[[connects]]
+from = "mcu_link_gate.report"
+to = "release_html.mcu_link_health_gate"
+
+[[connects]]
+from = "mcu_optics_gate.report"
+to = "release_html.mcu_optics_gate"
+
+[[connects]]
+from = "mcu_clock_gate.report"
+to = "release_html.mcu_clock_sync_gate"
+
+[[connects]]
+from = "mcu_frame_budget_gate.report"
+to = "release_html.mcu_frame_budget_gate"
+
+[[connects]]
+from = "mcu_ota_rollout_gate.report"
+to = "release_html.mcu_ota_rollout_gate"
+
+[[connects]]
+from = "mcu_watchdog_gate.report"
+to = "release_html.mcu_watchdog_gate"
+
+[[connects]]
+from = "mcu_thermal_power_gate.report"
+to = "release_html.mcu_thermal_power_gate"
+
+[[connects]]
+from = "mcu_nvram_health_gate.report"
+to = "release_html.mcu_nvram_health_gate"
+
+[[connects]]
+from = "mcu_alert_gate.report"
+to = "release_html.mcu_alert_gate"
+
+[[connects]]
+from = "mcu_calib_session_gate.report"
+to = "release_html.mcu_calib_session_gate"
+
+[[connects]]
+from = "mcu_power_rails_gate.report"
+to = "release_html.mcu_power_rails_gate"
+
+[[connects]]
+from = "mcu_fleet_peers_gate.report"
+to = "release_html.mcu_fleet_peers_gate"
+
+[[connects]]
+from = "mcu_stage_profiler_gate.report"
+to = "release_html.mcu_stage_profiler_gate"
+
+[[connects]]
+from = "mcu_frame_pacer_gate.report"
+to = "release_html.mcu_frame_pacer_gate"
+
+[[connects]]
+from = "mcu_memory_headroom_gate.report"
+to = "release_html.mcu_memory_headroom_gate"
+
+[[connects]]
+from = "mcu_exposure_gate.report"
+to = "release_html.mcu_exposure_gate"
+
+[[connects]]
+from = "mcu_max_latency_sla_gate.report"
+to = "release_html.mcu_max_latency_sla_gate"
+
+[[connects]]
+from = "mcu_core_balance_gate.report"
+to = "release_html.mcu_core_balance_gate"
+
+[[connects]]
+from = "mcu_dma_contention_gate.report"
+to = "release_html.mcu_dma_contention_gate"
+
+[[connects]]
+from = "mcu_health_rollup_gate.report"
+to = "release_html.mcu_health_rollup_gate"
+
+[[connects]]
+from = "mcu_work_scheduler_gate.report"
+to = "release_html.mcu_work_scheduler_gate"
+
+[[connects]]
+from = "mcu_fleet_beacons_gate.report"
+to = "release_html.mcu_fleet_beacons_gate"
+
+[[connects]]
+from = "mcu_vision_compliance_gate.report"
+to = "release_html.mcu_vision_compliance_gate"
+
+[[connects]]
+from = "mcu_vision_budget_gate.report"
+to = "release_html.mcu_vision_budget_gate"
+
+[[connects]]
+from = "mcu_camera_integrity_gate.report"
+to = "release_html.mcu_camera_integrity_gate"
+
+[[connects]]
+from = "mcu_relay_link_gate.report"
+to = "release_html.mcu_relay_link_gate"
+
+[[connects]]
+from = "mcu_display_health_gate.report"
+to = "release_html.mcu_display_health_gate"
+
+[[connects]]
+from = "mcu_media_receipt_gate.report"
+to = "release_html.mcu_media_receipt_gate"
+
+[[connects]]
+from = "mcu_node_executive_gate.report"
+to = "release_html.mcu_node_executive_gate"
+
+[[connects]]
+from = "mcu_fleet_executive_gate.report"
+to = "release_html.mcu_fleet_executive_gate"
+
+[[connects]]
+from = "mcu_ops_health_gate.report"
+to = "release_html.mcu_ops_health_gate"
+
+[[connects]]
+from = "mcu_reliability_gate.report"
+to = "release_html.mcu_reliability_gate"
+
+[[connects]]
+from = "mcu_peripherals_health_gate.report"
+to = "release_html.mcu_peripherals_health_gate"
+
+[[connects]]
+from = "mcu_full_node_health_gate.report"
+to = "release_html.mcu_full_node_health_gate"
+
+[[connects]]
+from = "mcu_full_fleet_health_gate.report"
+to = "release_html.mcu_full_fleet_health_gate"
+
+[[connects]]
+from = "mcu_vision_pacing_gate.report"
+to = "release_html.mcu_vision_pacing_gate"
+
+[[connects]]
+from = "mcu_compute_efficiency_gate.report"
+to = "release_html.mcu_compute_efficiency_gate"
+
+[[connects]]
+from = "mcu_display_subsystem_gate.report"
+to = "release_html.mcu_display_subsystem_gate"
+
+[[connects]]
+from = "mcu_arch_audit_gate.report"
+to = "release_html.mcu_arch_audit_gate"
+
+[inputs]
+source = ["size.tree", "pick_elf.tree", "pick_base_elf.tree", "pick_boot.tree", "pick_app.tree", "pick_base_app.tree", "pick_bench.tree", "pick_calib.tree", "pick_nvs_kv.tree", "pick_quad.tree", "pick_link.tree", "pick_optics.tree", "pick_clock.tree", "pick_frame_budget.tree", "pick_ota_rollout.tree", "pick_watchdog.tree", "pick_thermal_power.tree", "pick_nvram_health.tree", "pick_alerts.tree", "pick_calib_session.tree", "pick_power_rails.tree", "pick_fleet_peers.tree", "pick_stage_profiler.tree", "pick_frame_pacer.tree", "pick_memory_headroom.tree", "pick_exposure.tree", "pick_max_latency_sla.tree", "pick_core_balance.tree", "pick_dma_contention.tree", "pick_health_rollup.tree", "pick_work_scheduler.tree", "pick_fleet_beacons.tree", "pick_vision_compliance.tree", "pick_vision_budget.tree", "pick_camera_integrity.tree", "pick_relay_link.tree", "pick_display_health.tree", "pick_media_receipt.tree", "pick_node_executive.tree", "pick_fleet_executive.tree", "pick_ops_health.tree", "pick_reliability.tree", "pick_peripherals_health.tree", "pick_full_node_health.tree", "pick_full_fleet_health.tree", "pick_vision_pacing.tree", "pick_compute_efficiency.tree", "pick_display_subsystem.tree", "pick_arch_audit.tree", "web_bundle.assets"]
+
+[outputs]
+flash_bundle = "flash_compose.bundle"
+flash_image = "flash_compose.image"
+flash_manifest = "flash_compose.manifest"
+flash_summary = "flash_compose.summary"
+flash_verify = "flash_verify.report"
+partitions_bin = "partition_table.bin"
+partitions_json = "partition_table.manifest"
+partitions_md = "partition_table.summary"
+partition_verify = "partition_verify.report"
+web_bundle = "web_bundle.bundle"
+web_manifest = "web_bundle.manifest"
+web_index_rs = "web_bundle.index_rs"
+web_verify = "web_verify.report"
+ota_bundle_manifest = "mcu_pack.manifest"
+ota_bundle_summary = "mcu_pack.summary"
+mcu_pack_verify = "mcu_pack_verify.report"
+mcu_budget_diff = "mcu_budget_diff.report"
+mcu_budget_diff_summary = "mcu_budget_diff.summary"
+mcu_budget_diff_verify = "mcu_budget_diff_verify.report"
+mcu_latency_gate = "mcu_latency_gate.report"
+mcu_latency_gate_summary = "mcu_latency_gate.summary"
+mcu_latency_verify = "mcu_latency_verify.report"
+calib_gate_report = "mcu_calib_gate.report"
+calib_gate_summary = "mcu_calib_gate.summary"
+calib_dmca_bin = "mcu_calib_gate.blob"
+calib_gate_verify = "mcu_calib_verify.report"
+boot_dmbh_bin = "boot_health_pack.blob"
+boot_health_manifest = "boot_health_pack.report"
+boot_health_summary = "boot_health_pack.summary"
+boot_health_verify = "boot_health_verify.report"
+nvs_bin = "nvs_pack.bin"
+nvs_manifest = "nvs_pack.report"
+nvs_summary = "nvs_pack.summary"
+nvs_verify = "nvs_verify.report"
+ota_patch_bin = "ota_diff.patch"
+ota_patch_json = "ota_diff.manifest"
+ota_patch_md = "ota_diff.summary"
+ota_diff_verify = "ota_diff_verify.report"
+ota_apply_receipt = "ota_apply.report"
+ota_apply_summary = "ota_apply.summary"
+ota_apply_verify = "ota_apply_verify.report"
+mcu_fleet_manifest = "mcu_fleet_manifest.report"
+mcu_fleet_summary = "mcu_fleet_manifest.summary"
+mcu_fleet_verify = "mcu_fleet_verify.report"
+release_merkle_seal = "release_merkle_seal.report"
+release_merkle_summary = "release_merkle_seal.summary"
+release_merkle_verify = "release_merkle_verify.report"
+quad_stability_report = "mcu_quad_gate.report"
+quad_stability_summary = "mcu_quad_gate.summary"
+quad_stability_verify = "mcu_quad_verify.report"
+link_health_report = "mcu_link_gate.report"
+link_health_summary = "mcu_link_gate.summary"
+link_health_verify = "mcu_link_verify.report"
+optics_gate_report = "mcu_optics_gate.report"
+optics_gate_summary = "mcu_optics_gate.summary"
+optics_gate_verify = "mcu_optics_verify.report"
+clock_sync_report = "mcu_clock_gate.report"
+clock_sync_summary = "mcu_clock_gate.summary"
+clock_sync_verify = "mcu_clock_verify.report"
+frame_budget_report = "mcu_frame_budget_gate.report"
+frame_budget_summary = "mcu_frame_budget_gate.summary"
+frame_budget_verify = "mcu_frame_budget_verify.report"
+ota_rollout_report = "mcu_ota_rollout_gate.report"
+ota_rollout_summary = "mcu_ota_rollout_gate.summary"
+ota_rollout_verify = "mcu_ota_rollout_verify.report"
+watchdog_report = "mcu_watchdog_gate.report"
+watchdog_summary = "mcu_watchdog_gate.summary"
+watchdog_verify = "mcu_watchdog_verify.report"
+thermal_power_report = "mcu_thermal_power_gate.report"
+thermal_power_summary = "mcu_thermal_power_gate.summary"
+thermal_power_verify = "mcu_thermal_power_verify.report"
+nvram_health_report = "mcu_nvram_health_gate.report"
+nvram_health_summary = "mcu_nvram_health_gate.summary"
+nvram_health_verify = "mcu_nvram_health_verify.report"
+alert_gate_report = "mcu_alert_gate.report"
+alert_gate_summary = "mcu_alert_gate.summary"
+alert_gate_verify = "mcu_alert_verify.report"
+calib_session_report = "mcu_calib_session_gate.report"
+calib_session_summary = "mcu_calib_session_gate.summary"
+calib_session_verify = "mcu_calib_session_verify.report"
+power_rails_report = "mcu_power_rails_gate.report"
+power_rails_summary = "mcu_power_rails_gate.summary"
+power_rails_verify = "mcu_power_rails_verify.report"
+fleet_peers_report = "mcu_fleet_peers_gate.report"
+fleet_peers_summary = "mcu_fleet_peers_gate.summary"
+fleet_peers_verify = "mcu_fleet_peers_verify.report"
+stage_profiler_report = "mcu_stage_profiler_gate.report"
+stage_profiler_summary = "mcu_stage_profiler_gate.summary"
+stage_profiler_verify = "mcu_stage_profiler_verify.report"
+frame_pacer_report = "mcu_frame_pacer_gate.report"
+frame_pacer_summary = "mcu_frame_pacer_gate.summary"
+frame_pacer_verify = "mcu_frame_pacer_verify.report"
+memory_headroom_report = "mcu_memory_headroom_gate.report"
+memory_headroom_summary = "mcu_memory_headroom_gate.summary"
+memory_headroom_verify = "mcu_memory_headroom_verify.report"
+exposure_report = "mcu_exposure_gate.report"
+exposure_summary = "mcu_exposure_gate.summary"
+exposure_verify = "mcu_exposure_verify.report"
+max_latency_sla_report = "mcu_max_latency_sla_gate.report"
+max_latency_sla_summary = "mcu_max_latency_sla_gate.summary"
+max_latency_sla_verify = "mcu_max_latency_sla_verify.report"
+core_balance_report = "mcu_core_balance_gate.report"
+core_balance_summary = "mcu_core_balance_gate.summary"
+core_balance_verify = "mcu_core_balance_verify.report"
+dma_contention_report = "mcu_dma_contention_gate.report"
+dma_contention_summary = "mcu_dma_contention_gate.summary"
+dma_contention_verify = "mcu_dma_contention_verify.report"
+health_rollup_report = "mcu_health_rollup_gate.report"
+health_rollup_summary = "mcu_health_rollup_gate.summary"
+health_rollup_verify = "mcu_health_rollup_verify.report"
+work_scheduler_report = "mcu_work_scheduler_gate.report"
+work_scheduler_summary = "mcu_work_scheduler_gate.summary"
+work_scheduler_verify = "mcu_work_scheduler_verify.report"
+fleet_beacons_report = "mcu_fleet_beacons_gate.report"
+fleet_beacons_summary = "mcu_fleet_beacons_gate.summary"
+fleet_beacons_verify = "mcu_fleet_beacons_verify.report"
+vision_compliance_report = "mcu_vision_compliance_gate.report"
+vision_compliance_summary = "mcu_vision_compliance_gate.summary"
+vision_compliance_verify = "mcu_vision_compliance_verify.report"
+vision_budget_report = "mcu_vision_budget_gate.report"
+vision_budget_summary = "mcu_vision_budget_gate.summary"
+vision_budget_verify = "mcu_vision_budget_verify.report"
+camera_integrity_report = "mcu_camera_integrity_gate.report"
+camera_integrity_summary = "mcu_camera_integrity_gate.summary"
+camera_integrity_verify = "mcu_camera_integrity_verify.report"
+relay_link_report = "mcu_relay_link_gate.report"
+relay_link_summary = "mcu_relay_link_gate.summary"
+relay_link_verify = "mcu_relay_link_verify.report"
+display_health_report = "mcu_display_health_gate.report"
+display_health_summary = "mcu_display_health_gate.summary"
+display_health_verify = "mcu_display_health_verify.report"
+media_receipt_report = "mcu_media_receipt_gate.report"
+media_receipt_summary = "mcu_media_receipt_gate.summary"
+media_receipt_verify = "mcu_media_receipt_verify.report"
+node_executive_report = "mcu_node_executive_gate.report"
+node_executive_summary = "mcu_node_executive_gate.summary"
+node_executive_verify = "mcu_node_executive_verify.report"
+fleet_executive_report = "mcu_fleet_executive_gate.report"
+fleet_executive_summary = "mcu_fleet_executive_gate.summary"
+fleet_executive_verify = "mcu_fleet_executive_verify.report"
+ops_health_report = "mcu_ops_health_gate.report"
+ops_health_summary = "mcu_ops_health_gate.summary"
+ops_health_verify = "mcu_ops_health_verify.report"
+reliability_report = "mcu_reliability_gate.report"
+reliability_summary = "mcu_reliability_gate.summary"
+reliability_verify = "mcu_reliability_verify.report"
+peripherals_health_report = "mcu_peripherals_health_gate.report"
+peripherals_health_summary = "mcu_peripherals_health_gate.summary"
+peripherals_health_verify = "mcu_peripherals_health_verify.report"
+full_node_health_report = "mcu_full_node_health_gate.report"
+full_node_health_summary = "mcu_full_node_health_gate.summary"
+full_node_health_verify = "mcu_full_node_health_verify.report"
+full_fleet_health_report = "mcu_full_fleet_health_gate.report"
+full_fleet_health_summary = "mcu_full_fleet_health_gate.summary"
+full_fleet_health_verify = "mcu_full_fleet_health_verify.report"
+vision_pacing_report = "mcu_vision_pacing_gate.report"
+vision_pacing_summary = "mcu_vision_pacing_gate.summary"
+vision_pacing_verify = "mcu_vision_pacing_verify.report"
+compute_efficiency_report = "mcu_compute_efficiency_gate.report"
+compute_efficiency_summary = "mcu_compute_efficiency_gate.summary"
+compute_efficiency_verify = "mcu_compute_efficiency_verify.report"
+display_subsystem_report = "mcu_display_subsystem_gate.report"
+display_subsystem_summary = "mcu_display_subsystem_gate.summary"
+display_subsystem_verify = "mcu_display_subsystem_verify.report"
+arch_audit_report = "mcu_arch_audit_gate.report"
+arch_audit_summary = "mcu_arch_audit_gate.summary"
+arch_audit_verify = "mcu_arch_audit_verify.report"
+release = "release.release"
+release_verify = "release_verify.report"
+policy_report = "policy.report"
+policy_summary = "policy.summary"
+release_html = "release_html.html"
+
+[parameters.product_name]
+type = "string"
+default = "mcu-factory-ota"
+description = "Logical product identifier recorded in fleet-manifest.json, mcu-latency-gate, mcu-quad-stability-gate, mcu-link-health-gate, mcu-optics-gate, mcu-clock-sync-gate, mcu-frame-budget-gate, mcu-ota-rollout-gate, mcu-watchdog-gate, mcu-thermal-power-gate, mcu-nvram-health-gate, mcu-alert-gate, mcu-calib-session-gate, mcu-power-rails-gate, mcu-fleet-peers-gate, mcu-stage-profiler-gate, mcu-frame-pacer-gate, mcu-memory-headroom-gate, mcu-exposure-gate, mcu-max-latency-sla-gate, mcu-core-balance-gate, mcu-dma-contention-gate, mcu-health-rollup-gate, mcu-work-scheduler-gate, mcu-fleet-beacons-gate, mcu-vision-compliance-gate, mcu-vision-budget-gate, mcu-camera-integrity-gate, mcu-relay-link-gate, mcu-display-health-gate, mcu-media-receipt-gate, mcu-node-executive-gate, mcu-fleet-executive-gate, mcu-ops-health-gate, mcu-reliability-gate, mcu-peripherals-health-gate, mcu-full-node-health-gate, mcu-full-fleet-health-gate, mcu-vision-pacing-gate, mcu-compute-efficiency-gate, mcu-display-subsystem-gate, mcu-arch-audit-gate, mcu-fleet-manifest, and policy scorecard."
+sets = ["bundle.product", "mcu_latency_gate.product", "mcu_quad_gate.product", "mcu_link_gate.product", "mcu_optics_gate.product", "mcu_clock_gate.product", "mcu_frame_budget_gate.product", "mcu_ota_rollout_gate.product", "mcu_watchdog_gate.product", "mcu_thermal_power_gate.product", "mcu_nvram_health_gate.product", "mcu_alert_gate.product", "mcu_calib_session_gate.product", "mcu_power_rails_gate.product", "mcu_fleet_peers_gate.product", "mcu_stage_profiler_gate.product", "mcu_frame_pacer_gate.product", "mcu_memory_headroom_gate.product", "mcu_exposure_gate.product", "mcu_max_latency_sla_gate.product", "mcu_core_balance_gate.product", "mcu_dma_contention_gate.product", "mcu_health_rollup_gate.product", "mcu_work_scheduler_gate.product", "mcu_fleet_beacons_gate.product", "mcu_vision_compliance_gate.product", "mcu_vision_budget_gate.product", "mcu_camera_integrity_gate.product", "mcu_relay_link_gate.product", "mcu_display_health_gate.product", "mcu_media_receipt_gate.product", "mcu_node_executive_gate.product", "mcu_fleet_executive_gate.product", "mcu_ops_health_gate.product", "mcu_reliability_gate.product", "mcu_peripherals_health_gate.product", "mcu_full_node_health_gate.product", "mcu_full_fleet_health_gate.product", "mcu_vision_pacing_gate.product", "mcu_compute_efficiency_gate.product", "mcu_display_subsystem_gate.product", "mcu_arch_audit_gate.product", "mcu_fleet_manifest.product", "policy.product"]
+
+[parameters.image_name]
+type = "string"
+default = "device"
+description = "Logical firmware image name used inside release/images/<name>.bin."
+sets = ["bundle.names", "bundle_verify.names", "release.names"]
+
+[parameters.profile]
+type = "string"
+default = "flash-4m-core"
+description = "Caller-defined MCU flash/memory profile label recorded in partition-table, mcu-image-pack, and flash-image manifests."
+sets = ["partition_table.profile", "mcu_pack_base.profile", "mcu_pack.profile", "flash_compose.profile"]
+
+[parameters.chip]
+type = "string"
+default = ""
+description = "MCU family identifier recorded in manifest.json."
+sets = ["fw_manifest.chip"]
+
+[parameters.target_triple]
+type = "string"
+default = ""
+description = "Target triple validated against the ELF header and recorded in mcu-fleet-manifest."
+sets = ["size.target_triple", "fw_manifest.target_triple", "mcu_fleet_manifest.targets"]
+
+[parameters.elf]
+type = "string"
+default = "bin/app.elf"
+description = "Relative path to the candidate firmware ELF inside the device component."
+sets = ["size.elf", "pick_elf.path"]
+
+[parameters.base_elf]
+type = "string"
+default = "bin/base_app.elf"
+description = "Relative path to the baseline firmware ELF compared by gaia.report.mcu-budget-diff."
+sets = ["pick_base_elf.path"]
+
+[parameters.max_flash_bytes]
+type = "int"
+default = 0
+description = "Optional static ELF flash ceiling checked by gaia.size.elf (0 disables)."
+sets = ["size.max_flash_bytes"]
+
+[parameters.max_ram_bytes]
+type = "int"
+default = 0
+description = "Optional static ELF RAM ceiling checked by gaia.size.elf (0 disables)."
+sets = ["size.max_ram_bytes"]
+
+[parameters.ram_exclude]
+type = "string"
+default = ""
+description = "Optional comma/space-separated names of writable ELF sections left out of the static RAM count (exact or trailing * prefix wildcard): sections the linker script marks writable that take no RAM, such as a placeholder that reserves addresses or the stack (for example, .stack,.rotext_dummy)."
+sets = ["size.ram_exclude"]
+
+[parameters.flash_size_bytes]
+type = "int"
+default = 4194304
+description = "Target NOR flash size in bytes (4 KiB aligned; default 4 MiB)."
+sets = ["partition_table.flash_size_bytes", "partition_verify.expected_flash_size_bytes", "flash_compose.flash_size_bytes", "flash_verify.expected_flash_size_bytes"]
+
+[parameters.flash_size_label]
+type = "string"
+default = "4MB"
+description = "Human flash size label recorded in manifest.json."
+sets = ["fw_manifest.flash_size"]
+
+[parameters.table_offset]
+type = "int"
+default = 32768
+description = "Flash partition table offset (default 0x8000 / 32768)."
+sets = ["partition_table.table_offset", "flash_compose.table_offset"]
+
+[parameters.partition_spec]
+type = "string"
+description = "Declarative JSON or CSV partition-table specification compiled by gaia.firmware.partition-table."
+sets = ["partition_table.spec"]
+
+[parameters.require_ab_ota]
+type = "bool"
+default = true
+description = "When true, partition-table and flash-image verifiers require >=2 OTA slots + 8 KiB otadata."
+sets = ["partition_verify.require_ab_ota", "flash_verify.require_ab_ota"]
+
+[parameters.bootloader_path]
+type = "string"
+default = "boot.bin"
+description = "Relative path to the 2nd-stage bootloader .bin inside the device component."
+sets = ["pick_boot.path"]
+
+[parameters.bootloader_offset]
+type = "int"
+default = 0
+description = "Numeric bootloader offset in flash (0, 4096, or 8192)."
+sets = ["flash_compose.bootloader_offset"]
+
+[parameters.app_path]
+type = "string"
+default = "app.bin"
+description = "Relative path to the target firmware app .bin inside the device component."
+sets = ["pick_app.path"]
+
+[parameters.base_app_path]
+type = "string"
+default = "base_app.bin"
+description = "Relative path to the previous/baseline app .bin used by gaia.firmware.ota-sector-diff."
+sets = ["pick_base_app.path"]
+
+[parameters.app_partition]
+type = "string"
+default = "ota_0"
+description = "Target app partition label where app.bin is placed."
+sets = ["flash_compose.app_partition"]
+
+[parameters.data_names]
+type = "string"
+default = "web_ui,nvs"
+description = "Data partition label(s) placed by gaia.firmware.flash-image-compose (default: web_ui,nvs)."
+sets = ["flash_compose.data_names"]
+
+[parameters.pad_to_flash_size]
+type = "bool"
+default = false
+description = "When true, pads flash-image.bin with 0xFF up to flash_size_bytes; when false, trims to highest written byte."
+sets = ["flash_compose.pad_to_flash_size"]
+
+[parameters.web_subdir]
+type = "string"
+default = "web"
+description = "Relative subdirectory inside the device component holding static Web UI assets."
+sets = ["web_bundle.subdir"]
+
+[parameters.web_max_bytes]
+type = "int"
+default = 786432
+description = "Flash byte budget enforced for the static Web UI bundle (default 768 KiB)."
+sets = ["web_bundle.max_total_bytes", "web_verify.max_total_bytes", "mcu_pack_base.web_flash_budget_bytes", "mcu_pack.web_flash_budget_bytes"]
+
+[parameters.web_prefer_gzip]
+type = "bool"
+default = true
+description = "When true, deduplicates precompressed .gz twins under logical routes with content_encoding=gzip."
+sets = ["web_bundle.prefer_gzip"]
+
+[parameters.web_spa_fallback]
+type = "string"
+default = ""
+description = "Optional SPA fallback route (`\"\"` auto-selects `/index.html` when present; `\"none\"` disables)."
+sets = ["web_bundle.spa_fallback"]
+
+[parameters.web_mode]
+type = "string"
+default = "paired"
+description = "Whether web assets are paired in a separate partition (`paired`) or compiled into ELF .rodata (`embedded`)."
+sets = ["mcu_pack_base.web_mode", "mcu_pack.web_mode"]
+
+[parameters.total_flash_budget_bytes]
+type = "int"
+default = 2359296
+description = "Combined active app + web Flash budget enforced by gaia.firmware.mcu-image-pack (default 2.25 MiB)."
+sets = ["mcu_pack_base.total_flash_budget_bytes", "mcu_pack.total_flash_budget_bytes", "mcu_pack_verify.max_total_flash_bytes"]
+
+[parameters.app_flash_budget_bytes]
+type = "int"
+default = 1572864
+description = "App partition Flash budget enforced by gaia.firmware.mcu-image-pack (default 1.5 MiB)."
+sets = ["mcu_pack_base.app_flash_budget_bytes", "mcu_pack.app_flash_budget_bytes"]
+
+[parameters.sram_budget_bytes]
+type = "int"
+default = 327680
+description = "Static internal SRAM budget enforced by gaia.firmware.mcu-image-pack (default 320 KiB)."
+sets = ["mcu_pack_base.sram_budget_bytes", "mcu_pack.sram_budget_bytes", "mcu_pack_verify.max_sram_bytes"]
+
+[parameters.psram_budget_bytes]
+type = "int"
+default = 0
+description = "Static external PSRAM budget enforced by gaia.firmware.mcu-image-pack (0 enforces PSRAM-free)."
+sets = ["mcu_pack_base.psram_budget_bytes", "mcu_pack.psram_budget_bytes", "mcu_pack_verify.max_psram_bytes"]
+
+[parameters.symbol_profiles]
+type = "string"
+default = "no-soft-f64,no-u64-div"
+description = "Comma-separated ELF symbol hygiene profiles enforced by gaia.firmware.mcu-image-pack."
+sets = ["mcu_pack_base.symbol_profiles", "mcu_pack.symbol_profiles", "mcu_pack_verify.required_symbol_profiles"]
+
+[parameters.fail_on_pack_violation]
+type = "bool"
+default = true
+description = "When true, budget or symbol hygiene violations fail gaia.firmware.mcu-image-pack."
+sets = ["mcu_pack_base.fail_on_violation", "mcu_pack.fail_on_violation"]
+
+[parameters.max_flash_growth_bytes]
+type = "int"
+default = 8192
+description = "Maximum allowed signed Flash growth between baseline and candidate ELFs (-1 disables, 0 forbids any growth)."
+sets = ["mcu_budget_diff_verify.max_flash_growth_bytes"]
+
+[parameters.max_sram_growth_bytes]
+type = "int"
+default = 4096
+description = "Maximum allowed signed static SRAM growth between baseline and candidate ELFs (-1 disables, 0 forbids any growth)."
+sets = ["mcu_budget_diff_verify.max_sram_growth_bytes"]
+
+[parameters.max_psram_growth_bytes]
+type = "int"
+default = 0
+description = "Maximum allowed signed static PSRAM growth between baseline and candidate ELFs (-1 disables, 0 forbids any growth)."
+sets = ["mcu_budget_diff_verify.max_psram_growth_bytes"]
+
+[parameters.forbid_new_bad_symbols]
+type = "bool"
+default = true
+description = "When true, gaia.check.mcu-budget-diff fails if any newly forbidden ELF symbol is introduced."
+sets = ["mcu_budget_diff_verify.forbid_new_bad_symbols"]
+
+[parameters.bench_path]
+type = "string"
+default = "bench.json"
+description = "Relative path to the AVG/P50/P90/P99/MAX latency benchmark JSON inside the device component."
+sets = ["pick_bench.path"]
+
+[parameters.max_frame_us]
+type = "int"
+default = 33333
+description = "Hard worst-case MAX frame-time ceiling in microseconds (0 disables)."
+sets = ["mcu_latency_gate.max_frame_us", "mcu_latency_verify.max_frame_us", "mcu_fleet_manifest.max_frame_us", "mcu_fleet_verify.max_frame_us"]
+
+[parameters.p99_frame_us]
+type = "int"
+default = 30000
+description = "99th-percentile frame-time ceiling in microseconds (0 disables)."
+sets = ["mcu_latency_gate.p99_frame_us", "mcu_latency_verify.p99_frame_us"]
+
+[parameters.max_det_us]
+type = "int"
+default = 10000
+description = "Hard worst-case MAX detection/inference latency ceiling in microseconds (0 disables)."
+sets = ["mcu_latency_gate.max_det_us", "mcu_latency_verify.max_det_us", "mcu_fleet_manifest.max_det_us", "mcu_fleet_verify.max_det_us"]
+
+[parameters.max_spike_ratio_x100]
+type = "int"
+default = 200
+description = "Ceiling on integer round(max_us * 100 / p50_us) jitter ratio (200 = 2.00x; 0 disables)."
+sets = ["mcu_latency_gate.max_spike_ratio_x100", "mcu_latency_verify.max_spike_ratio_x100"]
+
+[parameters.fail_on_latency_violation]
+type = "bool"
+default = true
+description = "When true, any MAX/P99/det/spike violation fails gaia.report.mcu-latency-gate."
+sets = ["mcu_latency_gate.fail_on_violation"]
+
+[parameters.calib_path]
+type = "string"
+default = "calib.json"
+description = "Relative path to the factory camera calibration JSON inside the device component."
+sets = ["pick_calib.path"]
+
+[parameters.max_reproj_err_milli_px]
+type = "int"
+default = 500
+description = "Maximum allowed calibration reprojection error in milli-pixels (0 disables)."
+sets = ["mcu_calib_gate.max_reproj_err_milli_px", "mcu_calib_verify.max_reproj_err_milli_px"]
+
+[parameters.max_fov_deg]
+type = "int"
+default = 160
+description = "Maximum allowed horizontal/vertical camera FoV in degrees (0 disables)."
+sets = ["mcu_calib_gate.max_fov_deg", "mcu_calib_verify.max_fov_deg"]
+
+[parameters.max_focal_ratio_x100]
+type = "int"
+default = 110
+description = "Maximum allowed focal aspect ratio max(fx/fy, fy/fx) * 100 (110 = 1.10x; 0 disables)."
+sets = ["mcu_calib_gate.max_focal_ratio_x100", "mcu_calib_verify.max_focal_ratio_x100"]
+
+[parameters.nvs_kv_path]
+type = "string"
+default = "nvs.json"
+description = "Relative path to the factory NVS key-value JSON manifest inside the device component."
+sets = ["pick_nvs_kv.path"]
+
+[parameters.nvs_partition_size_bytes]
+type = "int"
+default = 24576
+description = "ESP-IDF NVS v2 partition size in bytes (multiple of 4096 B, >= 12288 B; default 24 KiB)."
+sets = ["nvs_pack.partition_size_bytes"]
+
+[parameters.ota_sector_size]
+type = "int"
+default = 4096
+description = "Flash erase sector granularity for gaia.firmware.ota-sector-diff (default 4096 B)."
+sets = ["ota_diff.sector_size"]
+
+[parameters.release_version]
+type = "string"
+default = "0.1.0"
+description = "Semantic release version stamped into mcu-fleet-manifest and release-merkle-seal."
+sets = ["mcu_fleet_manifest.release_version", "release_merkle_seal.release_version"]
+
+[parameters.git_rev]
+type = "string"
+default = "000000000000"
+description = "Git commit revision stamped into mcu-fleet-manifest and release-merkle-seal."
+sets = ["mcu_fleet_manifest.git_rev", "release_merkle_seal.git_rev"]
+
+[parameters.fail_on_fleet_violation]
+type = "bool"
+default = true
+description = "When true, any target/digest/ceiling violation fails gaia.report.mcu-fleet-manifest."
+sets = ["mcu_fleet_manifest.fail_on_violation"]
+
+[parameters.quad_stability_path]
+type = "string"
+default = "quad-stability.json"
+description = "Relative path to the recorded quad corner-stability & pose-flip JSON inside the device component."
+sets = ["pick_quad.path"]
+
+[parameters.quad_max_jitter_px]
+type = "float"
+default = 3.0
+description = "Hard maximum allowed quad corner jitter in pixels."
+sets = ["mcu_quad_gate.max_jitter_px", "mcu_quad_verify.max_jitter_px"]
+
+[parameters.quad_max_skew_pct]
+type = "float"
+default = 12.0
+description = "Hard maximum allowed opposite-side trapezoid skew in percent."
+sets = ["mcu_quad_gate.max_skew_pct", "mcu_quad_verify.max_skew_pct"]
+
+[parameters.quad_max_pose_flips]
+type = "int"
+default = 0
+description = "Maximum allowed 3D pose flips (0 enforces zero flips)."
+sets = ["mcu_quad_gate.max_pose_flips", "mcu_quad_verify.max_pose_flips"]
+
+[parameters.quad_max_drift_events]
+type = "int"
+default = 0
+description = "Maximum allowed corner-drift events (0 enforces zero drift events)."
+sets = ["mcu_quad_gate.max_drift_events", "mcu_quad_verify.max_drift_events"]
+
+[parameters.fail_on_quad_violation]
+type = "bool"
+default = true
+description = "When true, any quad corner jitter, skew, pose-flip, or drift violation fails gaia.report.mcu-quad-stability-gate."
+sets = ["mcu_quad_gate.fail_on_violation"]
+
+[parameters.boot_initial_slot]
+type = "string"
+default = "A"
+description = "Initial confirmed A/B partition slot encoded into boot.dmbh.bin (`A` or `B`)."
+sets = ["boot_health_pack.initial_slot"]
+
+[parameters.boot_max_attempts]
+type = "int"
+default = 3
+description = "Maximum failed boot attempts before automatic A/B rollback (1..=255)."
+sets = ["boot_health_pack.max_boot_attempts"]
+
+[parameters.boot_stable_frames_required]
+type = "int"
+default = 150
+description = "Consecutive fault-free frames required before confirming a pending OTA slot (>= 1)."
+sets = ["boot_health_pack.stable_frames_required"]
+
+[parameters.link_health_path]
+type = "string"
+default = "link-health.json"
+description = "Relative path to the multi-transport link health & browser-smoke JSON inside the device component."
+sets = ["pick_link.path"]
+
+[parameters.link_max_rtt_us]
+type = "int"
+default = 50000
+description = "Hard worst-case RTT & browser header RTT ceiling in microseconds (0 disables; default 50000 us / 50 ms)."
+sets = ["mcu_link_gate.max_rtt_us", "mcu_link_verify.max_rtt_us"]
+
+[parameters.link_max_loss_permille]
+type = "int"
+default = 10
+description = "Maximum allowed packet/frame loss in permille (0..=1000; default 10 = 1.0%)."
+sets = ["mcu_link_gate.max_loss_permille", "mcu_link_verify.max_loss_permille"]
+
+[parameters.link_require_zero_crc_errors]
+type = "bool"
+default = true
+description = "When true, any transport CRC error fails gaia.report.mcu-link-health-gate and gaia.check.mcu-link-health-gate."
+sets = ["mcu_link_gate.require_zero_crc_errors", "mcu_link_verify.require_zero_crc_errors"]
+
+[parameters.link_require_burst_ok]
+type = "bool"
+default = true
+description = "When true, concurrent_burst_ok must be true for every target."
+sets = ["mcu_link_gate.require_burst_ok", "mcu_link_verify.require_burst_ok"]
+
+[parameters.fail_on_link_violation]
+type = "bool"
+default = true
+description = "When true, any RTT, loss, CRC, API smoke, or concurrent-burst violation fails gaia.report.mcu-link-health-gate."
+sets = ["mcu_link_gate.fail_on_violation"]
+
+[parameters.optics_path]
+type = "string"
+default = "optics.json"
+description = "Relative path to the factory optics, focus-peaking, AE, and AWB JSON inside the device component."
+sets = ["pick_optics.path"]
+
+[parameters.optics_sharpness_floor_x100]
+type = "int"
+default = 600
+description = "Required median (p50) focus sharpness in x100 units (600 = 6.00; 0 disables)."
+sets = ["mcu_optics_gate.sharpness_floor_x100", "mcu_optics_verify.sharpness_floor_x100"]
+
+[parameters.optics_max_highlight_clip_permille]
+type = "int"
+default = 30
+description = "Maximum allowed highlight-clipped pixel fraction in permille (0..=1000; default 30 = 3.0%)."
+sets = ["mcu_optics_gate.max_highlight_clip_permille", "mcu_optics_verify.max_highlight_clip_permille"]
+
+[parameters.optics_awb_gain_floor_q8]
+type = "int"
+default = 160
+description = "Lower bound on each Q8.8 AWB channel gain (1..=4095; default 160)."
+sets = ["mcu_optics_gate.awb_gain_floor_q8", "mcu_optics_verify.awb_gain_floor_q8"]
+
+[parameters.optics_awb_gain_ceiling_q8]
+type = "int"
+default = 768
+description = "Upper bound on each Q8.8 AWB channel gain (awb_gain_floor_q8..=4095; default 768)."
+sets = ["mcu_optics_gate.awb_gain_ceiling_q8", "mcu_optics_verify.awb_gain_ceiling_q8"]
+
+[parameters.optics_require_peaked]
+type = "bool"
+default = true
+description = "When true, focus.peaked must be true for every optical target."
+sets = ["mcu_optics_gate.require_peaked", "mcu_optics_verify.require_peaked"]
+
+[parameters.optics_require_awb_settled]
+type = "bool"
+default = true
+description = "When true, awb.settled must be true for every optical target."
+sets = ["mcu_optics_gate.require_awb_settled", "mcu_optics_verify.require_awb_settled"]
+
+[parameters.fail_on_optics_violation]
+type = "bool"
+default = true
+description = "When true, any focus sharpness, highlight clipping, or AWB violation fails gaia.report.mcu-optics-gate."
+sets = ["mcu_optics_gate.fail_on_violation"]
+
+[parameters.clock_sync_path]
+type = "string"
+default = "clock-sync.json"
+description = "Relative path to the multi-MCU fleet clock-discipline & synchronized trigger JSON inside the device component."
+sets = ["pick_clock.path"]
+
+[parameters.clock_require_locked]
+type = "bool"
+default = true
+description = "When true, every target must report lock_state == locked."
+sets = ["mcu_clock_gate.require_locked", "mcu_clock_verify.require_locked"]
+
+[parameters.clock_max_residual_p99_us]
+type = "int"
+default = 500
+description = "Ceiling on clock residual_us.p99_us in microseconds (0 disables; default 500 us)."
+sets = ["mcu_clock_gate.max_residual_p99_us", "mcu_clock_verify.max_residual_p99_us"]
+
+[parameters.clock_max_residual_us]
+type = "int"
+default = 1000
+description = "Hard worst-case ceiling on clock residual_us.max_us in microseconds (0 disables; default 1000 us)."
+sets = ["mcu_clock_gate.max_residual_us", "mcu_clock_verify.max_residual_us"]
+
+[parameters.clock_max_rtt_p99_us]
+type = "int"
+default = 25000
+description = "Ceiling on clock-sync exchange rtt_us.p99_us in microseconds (0 disables; default 25000 us)."
+sets = ["mcu_clock_gate.max_rtt_p99_us", "mcu_clock_verify.max_rtt_p99_us"]
+
+[parameters.clock_max_abs_drift_ppm_q8]
+type = "int"
+default = 25600
+description = "Symmetric ceiling on |drift_ppm_q8| in Q8.8 units (256 = 1.0 ppm; default 25600 = +/-100.0 ppm; 0 disables)."
+sets = ["mcu_clock_gate.max_abs_drift_ppm_q8", "mcu_clock_verify.max_abs_drift_ppm_q8"]
+
+[parameters.clock_max_trigger_skew_us]
+type = "int"
+default = 500
+description = "Hard ceiling on synchronized trigger_skew_max_us in microseconds (0 disables; default 500 us)."
+sets = ["mcu_clock_gate.max_trigger_skew_us", "mcu_clock_verify.max_trigger_skew_us"]
+
+[parameters.clock_max_triggers_missed]
+type = "int"
+default = 0
+description = "Maximum allowed missed synchronized triggers per target (default 0)."
+sets = ["mcu_clock_gate.max_triggers_missed", "mcu_clock_verify.max_triggers_missed"]
+
+[parameters.fail_on_clock_violation]
+type = "bool"
+default = true
+description = "When true, any clock lock, residual, RTT, drift, trigger skew, or missed-trigger violation fails gaia.report.mcu-clock-sync-gate."
+sets = ["mcu_clock_gate.fail_on_violation"]
+
+[parameters.frame_budget_path]
+type = "string"
+default = "frame-budget.json"
+description = "Relative path to the VSYNC frame-budget & camera-fault telemetry JSON inside the device component."
+sets = ["pick_frame_budget.path"]
+
+[parameters.frame_budget_max_detect_us]
+type = "int"
+default = 12000
+description = "Hard worst-case ceiling on detect_us.max_us in microseconds (0 disables; default 12000 us)."
+sets = ["mcu_frame_budget_gate.max_detect_us", "mcu_frame_budget_verify.max_detect_us"]
+
+[parameters.frame_budget_max_total_us]
+type = "int"
+default = 33333
+description = "Hard worst-case ceiling on total_us.max_us in microseconds (0 disables; default 33333 us)."
+sets = ["mcu_frame_budget_gate.max_total_us", "mcu_frame_budget_verify.max_total_us"]
+
+[parameters.frame_budget_max_overrun_permille]
+type = "int"
+default = 5
+description = "Maximum allowed deadline overrun rate in permille (0..=1000; default 5 = 0.5%)."
+sets = ["mcu_frame_budget_gate.max_overrun_permille", "mcu_frame_budget_verify.max_overrun_permille"]
+
+[parameters.frame_budget_require_healthy_camera]
+type = "bool"
+default = true
+description = "When true, every target must report camera_fault_state == healthy."
+sets = ["mcu_frame_budget_gate.require_healthy_camera", "mcu_frame_budget_verify.require_healthy_camera"]
+
+[parameters.frame_budget_require_zero_active_faults]
+type = "bool"
+default = true
+description = "When true, every target must report active_fault_mask == 0."
+sets = ["mcu_frame_budget_gate.require_zero_active_faults", "mcu_frame_budget_verify.require_zero_active_faults"]
+
+[parameters.frame_budget_max_recovery_attempts]
+type = "int"
+default = 0
+description = "Maximum allowed camera recovery attempts per target (default 0)."
+sets = ["mcu_frame_budget_gate.max_recovery_attempts", "mcu_frame_budget_verify.max_recovery_attempts"]
+
+[parameters.fail_on_frame_budget_violation]
+type = "bool"
+default = true
+description = "When true, any detect/total latency, overrun, camera fault, or recovery violation fails gaia.report.mcu-frame-budget-gate."
+sets = ["mcu_frame_budget_gate.fail_on_violation"]
+
+[parameters.ota_rollout_path]
+type = "string"
+default = "ota-rollout.json"
+description = "Relative path to the Canary-to-Fleet A/B OTA trial-boot rollout telemetry JSON inside the device component."
+sets = ["pick_ota_rollout.path"]
+
+[parameters.ota_rollout_require_confirmed]
+type = "bool"
+default = true
+description = "When true, every target must report slot_state == confirmed."
+sets = ["mcu_ota_rollout_gate.require_confirmed", "mcu_ota_rollout_verify.require_confirmed"]
+
+[parameters.ota_rollout_require_zero_rollbacks]
+type = "bool"
+default = true
+description = "When true, no target may report rollback_required, rolled_back, abort_rollback, or a non-none rollback_reason."
+sets = ["mcu_ota_rollout_gate.require_zero_rollbacks", "mcu_ota_rollout_verify.require_zero_rollbacks"]
+
+[parameters.ota_rollout_max_boot_attempts]
+type = "int"
+default = 3
+description = "Maximum allowed trial boot attempts across the fleet (0 disables; default 3)."
+sets = ["mcu_ota_rollout_gate.max_boot_attempts", "mcu_ota_rollout_verify.max_boot_attempts"]
+
+[parameters.fail_on_ota_rollout_violation]
+type = "bool"
+default = true
+description = "When true, any unconfirmed slot, rollback, boot-loop, soak uptime, or healthy-tick violation fails gaia.report.mcu-ota-rollout-gate."
+sets = ["mcu_ota_rollout_gate.fail_on_violation"]
+
+[parameters.watchdog_path]
+type = "string"
+default = "watchdog.json"
+description = "Relative path to the multi-task cooperative watchdog soak telemetry JSON inside the device component."
+sets = ["pick_watchdog.path"]
+
+[parameters.watchdog_require_zero_starvations]
+type = "bool"
+default = true
+description = "When true, every target must report wdt_starvation_events == 0."
+sets = ["mcu_watchdog_gate.require_zero_starvations", "mcu_watchdog_verify.require_zero_starvations"]
+
+[parameters.watchdog_require_zero_hung_critical]
+type = "bool"
+default = true
+description = "When true, every target must report hung_critical_mask == 0."
+sets = ["mcu_watchdog_gate.require_zero_hung_critical", "mcu_watchdog_verify.require_zero_hung_critical"]
+
+[parameters.watchdog_max_critical_utilization_permille]
+type = "int"
+default = 800
+description = "Maximum allowed critical-task heartbeat gap utilization (max_ms * 1000 / timeout_ms, 0..=1000; 0 disables; default 800 = 80.0%)."
+sets = ["mcu_watchdog_gate.max_critical_utilization_permille", "mcu_watchdog_verify.max_critical_utilization_permille"]
+
+[parameters.watchdog_required_soak_duration_ms]
+type = "int"
+default = 60000
+description = "Required floor soak duration per target in milliseconds (0 disables; default 60000 ms)."
+sets = ["mcu_watchdog_gate.required_soak_duration_ms", "mcu_watchdog_verify.required_soak_duration_ms"]
+
+[parameters.fail_on_watchdog_violation]
+type = "bool"
+default = true
+description = "When true, any WDT starvation, hung critical task, utilization ceiling, or soak duration violation fails gaia.report.mcu-watchdog-gate."
+sets = ["mcu_watchdog_gate.fail_on_violation"]
+
+[parameters.thermal_power_path]
+type = "string"
+default = "thermal-power.json"
+description = "Relative path to the SoC thermal & power-envelope soak telemetry JSON inside the device component."
+sets = ["pick_thermal_power.path"]
+
+[parameters.thermal_max_temp_c_x10]
+type = "int"
+default = 780
+description = "Maximum allowed SoC temperature in tenths of degC (0 disables; default 780 = 78.0C)."
+sets = ["mcu_thermal_power_gate.max_temp_c_x10", "mcu_thermal_power_verify.max_temp_c_x10"]
+
+[parameters.thermal_max_power_mw]
+type = "int"
+default = 4500
+description = "Maximum allowed board rail power in milliwatts (0 disables; default 4500 mW)."
+sets = ["mcu_thermal_power_gate.max_power_mw", "mcu_thermal_power_verify.max_power_mw"]
+
+[parameters.thermal_max_throttle_permille]
+type = "int"
+default = 100
+description = "Maximum allowed throttled time ratio in permille (0..=1000; 0 enforces zero throttling; default 100 = 10.0%)."
+sets = ["mcu_thermal_power_gate.max_throttle_permille", "mcu_thermal_power_verify.max_throttle_permille"]
+
+[parameters.thermal_require_zero_critical_entries]
+type = "bool"
+default = true
+description = "When true, no target may enter critical thermal zone or record critical_entries > 0."
+sets = ["mcu_thermal_power_gate.require_zero_critical_entries", "mcu_thermal_power_verify.require_zero_critical_entries"]
+
+[parameters.thermal_required_soak_duration_ms]
+type = "int"
+default = 60000
+description = "Required floor soak duration per target in milliseconds (0 disables; default 60000 ms)."
+sets = ["mcu_thermal_power_gate.required_soak_duration_ms", "mcu_thermal_power_verify.required_soak_duration_ms"]
+
+[parameters.fail_on_thermal_power_violation]
+type = "bool"
+default = true
+description = "When true, any thermal, power, throttle, critical-zone, or soak violation fails gaia.report.mcu-thermal-power-gate."
+sets = ["mcu_thermal_power_gate.fail_on_violation"]
+
+[parameters.nvram_health_path]
+type = "string"
+default = "nvram-health.json"
+description = "Relative path to the Retention-RAM / NVRAM crash & event ring telemetry JSON inside the device component."
+sets = ["pick_nvram_health.path"]
+
+[parameters.nvram_require_zero_corrupt]
+type = "bool"
+default = true
+description = "When true, every target must report corrupt_discarded == 0 in its NVRAM ring."
+sets = ["mcu_nvram_health_gate.require_zero_corrupt", "mcu_nvram_health_verify.require_zero_corrupt"]
+
+[parameters.nvram_require_zero_wdt_starves]
+type = "bool"
+default = true
+description = "When true, every target must report wdt_starve_events == 0 in its NVRAM ring."
+sets = ["mcu_nvram_health_gate.require_zero_wdt_starves", "mcu_nvram_health_verify.require_zero_wdt_starves"]
+
+[parameters.nvram_require_zero_thermal_critical]
+type = "bool"
+default = true
+description = "When true, every target must report thermal_critical_events == 0 in its NVRAM ring."
+sets = ["mcu_nvram_health_gate.require_zero_thermal_critical", "mcu_nvram_health_verify.require_zero_thermal_critical"]
+
+[parameters.nvram_require_zero_ota_rollbacks]
+type = "bool"
+default = true
+description = "When true, every target must report ota_rollback_events == 0 in its NVRAM ring."
+sets = ["mcu_nvram_health_gate.require_zero_ota_rollbacks", "mcu_nvram_health_verify.require_zero_ota_rollbacks"]
+
+[parameters.nvram_max_camera_fault_events]
+type = "int"
+default = 1
+description = "Hard ceiling on per-target camera_fault_events in the NVRAM ring (0 enforces zero faults)."
+sets = ["mcu_nvram_health_gate.max_camera_fault_events", "mcu_nvram_health_verify.max_camera_fault_events"]
+
+[parameters.nvram_max_link_failover_events]
+type = "int"
+default = 2
+description = "Hard ceiling on per-target link_failover_events in the NVRAM ring (0 enforces zero failovers)."
+sets = ["mcu_nvram_health_gate.max_link_failover_events", "mcu_nvram_health_verify.max_link_failover_events"]
+
+[parameters.fail_on_nvram_health_violation]
+type = "bool"
+default = true
+description = "When true, any corrupt NVRAM slot, WDT starve, thermal critical, OTA rollback, camera fault, or link failover ceiling violation fails gaia.report.mcu-nvram-health-gate."
+sets = ["mcu_nvram_health_gate.fail_on_violation"]
+
+[parameters.alerts_path]
+type = "string"
+default = "alerts.json"
+description = "Relative path to the active diagnostic alert telemetry JSON inside the device component."
+sets = ["pick_alerts.path"]
+
+[parameters.alert_require_healthy_for_production]
+type = "bool"
+default = true
+description = "When true, every target must report healthy_for_production == true."
+sets = ["mcu_alert_gate.require_healthy_for_production", "mcu_alert_verify.require_healthy_for_production"]
+
+[parameters.alert_require_zero_fatal]
+type = "bool"
+default = true
+description = "When true, every target must report fatal_count == 0 and highest_severity != fatal."
+sets = ["mcu_alert_gate.require_zero_fatal", "mcu_alert_verify.require_zero_fatal"]
+
+[parameters.alert_require_zero_critical]
+type = "bool"
+default = true
+description = "When true, every target must report critical_count == 0 and highest_severity != critical."
+sets = ["mcu_alert_gate.require_zero_critical", "mcu_alert_verify.require_zero_critical"]
+
+[parameters.alert_max_warning_count]
+type = "int"
+default = 1
+description = "Hard ceiling on per-target warning_count (0 enforces zero warnings)."
+sets = ["mcu_alert_gate.max_warning_count", "mcu_alert_verify.max_warning_count"]
+
+[parameters.alert_forbidden_mask]
+type = "int"
+default = 15
+description = "Bitmask of forbidden AlertCode bits (default 15 = 0x0f: WatchdogStarved|CameraLatchedFault|OtaRollbackRequired|ThermalCritical; 0 disables)."
+sets = ["mcu_alert_gate.forbidden_alert_mask", "mcu_alert_verify.forbidden_alert_mask"]
+
+[parameters.fail_on_alert_violation]
+type = "bool"
+default = true
+description = "When true, any unhealthy target, fatal/critical alert, warning ceiling, or forbidden alert bitmask violation fails gaia.report.mcu-alert-gate."
+sets = ["mcu_alert_gate.fail_on_violation"]
+
+[parameters.calib_session_path]
+type = "string"
+default = "calib-session.json"
+description = "Relative path to the lens calibration coverage & reprojection solve JSON inside the device component."
+sets = ["pick_calib_session.path"]
+
+[parameters.calib_session_required_cells]
+type = "int"
+default = 24
+description = "Required floor of distinct 8x6 grid cells covered per target (0..=48; default 24)."
+sets = ["mcu_calib_session_gate.required_cells_covered", "mcu_calib_session_verify.required_cells_covered"]
+
+[parameters.calib_session_required_shots]
+type = "int"
+default = 24
+description = "Required floor of accepted calibration shots per target (0 disables; default 24)."
+sets = ["mcu_calib_session_gate.required_shots", "mcu_calib_session_verify.required_shots"]
+
+[parameters.calib_session_require_all_scales]
+type = "bool"
+default = true
+description = "When true, every target must cover all 3 scale buckets (scale_mask == 0x7: far|mid|near)."
+sets = ["mcu_calib_session_gate.require_all_scales", "mcu_calib_session_verify.require_all_scales"]
+
+[parameters.calib_session_require_all_tilts]
+type = "bool"
+default = true
+description = "When true, every target must cover all 4 tilt quadrants (tilt_mask == 0xF: pitch+|pitch-|yaw+|yaw-)."
+sets = ["mcu_calib_session_gate.require_all_tilts", "mcu_calib_session_verify.require_all_tilts"]
+
+[parameters.calib_session_max_rms_mpx]
+type = "int"
+default = 350
+description = "Hard ceiling on reprojection RMS error in milli-pixels (0 disables; default 350 = 0.350 px)."
+sets = ["mcu_calib_session_gate.max_reprojection_rms_mpx", "mcu_calib_session_verify.max_reprojection_rms_mpx"]
+
+[parameters.calib_session_max_reproj_mpx]
+type = "int"
+default = 900
+description = "Hard ceiling on worst-case reprojection max error in milli-pixels (0 disables; default 900 = 0.900 px)."
+sets = ["mcu_calib_session_gate.max_reprojection_max_mpx", "mcu_calib_session_verify.max_reprojection_max_mpx"]
+
+[parameters.calib_session_require_converged]
+type = "bool"
+default = true
+description = "When true, every target solver must report converged == true."
+sets = ["mcu_calib_session_gate.require_converged", "mcu_calib_session_verify.require_converged"]
+
+[parameters.fail_on_calib_session_violation]
+type = "bool"
+default = true
+description = "When true, any grid coverage, shot floor, scale/tilt diversity, reprojection RMS/MAX ceiling, or convergence violation fails gaia.report.mcu-calib-session-gate."
+sets = ["mcu_calib_session_gate.fail_on_violation"]
+
+[parameters.power_rails_path]
+type = "string"
+default = "power-rails.json"
+description = "Relative path to the multi-rail power, brownout & PoE soak telemetry JSON inside the device component."
+sets = ["pick_power_rails.path"]
+
+[parameters.power_rails_max_poe_utilization_permille]
+type = "int"
+default = 850
+description = "Hard ceiling on PoE budget utilization in permille (total_power_mw * 1000 / poe_class_budget_mw; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_power_rails_gate.max_poe_utilization_permille", "mcu_power_rails_verify.max_poe_utilization_permille"]
+
+[parameters.power_rails_require_zero_faulted]
+type = "bool"
+default = true
+description = "When true, every target must report faulted_rail_mask == 0 and all rails in nominal health."
+sets = ["mcu_power_rails_gate.require_zero_faulted_rails", "mcu_power_rails_verify.require_zero_faulted_rails"]
+
+[parameters.power_rails_require_zero_brownouts]
+type = "bool"
+default = true
+description = "When true, no target may record brownout_events > 0, brownout_imminent == true, or a rail in brownout state."
+sets = ["mcu_power_rails_gate.require_zero_brownouts", "mcu_power_rails_verify.require_zero_brownouts"]
+
+[parameters.fail_on_power_rails_violation]
+type = "bool"
+default = true
+description = "When true, any PoE budget, rail fault, brownout, or per-rail voltage envelope violation fails gaia.report.mcu-power-rails-gate."
+sets = ["mcu_power_rails_gate.fail_on_violation"]
+
+[parameters.fleet_peers_path]
+type = "string"
+default = "fleet-peers.json"
+description = "Relative path to the multi-MCU fleet peer health, coordinator & RTT telemetry JSON inside the device component."
+sets = ["pick_fleet_peers.path"]
+
+[parameters.fleet_peers_required_online]
+type = "int"
+default = 2
+description = "Required floor of online peers per fleet snapshot (0 disables; default 2)."
+sets = ["mcu_fleet_peers_gate.required_online_peers", "mcu_fleet_peers_verify.required_online_peers"]
+
+[parameters.fleet_peers_max_degraded]
+type = "int"
+default = 0
+description = "Hard ceiling on degraded peers per fleet snapshot (default 0)."
+sets = ["mcu_fleet_peers_gate.max_degraded_peers", "mcu_fleet_peers_verify.max_degraded_peers"]
+
+[parameters.fleet_peers_require_coordinator]
+type = "bool"
+default = true
+description = "When true, every fleet snapshot must have an elected online coordinator."
+sets = ["mcu_fleet_peers_gate.require_coordinator", "mcu_fleet_peers_verify.require_coordinator"]
+
+[parameters.fleet_peers_max_rtt_p99_us]
+type = "int"
+default = 15000
+description = "Hard ceiling on fleet peer rtt_us.p99 in microseconds (0 disables; default 15000 us / 15.0 ms)."
+sets = ["mcu_fleet_peers_gate.max_rtt_p99_us", "mcu_fleet_peers_verify.max_rtt_p99_us"]
+
+[parameters.fleet_peers_max_rtt_max_us]
+type = "int"
+default = 25000
+description = "Hard worst-case ceiling on fleet peer rtt_us.max in microseconds (0 disables; default 25000 us / 25.0 ms)."
+sets = ["mcu_fleet_peers_gate.max_rtt_max_us", "mcu_fleet_peers_verify.max_rtt_max_us"]
+
+[parameters.fleet_peers_max_temp_c_x10]
+type = "int"
+default = 780
+description = "Hard ceiling on fleet peer temp_c_x10.max in tenths of degC (0 disables; default 780 = 78.0C)."
+sets = ["mcu_fleet_peers_gate.max_temp_c_x10", "mcu_fleet_peers_verify.max_temp_c_x10"]
+
+[parameters.fail_on_fleet_peers_violation]
+type = "bool"
+default = true
+description = "When true, any online peer floor, degraded peer ceiling, missing coordinator, RTT, or thermal violation fails gaia.report.mcu-fleet-peers-gate."
+sets = ["mcu_fleet_peers_gate.fail_on_violation"]
+
+[parameters.stage_profiler_path]
+type = "string"
+default = "stage-profiler.json"
+description = "Relative path to the multi-stage pipeline latency profiler & spike attribution telemetry JSON inside the device component."
+sets = ["pick_stage_profiler.path"]
+
+[parameters.stage_profiler_max_total_p99_us]
+type = "int"
+default = 28000
+description = "Hard ceiling on stage-profiler total.p99_us in microseconds (0 disables; default 28000 us / 28.0 ms)."
+sets = ["mcu_stage_profiler_gate.max_total_p99_us", "mcu_stage_profiler_verify.max_total_p99_us"]
+
+[parameters.stage_profiler_max_total_max_us]
+type = "int"
+default = 33333
+description = "Hard worst-case ceiling on stage-profiler total.max_us in microseconds (0 disables; default 33333 us)."
+sets = ["mcu_stage_profiler_gate.max_total_max_us", "mcu_stage_profiler_verify.max_total_max_us"]
+
+[parameters.stage_profiler_max_spike_count]
+type = "int"
+default = 0
+description = "Maximum allowed spike frames above spike_threshold_us per target (default 0)."
+sets = ["mcu_stage_profiler_gate.max_spike_count", "mcu_stage_profiler_verify.max_spike_count"]
+
+[parameters.stage_profiler_max_unaccounted_us]
+type = "int"
+default = 2000
+description = "Hard ceiling on worst_frame.unaccounted_us in microseconds (0 disables; default 2000 us / 2.0 ms)."
+sets = ["mcu_stage_profiler_gate.max_unaccounted_us", "mcu_stage_profiler_verify.max_unaccounted_us"]
+
+[parameters.fail_on_stage_profiler_violation]
+type = "bool"
+default = true
+description = "When true, any p99, max, spike-count, or unaccounted-overhead violation fails gaia.report.mcu-stage-profiler-gate."
+sets = ["mcu_stage_profiler_gate.fail_on_violation"]
+
+[parameters.frame_pacer_path]
+type = "string"
+default = "frame-pacer.json"
+description = "Relative path to the camera/display frame pacer discipline & VSYNC slip telemetry JSON inside the device component."
+sets = ["pick_frame_pacer.path"]
+
+[parameters.frame_pacer_required_on_time_permille]
+type = "int"
+default = 980
+description = "Required floor on on-time frame pacing permille (0..=1000; 0 disables; default 980 = 98.0%)."
+sets = ["mcu_frame_pacer_gate.required_on_time_permille", "mcu_frame_pacer_verify.required_on_time_permille"]
+
+[parameters.frame_pacer_max_severe_slip_frames]
+type = "int"
+default = 0
+description = "Hard ceiling on severe VSYNC slip frames per target (default 0)."
+sets = ["mcu_frame_pacer_gate.max_severe_slip_frames", "mcu_frame_pacer_verify.max_severe_slip_frames"]
+
+[parameters.frame_pacer_max_vsync_timeout_count]
+type = "int"
+default = 0
+description = "Hard ceiling on VSYNC timeout count per target (default 0)."
+sets = ["mcu_frame_pacer_gate.max_vsync_timeout_count", "mcu_frame_pacer_verify.max_vsync_timeout_count"]
+
+[parameters.frame_pacer_max_underrun_count]
+type = "int"
+default = 0
+description = "Hard ceiling on display/buffer underrun count per target (default 0)."
+sets = ["mcu_frame_pacer_gate.max_underrun_count", "mcu_frame_pacer_verify.max_underrun_count"]
+
+[parameters.frame_pacer_max_frame_period_max_us]
+type = "int"
+default = 40000
+description = "Hard worst-case ceiling on frame_period_us.max_us in microseconds (0 disables; default 40000 us / 40.0 ms)."
+sets = ["mcu_frame_pacer_gate.max_frame_period_max_us", "mcu_frame_pacer_verify.max_frame_period_max_us"]
+
+[parameters.fail_on_frame_pacer_violation]
+type = "bool"
+default = true
+description = "When true, any on-time permille, severe slip, VSYNC timeout, underrun, or frame-period MAX violation fails gaia.report.mcu-frame-pacer-gate."
+sets = ["mcu_frame_pacer_gate.fail_on_violation"]
+
+[parameters.memory_headroom_path]
+type = "string"
+default = "memory-headroom.json"
+description = "Relative path to the SRAM/PSRAM & stack memory headroom telemetry JSON inside the device component."
+sets = ["pick_memory_headroom.path"]
+
+[parameters.memory_max_sram_util_permille]
+type = "int"
+default = 850
+description = "Hard ceiling on SRAM window_max_util_permille (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_memory_headroom_gate.max_sram_util_permille", "mcu_memory_headroom_verify.max_sram_util_permille"]
+
+[parameters.memory_max_psram_util_permille]
+type = "int"
+default = 850
+description = "Hard ceiling on PSRAM window_max_util_permille when PSRAM is present (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_memory_headroom_gate.max_psram_util_permille", "mcu_memory_headroom_verify.max_psram_util_permille"]
+
+[parameters.memory_max_stack_util_permille]
+type = "int"
+default = 800
+description = "Hard ceiling on stack window_max_util_permille (0..=1000; 0 disables; default 800 = 80.0%)."
+sets = ["mcu_memory_headroom_gate.max_stack_util_permille", "mcu_memory_headroom_verify.max_stack_util_permille"]
+
+[parameters.memory_max_heap_frag_permille]
+type = "int"
+default = 350
+description = "Hard ceiling on heap fragmentation permille across SRAM and present PSRAM (0..=1000; 0 disables; default 350 = 35.0%)."
+sets = ["mcu_memory_headroom_gate.max_heap_frag_permille", "mcu_memory_headroom_verify.max_heap_frag_permille"]
+
+[parameters.memory_require_zero_oom_events]
+type = "bool"
+default = true
+description = "When true, any rolling or lifetime OOM event fails gaia.report.mcu-memory-headroom-gate and gaia.check.mcu-memory-headroom-gate."
+sets = ["mcu_memory_headroom_gate.require_zero_oom_events", "mcu_memory_headroom_verify.require_zero_oom_events"]
+
+[parameters.fail_on_memory_headroom_violation]
+type = "bool"
+default = true
+description = "When true, any SRAM/PSRAM/stack utilization, fragmentation, OOM, or exhausted-health violation fails gaia.report.mcu-memory-headroom-gate."
+sets = ["mcu_memory_headroom_gate.fail_on_violation"]
+
+[parameters.exposure_path]
+type = "string"
+default = "exposure-telemetry.json"
+description = "Relative path to the MCU AE/AWB exposure telemetry JSON inside the device component."
+sets = ["pick_exposure.path"]
+
+[parameters.exposure_max_p99_us]
+type = "int"
+default = 20000
+description = "Hard ceiling on rolling exposure_us.p99 in microseconds (0 disables; default 20000 = 20.00 ms)."
+sets = ["mcu_exposure_gate.max_exposure_p99_us", "mcu_exposure_verify.max_exposure_p99_us"]
+
+[parameters.exposure_max_us]
+type = "int"
+default = 30000
+description = "Hard ceiling on rolling exposure_us.max in microseconds (0 disables; default 30000 = 30.00 ms)."
+sets = ["mcu_exposure_gate.max_exposure_max_us", "mcu_exposure_verify.max_exposure_max_us"]
+
+[parameters.exposure_max_budget_exceeded_frames]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window budget_exceeded_frames (default 0 = zero frame-budget exposure overruns)."
+sets = ["mcu_exposure_gate.max_budget_exceeded_frames", "mcu_exposure_verify.max_budget_exceeded_frames"]
+
+[parameters.exposure_max_clipped_frames]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window clipped_frames (default 0 = zero highlight-clipped frames)."
+sets = ["mcu_exposure_gate.max_clipped_frames", "mcu_exposure_verify.max_clipped_frames"]
+
+[parameters.exposure_require_zero_fault_frames]
+type = "bool"
+default = true
+description = "When true, any rolling/lifetime fault frame or driver fault fails gaia.report.mcu-exposure-gate and gaia.check.mcu-exposure-gate."
+sets = ["mcu_exposure_gate.require_zero_fault_frames", "mcu_exposure_verify.require_zero_fault_frames"]
+
+[parameters.fail_on_exposure_violation]
+type = "bool"
+default = true
+description = "When true, any exposure P99/MAX, budget-exceeded, clipped, or fault violation fails gaia.report.mcu-exposure-gate."
+sets = ["mcu_exposure_gate.fail_on_violation"]
+
+[parameters.max_latency_sla_path]
+type = "string"
+default = "max-latency-sla.json"
+description = "Relative path to the MCU hard worst-case MAX latency SLA guard telemetry JSON inside the device component."
+sets = ["pick_max_latency_sla.path"]
+
+[parameters.sla_required_compliance_permille]
+type = "int"
+default = 1000
+description = "Required floor on rolling compliance_permille (0..=1000; 0 disables; default 1000 = 100.0%)."
+sets = ["mcu_max_latency_sla_gate.required_compliance_permille", "mcu_max_latency_sla_verify.required_compliance_permille"]
+
+[parameters.sla_max_breach_count]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window breach_frames and per-stage breach_count (default 0 = zero SLA breaches)."
+sets = ["mcu_max_latency_sla_gate.max_breach_count", "mcu_max_latency_sla_verify.max_breach_count"]
+
+[parameters.sla_max_consecutive_breach_streak]
+type = "int"
+default = 0
+description = "Maximum allowed consecutive breach streak across loop and stages (default 0 = zero consecutive breaches)."
+sets = ["mcu_max_latency_sla_gate.max_consecutive_breach_streak", "mcu_max_latency_sla_verify.max_consecutive_breach_streak"]
+
+[parameters.sla_require_no_chronic_breach]
+type = "bool"
+default = true
+description = "When true, verdict == chronic_breach fails gaia.report.mcu-max-latency-sla-gate and gaia.check.mcu-max-latency-sla-gate."
+sets = ["mcu_max_latency_sla_gate.require_no_chronic_breach", "mcu_max_latency_sla_verify.require_no_chronic_breach"]
+
+[parameters.fail_on_max_latency_sla_violation]
+type = "bool"
+default = true
+description = "When true, any SLA compliance, breach count, consecutive breach streak, or chronic-breach violation fails gaia.report.mcu-max-latency-sla-gate."
+sets = ["mcu_max_latency_sla_gate.fail_on_violation"]
+
+[parameters.core_balance_path]
+type = "string"
+default = "core-balance.json"
+description = "Relative path to the MCU dual-core load balance & parallel efficiency telemetry JSON inside the device component."
+sets = ["pick_core_balance.path"]
+
+[parameters.core_balance_max_imbalance_p99_permille]
+type = "int"
+default = 350
+description = "Hard ceiling on rolling imbalance_permille.p99 (0..=1000; 0 disables; default 350 = 35.0%)."
+sets = ["mcu_core_balance_gate.max_imbalance_p99_permille", "mcu_core_balance_verify.max_imbalance_p99_permille"]
+
+[parameters.core_balance_required_parallel_efficiency_permille]
+type = "int"
+default = 750
+description = "Required floor on rolling parallel_efficiency_permille (0..=1000; 0 disables; default 750 = 75.0%)."
+sets = ["mcu_core_balance_gate.required_parallel_efficiency_permille", "mcu_core_balance_verify.required_parallel_efficiency_permille"]
+
+[parameters.core_balance_max_starved_peer_frames]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window starved_peer_frames (default 0 = zero peer-starved frames)."
+sets = ["mcu_core_balance_gate.max_starved_peer_frames", "mcu_core_balance_verify.max_starved_peer_frames"]
+
+[parameters.core_balance_max_saturated_frames]
+type = "int"
+default = 0
+description = "Maximum allowed rolling window saturated core frames across core0 + core1 (default 0 = zero saturated frames)."
+sets = ["mcu_core_balance_gate.max_saturated_frames", "mcu_core_balance_verify.max_saturated_frames"]
+
+[parameters.fail_on_core_balance_violation]
+type = "bool"
+default = true
+description = "When true, any imbalance P99, parallel efficiency floor, starved-peer, or saturated-frame violation fails gaia.report.mcu-core-balance-gate."
+sets = ["mcu_core_balance_gate.fail_on_violation"]
+
+[parameters.dma_contention_path]
+type = "string"
+default = "dma-contention.json"
+description = "Relative path to the MCU concurrent DMA bus contention & underrun telemetry JSON inside the device component."
+sets = ["pick_dma_contention.path"]
+
+[parameters.dma_max_bus_util_p99_permille]
+type = "int"
+default = 750
+description = "Hard ceiling on rolling bus_util_permille.p99 (0..=1000; 0 disables; default 750 = 75.0%)."
+sets = ["mcu_dma_contention_gate.max_bus_util_p99_permille", "mcu_dma_contention_verify.max_bus_util_p99_permille"]
+
+[parameters.dma_max_stall_p99_us]
+type = "int"
+default = 2000
+description = "Hard ceiling on rolling stall_us.p99 in microseconds (0 disables; default 2000 us)."
+sets = ["mcu_dma_contention_gate.max_stall_p99_us", "mcu_dma_contention_verify.max_stall_p99_us"]
+
+[parameters.dma_max_stall_max_us]
+type = "int"
+default = 5000
+description = "Hard ceiling on rolling stall_us.max in microseconds (0 disables; default 5000 us)."
+sets = ["mcu_dma_contention_gate.max_stall_max_us", "mcu_dma_contention_verify.max_stall_max_us"]
+
+[parameters.dma_require_zero_underruns]
+type = "bool"
+default = true
+description = "When true, any rolling or lifetime DMA underrun fails gaia.report.mcu-dma-contention-gate and gaia.check.mcu-dma-contention-gate."
+sets = ["mcu_dma_contention_gate.require_zero_underruns", "mcu_dma_contention_verify.require_zero_underruns"]
+
+[parameters.dma_require_zero_timeouts]
+type = "bool"
+default = true
+description = "When true, any rolling or lifetime DMA timeout fails gaia.report.mcu-dma-contention-gate and gaia.check.mcu-dma-contention-gate."
+sets = ["mcu_dma_contention_gate.require_zero_timeouts", "mcu_dma_contention_verify.require_zero_timeouts"]
+
+[parameters.fail_on_dma_contention_violation]
+type = "bool"
+default = true
+description = "When true, any DMA bus utilization P99, stall P99/MAX, underrun, or timeout violation fails gaia.report.mcu-dma-contention-gate."
+sets = ["mcu_dma_contention_gate.fail_on_violation"]
+
+[parameters.health_rollup_path]
+type = "string"
+default = "health-rollup.json"
+description = "Relative path to the MCU 16-subsystem health rollup JSON (/v1/health/rollup) inside the device component."
+sets = ["pick_health_rollup.path"]
+
+[parameters.health_rollup_required_score_permille]
+type = "int"
+default = 900
+description = "Required floor on health_score_permille (0..=1000; 0 disables; default 900 = 90.0%)."
+sets = ["mcu_health_rollup_gate.required_health_score_permille", "mcu_health_rollup_verify.required_health_score_permille"]
+
+[parameters.health_rollup_max_degraded_count]
+type = "int"
+default = 0
+description = "Maximum permitted degraded_count per target (default 0 = zero degraded subsystems)."
+sets = ["mcu_health_rollup_gate.max_degraded_count", "mcu_health_rollup_verify.max_degraded_count"]
+
+[parameters.health_rollup_require_zero_critical]
+type = "bool"
+default = true
+description = "When true, any critical subsystem or overall=critical fails gaia.report.mcu-health-rollup-gate and gaia.check.mcu-health-rollup-gate."
+sets = ["mcu_health_rollup_gate.require_zero_critical", "mcu_health_rollup_verify.require_zero_critical"]
+
+[parameters.health_rollup_required_active_subsystems]
+type = "int"
+default = 16
+description = "Minimum required active subsystems in the 16-bit 0xFFFF rollup bitmask (0..=16; 0 disables; default 16)."
+sets = ["mcu_health_rollup_gate.required_active_subsystems", "mcu_health_rollup_verify.required_active_subsystems"]
+
+[parameters.fail_on_health_rollup_violation]
+type = "bool"
+default = true
+description = "When true, any health score, degraded count, critical verdict, or active subsystem coverage violation fails gaia.report.mcu-health-rollup-gate."
+sets = ["mcu_health_rollup_gate.fail_on_violation"]
+
+[parameters.work_scheduler_path]
+type = "string"
+default = "work-scheduler.json"
+description = "Relative path to the MCU anti-collision periodic work scheduler telemetry JSON inside the device component."
+sets = ["pick_work_scheduler.path"]
+
+[parameters.work_scheduler_max_deadline_overrides]
+type = "int"
+default = 0
+description = "Maximum permitted starvation deadline overrides per target (default 0)."
+sets = ["mcu_work_scheduler_gate.max_deadline_overrides", "mcu_work_scheduler_verify.max_deadline_overrides"]
+
+[parameters.work_scheduler_max_deferral_p99_frames]
+type = "int"
+default = 2
+description = "Hard ceiling on defer_age_frames.p99 in frames (default 2)."
+sets = ["mcu_work_scheduler_gate.max_deferral_p99_frames", "mcu_work_scheduler_verify.max_deferral_p99_frames"]
+
+[parameters.work_scheduler_max_deferral_max_frames]
+type = "int"
+default = 4
+description = "Hard ceiling on defer_age_frames.max in frames (default 4)."
+sets = ["mcu_work_scheduler_gate.max_deferral_max_frames", "mcu_work_scheduler_verify.max_deferral_max_frames"]
+
+[parameters.work_scheduler_max_job_ewma_cost_us]
+type = "int"
+default = 4000
+description = "Hard ceiling on per-job ewma_cost_us in microseconds (0 disables; default 4000 us)."
+sets = ["mcu_work_scheduler_gate.max_job_ewma_cost_us", "mcu_work_scheduler_verify.max_job_ewma_cost_us"]
+
+[parameters.fail_on_work_scheduler_violation]
+type = "bool"
+default = true
+description = "When true, any deadline override, deferral age P99/MAX, or job EWMA cost violation fails gaia.report.mcu-work-scheduler-gate."
+sets = ["mcu_work_scheduler_gate.fail_on_violation"]
+
+[parameters.fleet_beacons_path]
+type = "string"
+default = "fleet-beacons.json"
+description = "Relative path to the multi-MCU fleet health beacons aggregator JSON (/v1/fleet/beacons) inside the device component."
+sets = ["pick_fleet_beacons.path"]
+
+[parameters.fleet_beacons_required_online_nodes]
+type = "int"
+default = 2
+description = "Minimum required online nodes per fleet-beacons snapshot (0 disables; default 2)."
+sets = ["mcu_fleet_beacons_gate.required_online_nodes", "mcu_fleet_beacons_verify.required_online_nodes"]
+
+[parameters.fleet_beacons_required_health_score_permille]
+type = "int"
+default = 900
+description = "Required floor on fleet_health_score_permille (0..=1000; 0 disables; default 900 = 90.0%)."
+sets = ["mcu_fleet_beacons_gate.required_fleet_health_score_permille", "mcu_fleet_beacons_verify.required_fleet_health_score_permille"]
+
+[parameters.fleet_beacons_max_worst_loop_max_us]
+type = "int"
+default = 33333
+description = "Hard ceiling on worst_loop_max_us across fleet nodes in microseconds (0 disables; default 33333 us)."
+sets = ["mcu_fleet_beacons_gate.max_worst_loop_max_us", "mcu_fleet_beacons_verify.max_worst_loop_max_us"]
+
+[parameters.fleet_beacons_max_worst_det_max_us]
+type = "int"
+default = 12000
+description = "Hard ceiling on worst_det_max_us across fleet nodes in microseconds (0 disables; default 12000 us)."
+sets = ["mcu_fleet_beacons_gate.max_worst_det_max_us", "mcu_fleet_beacons_verify.max_worst_det_max_us"]
+
+[parameters.fleet_beacons_require_zero_critical_nodes]
+type = "bool"
+default = true
+description = "When true, any critical node or worst_overall=critical fails gaia.report.mcu-fleet-beacons-gate and gaia.check.mcu-fleet-beacons-gate."
+sets = ["mcu_fleet_beacons_gate.require_zero_critical_nodes", "mcu_fleet_beacons_verify.require_zero_critical_nodes"]
+
+[parameters.fail_on_fleet_beacons_violation]
+type = "bool"
+default = true
+description = "When true, any online-node floor, fleet health score floor, loop/det MAX ceiling, or critical-node violation fails gaia.report.mcu-fleet-beacons-gate."
+sets = ["mcu_fleet_beacons_gate.fail_on_violation"]
+
+[parameters.vision_compliance_path]
+type = "string"
+default = "vision-compliance.json"
+description = "Relative path to the 6-monitor unified vision compliance receipt JSON (/v1/vision/compliance) inside the device component."
+sets = ["pick_vision_compliance.path"]
+
+[parameters.vision_compliance_required_score_permille]
+type = "int"
+default = 900
+description = "Required floor on vision_score_permille (0..=1000; 0 disables; default 900 = 90.0%)."
+sets = ["mcu_vision_compliance_gate.required_vision_score_permille", "mcu_vision_compliance_verify.required_vision_score_permille"]
+
+[parameters.vision_compliance_required_active_checks]
+type = "int"
+default = 6
+description = "Minimum required active vision compliance monitors in the 6-bit 0x3F bitmask (0..=6; 0 disables; default 6)."
+sets = ["mcu_vision_compliance_gate.required_active_checks", "mcu_vision_compliance_verify.required_active_checks"]
+
+[parameters.vision_compliance_max_warn_count]
+type = "int"
+default = 0
+description = "Maximum permitted warn_count per target across vision compliance monitors (0..=6; default 0)."
+sets = ["mcu_vision_compliance_gate.max_warn_count", "mcu_vision_compliance_verify.max_warn_count"]
+
+[parameters.vision_compliance_require_zero_fail_count]
+type = "bool"
+default = true
+description = "When true, any fail_count > 0 or overall=fail fails gaia.report.mcu-vision-compliance-gate and gaia.check.mcu-vision-compliance-gate."
+sets = ["mcu_vision_compliance_gate.require_zero_fail_count", "mcu_vision_compliance_verify.require_zero_fail_count"]
+
+[parameters.fail_on_vision_compliance_violation]
+type = "bool"
+default = true
+description = "When true, any vision score floor, active-check coverage, warn ceiling, or fail-count violation fails gaia.report.mcu-vision-compliance-gate."
+sets = ["mcu_vision_compliance_gate.fail_on_violation"]
+
+[parameters.vision_budget_path]
+type = "string"
+default = "vision-budget.json"
+description = "Relative path to the 5-stage vision pipeline frame budget snapshot JSON (/v1/vision/budget) inside the device component."
+sets = ["pick_vision_budget.path"]
+
+[parameters.vision_budget_max_overrun_rate_permille]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window overrun rate in permille (0..=1000; default 0 = zero overruns)."
+sets = ["mcu_vision_budget_gate.max_overrun_rate_permille", "mcu_vision_budget_verify.max_overrun_rate_permille"]
+
+[parameters.vision_budget_max_loop_utilization_permille]
+type = "int"
+default = 850
+description = "Maximum permitted P99 loop utilization in permille (0 disables; default 850 = 85.0%)."
+sets = ["mcu_vision_budget_gate.max_loop_utilization_permille", "mcu_vision_budget_verify.max_loop_utilization_permille"]
+
+[parameters.vision_budget_max_total_p99_us]
+type = "int"
+default = 18000
+description = "Maximum permitted rolling total_us.p99 frame duration in microseconds (0 disables; default 18000 us)."
+sets = ["mcu_vision_budget_gate.max_total_p99_us", "mcu_vision_budget_verify.max_total_p99_us"]
+
+[parameters.vision_budget_max_total_max_us]
+type = "int"
+default = 20000
+description = "Maximum permitted rolling total_us.max frame duration in microseconds (0 disables; default 20000 us)."
+sets = ["mcu_vision_budget_gate.max_total_max_us", "mcu_vision_budget_verify.max_total_max_us"]
+
+[parameters.vision_budget_require_on_budget_or_tight]
+type = "bool"
+default = true
+description = "When true, any target with verdict=overrun fails gaia.report.mcu-vision-budget-gate and gaia.check.mcu-vision-budget-gate."
+sets = ["mcu_vision_budget_gate.require_on_budget_or_tight", "mcu_vision_budget_verify.require_on_budget_or_tight"]
+
+[parameters.fail_on_vision_budget_violation]
+type = "bool"
+default = true
+description = "When true, any overrun-rate, loop-utilization, total P99/MAX, or verdict violation fails gaia.report.mcu-vision-budget-gate."
+sets = ["mcu_vision_budget_gate.fail_on_violation"]
+
+[parameters.camera_integrity_path]
+type = "string"
+default = "camera-integrity.json"
+description = "Relative path to the camera capture & relay frame integrity snapshot JSON (/v1/camera/integrity) inside the device component."
+sets = ["pick_camera_integrity.path"]
+
+[parameters.camera_integrity_max_drop_rate_permille]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window camera frame drop rate in permille (0..=1000; default 0 = zero drops)."
+sets = ["mcu_camera_integrity_gate.max_drop_rate_permille", "mcu_camera_integrity_verify.max_drop_rate_permille"]
+
+[parameters.camera_integrity_max_crc_err_rate_permille]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window camera frame CRC error rate in permille (0..=1000; default 0 = zero CRC errors)."
+sets = ["mcu_camera_integrity_gate.max_crc_err_rate_permille", "mcu_camera_integrity_verify.max_crc_err_rate_permille"]
+
+[parameters.camera_integrity_max_sof_skip_count]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window SOF skip count (default 0)."
+sets = ["mcu_camera_integrity_gate.max_sof_skip_count", "mcu_camera_integrity_verify.max_sof_skip_count"]
+
+[parameters.camera_integrity_max_dma_underrun_count]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window capture DMA underrun count (default 0)."
+sets = ["mcu_camera_integrity_gate.max_dma_underrun_count", "mcu_camera_integrity_verify.max_dma_underrun_count"]
+
+[parameters.camera_integrity_max_jitter_p99_us]
+type = "int"
+default = 2000
+description = "Maximum permitted rolling-window inter-frame P99 jitter in microseconds (default 2000 us)."
+sets = ["mcu_camera_integrity_gate.max_jitter_p99_us", "mcu_camera_integrity_verify.max_jitter_p99_us"]
+
+[parameters.camera_integrity_require_clean_or_degraded]
+type = "bool"
+default = true
+description = "When true, any target with verdict=faulted fails gaia.report.mcu-camera-integrity-gate and gaia.check.mcu-camera-integrity-gate."
+sets = ["mcu_camera_integrity_gate.require_clean_or_degraded", "mcu_camera_integrity_verify.require_clean_or_degraded"]
+
+[parameters.fail_on_camera_integrity_violation]
+type = "bool"
+default = true
+description = "When true, any drop-rate, CRC-error-rate, SOF-skip, DMA-underrun, P99-jitter, or verdict violation fails gaia.report.mcu-camera-integrity-gate."
+sets = ["mcu_camera_integrity_gate.fail_on_violation"]
+
+[parameters.relay_link_path]
+type = "string"
+default = "relay-link.json"
+description = "Relative path to the multi-sink relay link health snapshot JSON (/v1/relay/health) inside the device component."
+sets = ["pick_relay_link.path"]
+
+[parameters.relay_link_max_crc_err_rate_permille]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window relay CRC error rate in permille (0..=1000; default 0 = zero CRC errors)."
+sets = ["mcu_relay_link_gate.max_crc_err_rate_permille", "mcu_relay_link_verify.max_crc_err_rate_permille"]
+
+[parameters.relay_link_max_drop_rate_permille]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window relay frame drop rate in permille (0..=1000; default 0 = zero drops)."
+sets = ["mcu_relay_link_gate.max_drop_rate_permille", "mcu_relay_link_verify.max_drop_rate_permille"]
+
+[parameters.relay_link_max_stale_sinks]
+type = "int"
+default = 0
+description = "Maximum permitted count of stale enabled relay sinks (default 0)."
+sets = ["mcu_relay_link_gate.max_stale_sinks", "mcu_relay_link_verify.max_stale_sinks"]
+
+[parameters.relay_link_max_tx_p99_us]
+type = "int"
+default = 5000
+description = "Maximum permitted rolling-window TX P99 latency in microseconds (default 5000 us)."
+sets = ["mcu_relay_link_gate.max_tx_p99_us", "mcu_relay_link_verify.max_tx_p99_us"]
+
+[parameters.relay_link_require_healthy_or_lossy]
+type = "bool"
+default = true
+description = "When true, any target with verdict=stalled fails gaia.report.mcu-relay-link-gate and gaia.check.mcu-relay-link-gate."
+sets = ["mcu_relay_link_gate.require_healthy_or_lossy", "mcu_relay_link_verify.require_healthy_or_lossy"]
+
+[parameters.fail_on_relay_link_violation]
+type = "bool"
+default = true
+description = "When true, any CRC-error-rate, drop-rate, stale-sink, TX-P99, or verdict violation fails gaia.report.mcu-relay-link-gate."
+sets = ["mcu_relay_link_gate.fail_on_violation"]
+
+[parameters.display_health_path]
+type = "string"
+default = "display-health.json"
+description = "Relative path to the display pipeline commit & VSYNC health snapshot JSON (/v1/display/health) inside the device component."
+sets = ["pick_display_health.path"]
+
+[parameters.display_health_max_underrun_count]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window display scanout underrun count (default 0)."
+sets = ["mcu_display_health_gate.max_underrun_count", "mcu_display_health_verify.max_underrun_count"]
+
+[parameters.display_health_max_vsync_timeout_count]
+type = "int"
+default = 0
+description = "Maximum permitted rolling-window VSYNC wait timeout count (default 0)."
+sets = ["mcu_display_health_gate.max_vsync_timeout_count", "mcu_display_health_verify.max_vsync_timeout_count"]
+
+[parameters.display_health_max_vsync_wait_p99_us]
+type = "int"
+default = 5000
+description = "Maximum permitted rolling-window VSYNC wait P99 latency in microseconds (default 5000 us)."
+sets = ["mcu_display_health_gate.max_vsync_wait_p99_us", "mcu_display_health_verify.max_vsync_wait_p99_us"]
+
+[parameters.display_health_max_redraw_p99_us]
+type = "int"
+default = 14000
+description = "Maximum permitted rolling-window framebuffer redraw P99 duration in microseconds (default 14000 us)."
+sets = ["mcu_display_health_gate.max_redraw_p99_us", "mcu_display_health_verify.max_redraw_p99_us"]
+
+[parameters.display_health_required_refresh_fps_x10]
+type = "int"
+default = 450
+description = "Required floor on committed display refresh rate in tenths of FPS (default 450 = 45.0 FPS)."
+sets = ["mcu_display_health_gate.required_refresh_fps_x10", "mcu_display_health_verify.required_refresh_fps_x10"]
+
+[parameters.display_health_require_smooth_or_tearing_risk]
+type = "bool"
+default = true
+description = "When true, any target with verdict=underrun or stalled fails gaia.report.mcu-display-health-gate and gaia.check.mcu-display-health-gate."
+sets = ["mcu_display_health_gate.require_smooth_or_tearing_risk", "mcu_display_health_verify.require_smooth_or_tearing_risk"]
+
+[parameters.fail_on_display_health_violation]
+type = "bool"
+default = true
+description = "When true, any underrun, VSYNC timeout, VSYNC/redraw P99, refresh-FPS floor, or verdict violation fails gaia.report.mcu-display-health-gate."
+sets = ["mcu_display_health_gate.fail_on_violation"]
+
+[parameters.media_receipt_path]
+type = "string"
+default = "media-receipt.json"
+description = "Relative path to the 4-stage media pipeline receipt JSON (/v1/media/receipt) inside the device component."
+sets = ["pick_media_receipt.path"]
+
+[parameters.media_receipt_required_score_permille]
+type = "int"
+default = 900
+description = "Required floor on media_score_permille (0..=1000; 0 disables; default 900 = 90.0%)."
+sets = ["mcu_media_receipt_gate.required_media_score_permille", "mcu_media_receipt_verify.required_media_score_permille"]
+
+[parameters.media_receipt_required_active_stages]
+type = "int"
+default = 4
+description = "Required active stage count in active_stage_mask (0..=4; 0 disables; default 4 = 0x0F)."
+sets = ["mcu_media_receipt_gate.required_active_stages", "mcu_media_receipt_verify.required_active_stages"]
+
+[parameters.media_receipt_max_degraded_count]
+type = "int"
+default = 0
+description = "Maximum permitted degraded stage count per target (0..=4; default 0)."
+sets = ["mcu_media_receipt_gate.max_degraded_count", "mcu_media_receipt_verify.max_degraded_count"]
+
+[parameters.media_receipt_require_zero_critical_count]
+type = "bool"
+default = true
+description = "When true, any critical_count > 0 or overall=critical fails gaia.report.mcu-media-receipt-gate and gaia.check.mcu-media-receipt-gate."
+sets = ["mcu_media_receipt_gate.require_zero_critical_count", "mcu_media_receipt_verify.require_zero_critical_count"]
+
+[parameters.media_receipt_max_worst_total_max_us]
+type = "int"
+default = 20000
+description = "Maximum permitted worst_total_max_us across composed media stages in microseconds (0 disables; default 20000 us)."
+sets = ["mcu_media_receipt_gate.max_worst_total_max_us", "mcu_media_receipt_verify.max_worst_total_max_us"]
+
+[parameters.media_receipt_max_total_crc_errors]
+type = "int"
+default = 0
+description = "Maximum permitted aggregate CRC error count across camera and relay stages (default 0)."
+sets = ["mcu_media_receipt_gate.max_total_crc_errors", "mcu_media_receipt_verify.max_total_crc_errors"]
+
+[parameters.media_receipt_max_total_underruns]
+type = "int"
+default = 0
+description = "Maximum permitted aggregate underrun count across camera DMA and display stages (default 0)."
+sets = ["mcu_media_receipt_gate.max_total_underruns", "mcu_media_receipt_verify.max_total_underruns"]
+
+[parameters.fail_on_media_receipt_violation]
+type = "bool"
+default = true
+description = "When true, any media score, active stage, degraded/critical, worst MAX, CRC, or underrun violation fails gaia.report.mcu-media-receipt-gate."
+sets = ["mcu_media_receipt_gate.fail_on_violation"]
+
+[parameters.node_executive_path]
+type = "string"
+default = "node-executive.json"
+description = "Relative path to the 4-domain node executive receipt JSON (/v1/node/executive) inside the device component."
+sets = ["pick_node_executive.path"]
+
+[parameters.node_executive_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on executive_score_permille (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_node_executive_gate.required_executive_score_permille", "mcu_node_executive_verify.required_executive_score_permille"]
+
+[parameters.node_executive_required_active_domains]
+type = "int"
+default = 4
+description = "Required active domain count in active_domain_mask (0..=4; 0 disables; default 4 = 0x0F)."
+sets = ["mcu_node_executive_gate.required_active_domains", "mcu_node_executive_verify.required_active_domains"]
+
+[parameters.node_executive_max_degraded_domains]
+type = "int"
+default = 0
+description = "Maximum permitted degraded domain count per target (0..=4; default 0)."
+sets = ["mcu_node_executive_gate.max_degraded_domains", "mcu_node_executive_verify.max_degraded_domains"]
+
+[parameters.node_executive_require_zero_blocked_domains]
+type = "bool"
+default = true
+description = "When true, any blocked_count > 0 or overall=blocked fails gaia.report.mcu-node-executive-gate and gaia.check.mcu-node-executive-gate."
+sets = ["mcu_node_executive_gate.require_zero_blocked_domains", "mcu_node_executive_verify.require_zero_blocked_domains"]
+
+[parameters.node_executive_max_worst_latency_us]
+type = "int"
+default = 20000
+description = "Maximum permitted worst_latency_us across composed executive domains in microseconds (0 disables; default 20000 us)."
+sets = ["mcu_node_executive_gate.max_worst_latency_us", "mcu_node_executive_verify.max_worst_latency_us"]
+
+[parameters.node_executive_max_total_fault_events]
+type = "int"
+default = 0
+description = "Maximum permitted aggregate fault event count across vision, media, runtime, and platform domains (default 0)."
+sets = ["mcu_node_executive_gate.max_total_fault_events", "mcu_node_executive_verify.max_total_fault_events"]
+
+[parameters.fail_on_node_executive_violation]
+type = "bool"
+default = true
+description = "When true, any executive score, active domain, degraded/blocked, worst latency, or fault-event violation fails gaia.report.mcu-node-executive-gate."
+sets = ["mcu_node_executive_gate.fail_on_violation"]
+
+[parameters.fleet_executive_path]
+type = "string"
+default = "fleet-executive.json"
+description = "Relative path inside the source component tree to the Daedalus /v1/fleet/executive multi-node rollup JSON."
+sets = ["pick_fleet_executive.path"]
+
+[parameters.fleet_executive_required_ready_nodes]
+type = "int"
+default = 1
+description = "Required ready (non-stale, overall=ready) fleet node count per target (0 disables; default 1)."
+sets = ["mcu_fleet_executive_gate.required_ready_nodes", "mcu_fleet_executive_verify.required_ready_nodes"]
+
+[parameters.fleet_executive_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on fleet_score_permille across targets (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_fleet_executive_gate.required_fleet_score_permille", "mcu_fleet_executive_verify.required_fleet_score_permille"]
+
+[parameters.fleet_executive_max_degraded_nodes]
+type = "int"
+default = 0
+description = "Maximum permitted degraded node count per target (default 0)."
+sets = ["mcu_fleet_executive_gate.max_degraded_nodes", "mcu_fleet_executive_verify.max_degraded_nodes"]
+
+[parameters.fleet_executive_require_zero_blocked_nodes]
+type = "bool"
+default = true
+description = "When true, any blocked_nodes > 0 or verdict=blocked fails gaia.report.mcu-fleet-executive-gate and gaia.check.mcu-fleet-executive-gate."
+sets = ["mcu_fleet_executive_gate.require_zero_blocked_nodes", "mcu_fleet_executive_verify.require_zero_blocked_nodes"]
+
+[parameters.fleet_executive_max_stale_nodes]
+type = "int"
+default = 0
+description = "Maximum permitted stale node count per target (default 0)."
+sets = ["mcu_fleet_executive_gate.max_stale_nodes", "mcu_fleet_executive_verify.max_stale_nodes"]
+
+[parameters.fleet_executive_max_worst_latency_us]
+type = "int"
+default = 20000
+description = "Maximum permitted worst_latency_us across fleet nodes in microseconds (0 disables; default 20000 us)."
+sets = ["mcu_fleet_executive_gate.max_worst_latency_us", "mcu_fleet_executive_verify.max_worst_latency_us"]
+
+[parameters.fail_on_fleet_executive_violation]
+type = "bool"
+default = true
+description = "When true, any ready-node, fleet score, degraded/blocked/stale node, or worst latency violation fails gaia.report.mcu-fleet-executive-gate."
+sets = ["mcu_fleet_executive_gate.fail_on_violation"]
+
+[parameters.ops_health_path]
+type = "string"
+default = "ops-health.json"
+description = "Path inside the device source tree to the verbatim /v1/ops/health JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_ops_health.path"]
+
+[parameters.ops_health_required_score_permille]
+type = "int"
+default = 800
+description = "Required floor on ops_score_permille across targets (0..=1000; 0 disables; default 800 = 80.0%)."
+sets = ["mcu_ops_health_gate.required_ops_score_permille", "mcu_ops_health_verify.required_ops_score_permille"]
+
+[parameters.ops_health_required_active_monitors]
+type = "int"
+default = 4
+description = "Required floor on active operations monitor count per target (0..=4; 0 disables; default 4)."
+sets = ["mcu_ops_health_gate.required_active_monitors", "mcu_ops_health_verify.required_active_monitors"]
+
+[parameters.ops_health_max_degraded_count]
+type = "int"
+default = 0
+description = "Maximum permitted degraded monitor count per target (0..=4; default 0)."
+sets = ["mcu_ops_health_gate.max_degraded_count", "mcu_ops_health_verify.max_degraded_count"]
+
+[parameters.ops_health_require_zero_critical_count]
+type = "bool"
+default = true
+description = "When true, any critical_count > 0 or overall=critical fails gaia.report.mcu-ops-health-gate and gaia.check.mcu-ops-health-gate."
+sets = ["mcu_ops_health_gate.require_zero_critical_count", "mcu_ops_health_verify.require_zero_critical_count"]
+
+[parameters.ops_health_max_throttle_level]
+type = "int"
+default = 0
+description = "Maximum permitted thermal/power throttle level per target (default 0)."
+sets = ["mcu_ops_health_gate.max_throttle_level", "mcu_ops_health_verify.max_throttle_level"]
+
+[parameters.ops_health_max_total_brownouts]
+type = "int"
+default = 0
+description = "Maximum permitted total brownout count per target (default 0)."
+sets = ["mcu_ops_health_gate.max_total_brownouts", "mcu_ops_health_verify.max_total_brownouts"]
+
+[parameters.ops_health_max_total_net_conflicts]
+type = "int"
+default = 0
+description = "Maximum permitted total network ACD conflict count per target (default 0)."
+sets = ["mcu_ops_health_gate.max_total_net_conflicts", "mcu_ops_health_verify.max_total_net_conflicts"]
+
+[parameters.fail_on_ops_health_violation]
+type = "bool"
+default = true
+description = "When true, any score, active-monitor, degraded/critical, throttle, brownout, or network-conflict violation fails gaia.report.mcu-ops-health-gate."
+sets = ["mcu_ops_health_gate.fail_on_violation"]
+
+[parameters.reliability_path]
+type = "string"
+default = "reliability-health.json"
+description = "Path inside the device source tree to the verbatim /v1/reliability/health JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_reliability.path"]
+
+[parameters.reliability_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on reliability_score_permille across targets (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_reliability_gate.required_reliability_score_permille", "mcu_reliability_verify.required_reliability_score_permille"]
+
+[parameters.reliability_required_active_monitors]
+type = "int"
+default = 3
+description = "Required floor on active reliability monitor count per target (0..=3; 0 disables; default 3)."
+sets = ["mcu_reliability_gate.required_active_monitors", "mcu_reliability_verify.required_active_monitors"]
+
+[parameters.reliability_max_degraded_count]
+type = "int"
+default = 0
+description = "Maximum permitted degraded reliability monitor count per target (0..=3; default 0)."
+sets = ["mcu_reliability_gate.max_degraded_count", "mcu_reliability_verify.max_degraded_count"]
+
+[parameters.reliability_require_zero_faulted_count]
+type = "bool"
+default = true
+description = "When true, any faulted_count > 0 or overall=faulted fails gaia.report.mcu-reliability-gate and gaia.check.mcu-reliability-gate."
+sets = ["mcu_reliability_gate.require_zero_faulted_count", "mcu_reliability_verify.require_zero_faulted_count"]
+
+[parameters.reliability_max_wear_permille]
+type = "int"
+default = 800
+description = "Maximum permitted flash wear level in permille (0..=1000; default 800 = 80.0%)."
+sets = ["mcu_reliability_gate.max_wear_permille", "mcu_reliability_verify.max_wear_permille"]
+
+[parameters.reliability_max_total_rollbacks]
+type = "int"
+default = 0
+description = "Maximum permitted total storage+OTA rollback count per target (default 0)."
+sets = ["mcu_reliability_gate.max_total_rollbacks", "mcu_reliability_verify.max_total_rollbacks"]
+
+[parameters.reliability_max_total_unexpected_resets]
+type = "int"
+default = 0
+description = "Maximum permitted total unexpected watchdog reset count per target (default 0)."
+sets = ["mcu_reliability_gate.max_total_unexpected_resets", "mcu_reliability_verify.max_total_unexpected_resets"]
+
+[parameters.fail_on_reliability_violation]
+type = "bool"
+default = true
+description = "When true, any score, active-monitor, degraded/faulted, flash-wear, rollback, or unexpected-reset violation fails gaia.report.mcu-reliability-gate."
+sets = ["mcu_reliability_gate.fail_on_violation"]
+
+[parameters.peripherals_health_path]
+type = "string"
+default = "peripherals-health.json"
+description = "Path inside the device source tree to the verbatim /v1/peripherals/health JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_peripherals_health.path"]
+
+[parameters.peripherals_health_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on peripherals_score_permille across targets (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_peripherals_health_gate.required_peripherals_score_permille", "mcu_peripherals_health_verify.required_peripherals_score_permille"]
+
+[parameters.peripherals_health_required_active_monitors]
+type = "int"
+default = 3
+description = "Required floor on active peripheral monitor count per target (0..=3; 0 disables; default 3)."
+sets = ["mcu_peripherals_health_gate.required_active_monitors", "mcu_peripherals_health_verify.required_active_monitors"]
+
+[parameters.peripherals_health_max_degraded_count]
+type = "int"
+default = 0
+description = "Maximum permitted degraded peripheral monitor count per target (0..=3; default 0)."
+sets = ["mcu_peripherals_health_gate.max_degraded_count", "mcu_peripherals_health_verify.max_degraded_count"]
+
+[parameters.peripherals_health_require_zero_faulted_count]
+type = "bool"
+default = true
+description = "When true, any faulted_count > 0 or overall=faulted fails gaia.report.mcu-peripherals-health-gate and gaia.check.mcu-peripherals-health-gate."
+sets = ["mcu_peripherals_health_gate.require_zero_faulted_count", "mcu_peripherals_health_verify.require_zero_faulted_count"]
+
+[parameters.peripherals_health_max_motion_blur_risk_permille]
+type = "int"
+default = 250
+description = "Maximum permitted IMU motion-blur risk in permille (0..=1000; default 250 = 25.0%)."
+sets = ["mcu_peripherals_health_gate.max_motion_blur_risk_permille", "mcu_peripherals_health_verify.max_motion_blur_risk_permille"]
+
+[parameters.peripherals_health_max_total_i2c_errors]
+type = "int"
+default = 0
+description = "Maximum permitted total I2C bus error count per target (default 0)."
+sets = ["mcu_peripherals_health_gate.max_total_i2c_errors", "mcu_peripherals_health_verify.max_total_i2c_errors"]
+
+[parameters.peripherals_health_max_worst_touch_p99_us]
+type = "int"
+default = 15000
+description = "Maximum permitted worst touch p99 latency in microseconds per target (default 15000)."
+sets = ["mcu_peripherals_health_gate.max_worst_touch_p99_us", "mcu_peripherals_health_verify.max_worst_touch_p99_us"]
+
+[parameters.fail_on_peripherals_health_violation]
+type = "bool"
+default = true
+description = "When true, any score, active-monitor, degraded/faulted, motion-blur, I2C error, or touch p99 violation fails gaia.report.mcu-peripherals-health-gate."
+sets = ["mcu_peripherals_health_gate.fail_on_violation"]
+
+[parameters.full_node_health_path]
+type = "string"
+default = "full-node-health.json"
+description = "Path inside the device source tree to the verbatim /v1/node/full-health 7-domain crown JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_full_node_health.path"]
+
+[parameters.full_node_health_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on full_score_permille across targets (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_full_node_health_gate.required_full_score_permille", "mcu_full_node_health_verify.required_full_score_permille"]
+
+[parameters.full_node_health_required_active_domains]
+type = "int"
+default = 7
+description = "Required floor on active domain count per target (0..=7 across vision, media, runtime, platform, ops, reliability, peripherals; 0 disables; default 7)."
+sets = ["mcu_full_node_health_gate.required_active_domains", "mcu_full_node_health_verify.required_active_domains"]
+
+[parameters.full_node_health_required_domain_score_permille]
+type = "int"
+default = 800
+description = "Required floor on every present domain's score_permille across targets (0..=1000; 0 disables; default 800 = 80.0%)."
+sets = ["mcu_full_node_health_gate.required_domain_score_permille", "mcu_full_node_health_verify.required_domain_score_permille"]
+
+[parameters.full_node_health_max_degraded_count]
+type = "int"
+default = 0
+description = "Maximum permitted degraded domain count per target (0..=7; default 0)."
+sets = ["mcu_full_node_health_gate.max_degraded_count", "mcu_full_node_health_verify.max_degraded_count"]
+
+[parameters.full_node_health_require_zero_faulted_count]
+type = "bool"
+default = true
+description = "When true, any faulted_count > 0 or overall=faulted fails gaia.report.mcu-full-node-health-gate and gaia.check.mcu-full-node-health-gate."
+sets = ["mcu_full_node_health_gate.require_zero_faulted_count", "mcu_full_node_health_verify.require_zero_faulted_count"]
+
+[parameters.full_node_health_max_total_faults]
+type = "int"
+default = 0
+description = "Maximum permitted total fault count across all 7 domains per target (default 0)."
+sets = ["mcu_full_node_health_gate.max_total_faults", "mcu_full_node_health_verify.max_total_faults"]
+
+[parameters.fail_on_full_node_health_violation]
+type = "bool"
+default = true
+description = "When true, any full-score, active-domain, per-domain score, degraded/faulted, or total-faults violation fails gaia.report.mcu-full-node-health-gate."
+sets = ["mcu_full_node_health_gate.fail_on_violation"]
+
+[parameters.full_fleet_health_path]
+type = "string"
+default = "full-fleet-health.json"
+description = "Path inside the device source tree to the verbatim /v1/fleet/full-health 7-domain fleet rollup JSON summary (single object, { targets: [...] }, or array)."
+sets = ["pick_full_fleet_health.path"]
+
+[parameters.full_fleet_health_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on fleet_full_score_permille across targets (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_full_fleet_health_gate.required_fleet_full_score_permille", "mcu_full_fleet_health_verify.required_fleet_full_score_permille"]
+
+[parameters.full_fleet_health_required_total_nodes]
+type = "int"
+default = 1
+description = "Required floor on total_nodes per fleet target (0 disables; default 1)."
+sets = ["mcu_full_fleet_health_gate.required_total_nodes", "mcu_full_fleet_health_verify.required_total_nodes"]
+
+[parameters.full_fleet_health_required_union_active_domains]
+type = "int"
+default = 7
+description = "Required floor on union active domain count across the fleet (0..=7; 0 disables; default 7)."
+sets = ["mcu_full_fleet_health_gate.required_union_active_domains", "mcu_full_fleet_health_verify.required_union_active_domains"]
+
+[parameters.full_fleet_health_max_degraded_nodes]
+type = "int"
+default = 0
+description = "Maximum permitted degraded_nodes per fleet target (default 0)."
+sets = ["mcu_full_fleet_health_gate.max_degraded_nodes", "mcu_full_fleet_health_verify.max_degraded_nodes"]
+
+[parameters.full_fleet_health_require_zero_faulted_nodes]
+type = "bool"
+default = true
+description = "When true, any faulted_nodes > 0 or overall=faulted fails gaia.report.mcu-full-fleet-health-gate and gaia.check.mcu-full-fleet-health-gate."
+sets = ["mcu_full_fleet_health_gate.require_zero_faulted_nodes", "mcu_full_fleet_health_verify.require_zero_faulted_nodes"]
+
+[parameters.full_fleet_health_max_stale_nodes]
+type = "int"
+default = 0
+description = "Maximum permitted stale_nodes per fleet target (default 0)."
+sets = ["mcu_full_fleet_health_gate.max_stale_nodes", "mcu_full_fleet_health_verify.max_stale_nodes"]
+
+[parameters.full_fleet_health_max_total_fleet_faults]
+type = "int"
+default = 0
+description = "Maximum permitted total_fleet_faults per fleet target (default 0)."
+sets = ["mcu_full_fleet_health_gate.max_total_fleet_faults", "mcu_full_fleet_health_verify.max_total_fleet_faults"]
+
+[parameters.fail_on_full_fleet_health_violation]
+type = "bool"
+default = true
+description = "When true, any fleet score, total-node, union-domain, degraded/faulted/stale, or total-fleet-faults violation fails gaia.report.mcu-full-fleet-health-gate."
+sets = ["mcu_full_fleet_health_gate.fail_on_violation"]
+
+[parameters.vision_pacing_path]
+type = "string"
+default = "vision-pacing.json"
+description = "Path inside the device source tree to the verbatim /v1/vision/pacing-receipt JSON payload (single object, { targets: [...] }, or array)."
+sets = ["pick_vision_pacing.path"]
+
+[parameters.vision_pacing_require_locked]
+type = "bool"
+default = true
+description = "When true, overall verdict must be `locked` (neither `headroom_tight` nor `slipping`) for gaia.report.mcu-vision-pacing-gate and gaia.check.mcu-vision-pacing-gate."
+sets = ["mcu_vision_pacing_gate.require_locked", "mcu_vision_pacing_verify.require_locked"]
+
+[parameters.vision_pacing_required_active_monitors]
+type = "int"
+default = 2
+description = "Required floor on active pacing monitor count per target (0..=2 across profiler and pacer; 0 disables; default 2)."
+sets = ["mcu_vision_pacing_gate.required_active_monitors", "mcu_vision_pacing_verify.required_active_monitors"]
+
+[parameters.vision_pacing_required_headroom_us]
+type = "int"
+default = 2000
+description = "Required floor on pacing headroom_us = current_period_us - loop_p99_us per target (default 2000 us)."
+sets = ["mcu_vision_pacing_gate.required_headroom_us", "mcu_vision_pacing_verify.required_headroom_us"]
+
+[parameters.vision_pacing_max_loop_us]
+type = "int"
+default = 33333
+description = "Maximum permitted worst-case loop_max_us per target (0 disables; default 33333 us)."
+sets = ["mcu_vision_pacing_gate.max_loop_us", "mcu_vision_pacing_verify.max_loop_us"]
+
+[parameters.vision_pacing_max_det_us]
+type = "int"
+default = 12000
+description = "Maximum permitted worst-case det_max_us per target (0 disables; default 12000 us)."
+sets = ["mcu_vision_pacing_gate.max_det_us", "mcu_vision_pacing_verify.max_det_us"]
+
+[parameters.vision_pacing_max_spike_frame_count]
+type = "int"
+default = 0
+description = "Maximum permitted spike_frame_count per target (default 0)."
+sets = ["mcu_vision_pacing_gate.max_spike_frame_count", "mcu_vision_pacing_verify.max_spike_frame_count"]
+
+[parameters.vision_pacing_forbid_back_off]
+type = "bool"
+default = true
+description = "When true, recommended_action=back_off fails gaia.report.mcu-vision-pacing-gate and gaia.check.mcu-vision-pacing-gate."
+sets = ["mcu_vision_pacing_gate.forbid_back_off", "mcu_vision_pacing_verify.forbid_back_off"]
+
+[parameters.fail_on_vision_pacing_violation]
+type = "bool"
+default = true
+description = "When true, any overall verdict, active-monitor, headroom, loop-max, det-max, spike-count, or back-off violation fails gaia.report.mcu-vision-pacing-gate."
+sets = ["mcu_vision_pacing_gate.fail_on_violation"]
+
+[parameters.compute_efficiency_path]
+type = "string"
+default = "compute-efficiency.json"
+description = "Path inside the device source tree to the verbatim /v1/runtime/compute-efficiency JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_compute_efficiency.path"]
+
+[parameters.compute_efficiency_require_optimal]
+type = "bool"
+default = true
+description = "When true, overall verdict must be `optimal` (neither `bottlenecked` nor `saturated`) for gaia.report.mcu-compute-efficiency-gate and gaia.check.mcu-compute-efficiency-gate."
+sets = ["mcu_compute_efficiency_gate.require_optimal", "mcu_compute_efficiency_verify.require_optimal"]
+
+[parameters.compute_efficiency_required_active_monitors]
+type = "int"
+default = 2
+description = "Required floor on active compute-efficiency monitor count per target (0..=2 across flash XIP and dual-core barrier; 0 disables; default 2)."
+sets = ["mcu_compute_efficiency_gate.required_active_monitors", "mcu_compute_efficiency_verify.required_active_monitors"]
+
+[parameters.compute_efficiency_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on compute_efficiency_score_permille per target (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_compute_efficiency_gate.required_score_permille", "mcu_compute_efficiency_verify.required_score_permille"]
+
+[parameters.compute_efficiency_required_bus_mode]
+type = "string"
+default = "quad"
+description = "Required floor on Flash XIP bus mode per target (empty disables; spi|dual|quad|octal; default `quad` catches dual/spi regressions)."
+sets = ["mcu_compute_efficiency_gate.required_bus_mode", "mcu_compute_efficiency_verify.required_bus_mode"]
+
+[parameters.compute_efficiency_required_flash_mhz]
+type = "int"
+default = 80
+description = "Required floor on actual_flash_mhz per target (0 disables; default 80 MHz catches 40 MHz regressions)."
+sets = ["mcu_compute_efficiency_gate.required_flash_mhz", "mcu_compute_efficiency_verify.required_flash_mhz"]
+
+[parameters.compute_efficiency_max_xip_stall_us]
+type = "int"
+default = 500
+description = "Maximum permitted worst-case xip_stall_max_us per target (0 disables; default 500 us)."
+sets = ["mcu_compute_efficiency_gate.max_xip_stall_us", "mcu_compute_efficiency_verify.max_xip_stall_us"]
+
+[parameters.compute_efficiency_max_core_util_p99_permille]
+type = "int"
+default = 850
+description = "Maximum permitted core0/core1 P99 utilization permille per target (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_compute_efficiency_gate.max_core_util_p99_permille", "mcu_compute_efficiency_verify.max_core_util_p99_permille"]
+
+[parameters.compute_efficiency_max_imbalance_permille]
+type = "int"
+default = 250
+description = "Maximum permitted imbalance_max_permille per target (0..=1000; 0 disables; default 250 = 25.0%)."
+sets = ["mcu_compute_efficiency_gate.max_imbalance_permille", "mcu_compute_efficiency_verify.max_imbalance_permille"]
+
+[parameters.compute_efficiency_max_barrier_wait_p99_us]
+type = "int"
+default = 1000
+description = "Maximum permitted barrier_wait_p99_us per target (0 disables; default 1000 us)."
+sets = ["mcu_compute_efficiency_gate.max_barrier_wait_p99_us", "mcu_compute_efficiency_verify.max_barrier_wait_p99_us"]
+
+[parameters.fail_on_compute_efficiency_violation]
+type = "bool"
+default = true
+description = "When true, any verdict, active-monitor, score, bus-mode, flash-MHz, XIP-stall, core-util, imbalance, or barrier-wait violation fails gaia.report.mcu-compute-efficiency-gate."
+sets = ["mcu_compute_efficiency_gate.fail_on_violation"]
+
+[parameters.display_subsystem_path]
+type = "string"
+default = "display-subsystem.json"
+description = "Path inside the device source tree to the verbatim /v1/display/health-receipt 3-monitor JSON receipt (single object, { targets: [...] }, or array)."
+sets = ["pick_display_subsystem.path"]
+
+[parameters.display_subsystem_require_clean]
+type = "bool"
+default = true
+description = "When true, overall verdict must be `clean` (neither `degraded` nor `faulted`) for gaia.report.mcu-display-subsystem-gate and gaia.check.mcu-display-subsystem-gate."
+sets = ["mcu_display_subsystem_gate.require_clean", "mcu_display_subsystem_verify.require_clean"]
+
+[parameters.display_subsystem_required_active_monitors]
+type = "int"
+default = 3
+description = "Required floor on active display monitor count per target (0..=3 across pipeline, dsi_phy, spi_dma; 0 disables; default 3)."
+sets = ["mcu_display_subsystem_gate.required_active_monitors", "mcu_display_subsystem_verify.required_active_monitors"]
+
+[parameters.display_subsystem_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on display_score_permille per target (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_display_subsystem_gate.required_score_permille", "mcu_display_subsystem_verify.required_score_permille"]
+
+[parameters.display_subsystem_max_total_underruns]
+type = "int"
+default = 0
+description = "Maximum permitted total_underruns per target (default 0)."
+sets = ["mcu_display_subsystem_gate.max_total_underruns", "mcu_display_subsystem_verify.max_total_underruns"]
+
+[parameters.display_subsystem_max_total_tear_events]
+type = "int"
+default = 0
+description = "Maximum permitted total_tear_events per target (default 0)."
+sets = ["mcu_display_subsystem_gate.max_total_tear_events", "mcu_display_subsystem_verify.max_total_tear_events"]
+
+[parameters.display_subsystem_max_commit_or_wait_p99_us]
+type = "int"
+default = 8000
+description = "Maximum permitted worst_commit_or_wait_p99_us per target (0 disables; default 8000 us)."
+sets = ["mcu_display_subsystem_gate.max_commit_or_wait_p99_us", "mcu_display_subsystem_verify.max_commit_or_wait_p99_us"]
+
+[parameters.display_subsystem_required_spi_overlap_permille]
+type = "int"
+default = 800
+description = "Required floor on spi_overlap_permille per target (0..=1000; 0 disables; default 800 = 80.0%)."
+sets = ["mcu_display_subsystem_gate.required_spi_overlap_permille", "mcu_display_subsystem_verify.required_spi_overlap_permille"]
+
+[parameters.fail_on_display_subsystem_violation]
+type = "bool"
+default = true
+description = "When true, any verdict, active-monitor, score, underrun, tear-event, commit/wait P99, or SPI overlap violation fails gaia.report.mcu-display-subsystem-gate."
+sets = ["mcu_display_subsystem_gate.fail_on_violation"]
+
+[parameters.arch_audit_path]
+type = "string"
+default = "arch-audit.json"
+description = "Path inside the source component to the /v1/platform/arch-audit JSON receipt for gaia.report.mcu-arch-audit-gate."
+sets = ["pick_arch_audit.path"]
+
+[parameters.arch_audit_require_optimal]
+type = "bool"
+default = true
+description = "When true, overall verdict must be `optimal` (neither `bottlenecked` nor `faulted`) for gaia.report.mcu-arch-audit-gate and gaia.check.mcu-arch-audit-gate."
+sets = ["mcu_arch_audit_gate.require_optimal", "mcu_arch_audit_verify.require_optimal"]
+
+[parameters.arch_audit_required_active_monitors]
+type = "int"
+default = 3
+description = "Required floor on active architectural monitors (0..=3; 0 disables; default 3 across xip/mem_tier/dualcore)."
+sets = ["mcu_arch_audit_gate.required_active_monitors", "mcu_arch_audit_verify.required_active_monitors"]
+
+[parameters.arch_audit_required_score_permille]
+type = "int"
+default = 850
+description = "Required floor on arch_score_permille per target (0..=1000; 0 disables; default 850 = 85.0%)."
+sets = ["mcu_arch_audit_gate.required_score_permille", "mcu_arch_audit_verify.required_score_permille"]
+
+[parameters.arch_audit_required_bus_mode]
+type = "string"
+default = "quad"
+description = "Required floor on actual_bus_mode (spi|dual|quad|octal; empty disables; default quad)."
+sets = ["mcu_arch_audit_gate.required_bus_mode", "mcu_arch_audit_verify.required_bus_mode"]
+
+[parameters.arch_audit_required_flash_mhz]
+type = "int"
+default = 80
+description = "Required floor on actual_flash_mhz per target (0 disables; default 80 MHz)."
+sets = ["mcu_arch_audit_gate.required_flash_mhz", "mcu_arch_audit_verify.required_flash_mhz"]
+
+[parameters.arch_audit_required_hot_iram_text_bytes]
+type = "int"
+default = 8192
+description = "Required floor on hot_iram_text_bytes per target (0 disables; default 8192 B)."
+sets = ["mcu_arch_audit_gate.required_hot_iram_text_bytes", "mcu_arch_audit_verify.required_hot_iram_text_bytes"]
+
+[parameters.arch_audit_max_total_ext_spills]
+type = "int"
+default = 0
+description = "Maximum permitted total_ext_spills per target (default 0 = strict zero external RAM spills)."
+sets = ["mcu_arch_audit_gate.max_total_ext_spills", "mcu_arch_audit_verify.max_total_ext_spills"]
+
+[parameters.arch_audit_max_abs_heap_delta_bytes]
+type = "int"
+default = 0
+description = "Maximum permitted max_abs_heap_delta_bytes per target (default 0 = strict zero steady-state heap drift)."
+sets = ["mcu_arch_audit_gate.max_abs_heap_delta_bytes", "mcu_arch_audit_verify.max_abs_heap_delta_bytes"]
+
+[parameters.arch_audit_max_imbalance_permille]
+type = "int"
+default = 250
+description = "Maximum permitted imbalance_max_permille per target (0..=1000; 0 disables; default 250 = 25.0%)."
+sets = ["mcu_arch_audit_gate.max_imbalance_permille", "mcu_arch_audit_verify.max_imbalance_permille"]
+
+[parameters.arch_audit_max_xip_stall_p99_us]
+type = "int"
+default = 500
+description = "Maximum permitted xip_stall_p99_us per target (0 disables; default 500 us)."
+sets = ["mcu_arch_audit_gate.max_xip_stall_p99_us", "mcu_arch_audit_verify.max_xip_stall_p99_us"]
+
+[parameters.fail_on_arch_audit_violation]
+type = "bool"
+default = true
+description = "When true, any verdict, active-monitor, score, bus-mode, flash-clock, hot-IRAM, ext-spill, heap-delta, imbalance, or XIP-stall violation fails gaia.report.mcu-arch-audit-gate."
+sets = ["mcu_arch_audit_gate.fail_on_violation"]
+
+[parameters.required_formats]
+type = "string"
+default = "gaia.firmware-bundle-verify,gaia.partition-table-verify,gaia.web-bundle-verify,gaia.mcu-image-pack-verify,gaia.flash-image-compose-verify,gaia.ota-sector-diff-verify,gaia.ota-apply-verify-check,gaia.mcu-budget-diff-verify,gaia.mcu-latency-gate-verify,gaia.mcu-calib-gate-verify,gaia.boot-health-pack-verify,gaia.nvs-pack-verify,gaia.mcu-fleet-manifest-verify,gaia.release-merkle-seal-verify,gaia.mcu-quad-stability-gate-verify,gaia.mcu-link-health-gate-verify,gaia.mcu-optics-gate-verify,gaia.mcu-clock-sync-gate-verify,gaia.mcu-frame-budget-gate-verify,gaia.mcu-ota-rollout-gate-verify,gaia.mcu-watchdog-gate-verify,gaia.mcu-thermal-power-gate-verify,gaia.mcu-nvram-health-gate-verify,gaia.mcu-alert-gate-verify,gaia.mcu-calib-session-gate-verify,gaia.mcu-power-rails-gate-verify,gaia.mcu-fleet-peers-gate-verify,gaia.mcu-stage-profiler-gate-verify,gaia.mcu-frame-pacer-gate-verify,gaia.mcu-memory-headroom-gate-verify,gaia.mcu-exposure-gate-verify,gaia.mcu-max-latency-sla-gate-verify,gaia.mcu-core-balance-gate-verify,gaia.mcu-dma-contention-gate-verify,gaia.mcu-health-rollup-gate-verify,gaia.mcu-work-scheduler-gate-verify,gaia.mcu-fleet-beacons-gate-verify,gaia.mcu-vision-compliance-gate-verify,gaia.mcu-vision-budget-gate-verify,gaia.mcu-camera-integrity-gate-verify,gaia.mcu-relay-link-gate-verify,gaia.mcu-display-health-gate-verify,gaia.mcu-media-receipt-gate-verify,gaia.mcu-node-executive-gate-verify,gaia.mcu-fleet-executive-gate-verify,gaia.mcu-ops-health-gate-verify,gaia.mcu-reliability-gate-verify,gaia.mcu-peripherals-health-gate-verify,gaia.mcu-full-node-health-gate-verify,gaia.mcu-full-fleet-health-gate-verify,gaia.mcu-vision-pacing-gate-verify,gaia.mcu-compute-efficiency-gate-verify,gaia.mcu-display-subsystem-gate-verify,gaia.mcu-arch-audit-gate-verify,gaia.release-verify"
+description = "Comma-separated Gaia gate report schema IDs required by gaia.check.fleet-policy."
+sets = ["policy.required_formats"]
+
+[parameters.fail_on_policy_violation]
+type = "bool"
+default = true
+description = "When true, any failed or missing gate fails the build."
+sets = ["policy.fail_on_policy_violation"]

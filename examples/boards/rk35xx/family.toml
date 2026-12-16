@@ -1,0 +1,63 @@
+# Rockchip RK35xx family: mainline Linux, U-Boot and TF-A, rkbin's DDR init
+# and maskrom loader, written to an SD card or eMMC. A board file extends
+# this and keeps only what differs: its CPU, device tree, U-Boot defconfig,
+# TF-A platform, DDR blob and loader. Untested on board.
+version = 1
+
+[target]
+arch = "aarch64"
+os = "linux"
+
+[sources.linux]
+git = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
+ref = "v7.3.3"
+
+[sources.u-boot]
+git = "https://github.com/u-boot/u-boot.git"
+ref = "v2026.10"
+
+[sources.tf-a]
+git = "https://github.com/ARM-software/arm-trusted-firmware.git"
+ref = "v2.15.0"
+
+# Pinned to the commit Buildroot 2026.02.3 uses: its DDR init (v1.23) is the
+# one these boards have booted with. rkbin's master carries v1.26, and an
+# image built with it did not start on the ZERO 3E.
+[sources.rkbin]
+git = "https://github.com/rockchip-linux/rkbin.git"
+ref = "f43a462e7a1429a9d407ae52b4745033034a6cf9"
+
+[kernel]
+source = "linux"
+defconfig = "defconfig"
+fragments = ["assets/linux.fragment"]
+
+[bootloader]
+source = "u-boot"
+fragments = ["assets/u-boot.fragment"]
+
+[bootloader.trusted_firmware]
+source = "tf-a"
+
+# The boot ROM reads idbloader and U-Boot from sector 64, outside the
+# partition table. U-Boot keeps its environment in the partition with this
+# type GUID, left empty so the built-in environment boots.
+[[partitions]]
+name = "u-boot"
+role = "bootloader"
+offset = "32K"
+in_table = false
+content = "u-boot-rockchip.bin"
+
+[[partitions]]
+name = "uboot-env"
+role = "raw"
+type = "3de21764-95bd-54bd-a5c3-4abe786f38a8"
+offset = "16M"
+size = "128K"
+
+[disk]
+scheme = "gpt"
+
+[flash]
+methods = ["sd-card", "maskrom"]

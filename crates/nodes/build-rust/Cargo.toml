@@ -1,0 +1,29 @@
+[package]
+name = "gaia-build-rust"
+description = "Node: a Rust package built offline from its source and vendored crates, with a pinned toolchain"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+daedalus = { workspace = true }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+gaia-sandbox = { path = "../../core/sandbox" }
+gaia-step = { path = "../../core/step" }
+gaia-store = { path = "../../core/store" }
+gaia-types = { path = "../../core/types" }
+rustix = { version = "1", features = ["fs"] }
+serde_json = "1"
+
+[dev-dependencies]
+gaia-verdict = { path = "../../test/verdict" }
+gaia-source-oci = { path = "../source-oci" }
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+# The shared icon corpus: each file, its SHA-256, the verdict both the
+# packer and the installer give it (svg, png or refused), and words the
+# refusal contains (- for none). One set, kept byte for byte in both
+# trees: a file one side accepts and the other refuses fails both gates.
+plain.svg	a231c8a6442786fdc743e1dca6e17dd3d41d17deb6afb36c4a87f89e42d5f50e	svg	-
+small.png	37d7c1465f32e4d5bffc95b78b648f56348747fc45385db0a922ca0bcb969a93	png	-
+edge.png	da6a7509cff25c8b353f3c70837af96401e9b07785ec3bbf1ed44310982240be	png	-
+script.svg	82ceb09db926fef1e293abc14973868aa563cfb4c1fa1a23539ee2313524a408	refused	it holds a script
+event.svg	f3ba0b959bb36dd7b70035828604dfcfa81794c90b6e574c64d4b43a862d42f8	refused	it has an event handler (onload)
+external-href.svg	b640f9066324f4391c0335a0d6cb1ca2811cfff595088542457808b2744b2639	refused	it refers outside itself (href)
+foreign.svg	312f44bbcbd95307790c53135c65d064cf5cefc33f7c7236576738815efd3b9e	refused	it embeds foreign content (foreignObject)
+oversize.svg	6d6735da92b4dc5825e9c5583c71e49ffb484f886f52b1301ac066e874a3aeb0	refused	over the 65536-byte limit
+icon.gif	1f19970f056cd116a5fe3c02422c1ee1ac827136df470b5c89af492620512aa4	refused	an icon is an .svg or .png file
+png-named.svg	37d7c1465f32e4d5bffc95b78b648f56348747fc45385db0a922ca0bcb969a93	refused	an SVG icon is UTF-8 text
+svg-named.png	a231c8a6442786fdc743e1dca6e17dd3d41d17deb6afb36c4a87f89e42d5f50e	refused	not a PNG file
+large.png	870299093a0d167fa91bea2fb5c8742bb8c770f6f79d7fb67e7cbb169a50d226	refused	257 by 256 pixels; a PNG icon is at most 256 by 256
+trailing.png	ef8b85904feb972bdd144515ec488f9d5c723efb74549e212438673836492602	refused	data after the PNG's end (IEND)

@@ -1,0 +1,64 @@
+Not sent. Posting upstream is the user's call; the poster adds their own
+Signed-off-by to each patch and sends 0001-0003 with this as patch 0/3
+(git format-patch --cover-letter, then git send-email to
+u-boot@lists.denx.de, Cc the USB gadget maintainers named by
+scripts/get_maintainer.pl). Written against v2026.10
+(5508406582f6f7120dce0c4b3059819a41788db2).
+
+Subject: [PATCH 0/3] usb: gadget: f_acm: a console on usbacm that never holds up the boot
+
+With CONFIG_USB_FUNCTION_ACM and CONFIG_CONSOLE_MUX, a board can put
+its console on a CDC ACM gadget as well as its UART, for example from a
+preboot command:
+
+  setenv stdin serial,usbacm; setenv stdout serial,usbacm; setenv stderr serial,usbacm
+
+A board with no serial cable then shows on the host as a ttyACM as soon
+as it reaches U-Boot. Today that is only safe with a host attached and
+reading. Three things get in the way:
+
+1. acm_stdio_start() waits until a host configures the gadget, with
+   only Ctrl-C on another console to end the wait. With no host
+   attached, the board never boots.
+
+2. __acm_tx() waits with no bound for the host to complete the last IN
+   request once DTR is set. A host that opened the port and stopped
+   reading stops the board at its next console write.
+
+3. Nothing stops the gadget when U-Boot boots an OS.
+   dm_remove_devices_active() removes only flagged drivers, and
+   dwc3-generic-peripheral is not flagged, so the host still sees
+   U-Boot's gadget until the OS's driver resets the controller.
+
+Patch 1 returns from acm_stdio_start() once the gadget is registered.
+Output is kept in tx_buf until a host connects (as it already is before
+the connection), and putc/puts poll the controller so a later host can
+still enumerate.
+
+Patch 2 waits at most 100 ms for the host to take a packet. Past that,
+the port counts as stalled and each later write polls once, until the
+host reads again. One host that stops reading costs one 100 ms wait in
+all. The worst case for one write is 500 ms: a 2048-byte buffer in
+512-byte packets, each taken just before the 100 ms runs out.
+
+Patch 3 flags dwc3-generic-peripheral DM_FLAG_OS_PREPARE, so
+bootm_final() and efi_exit_boot_services() remove it. That unregisters
+the gadget and stops the core before the OS runs. Unregistering
+unbinds f_acm, which frees its state, so acm_unbind() clears the
+console's pointer to it, and tstc/putc/puts do nothing without one.
+
+Behaviour with the console on serial alone is unchanged:
+acm_stdio_start() is not called, and a peripheral that was never probed
+is not removed. dwc3 gadget users that boot an OS straight after
+(ums, rockusb, dfu, fastboot) have already stopped the gadget, so the
+remove finds it unprobed.
+
+Built for radxa-zero-3-rk3566 with the preboot line above. Untested on
+a board so far; the checks owed there are: boot with no host attached
+(boot time as without the gadget), a host that opens the port and never
+reads (the boot goes on), and the host seeing the gadget disconnect
+before the kernel's own gadget comes up.
+
+ drivers/usb/dwc3/dwc3-generic.c |  2 ++
+ drivers/usb/gadget/f_acm.c      | 73 ++++++++++++++++++++++++++++++-----------
+ 2 files changed, 55 insertions(+), 20 deletions(-)

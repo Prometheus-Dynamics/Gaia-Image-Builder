@@ -1,0 +1,19 @@
+# Minimal /init for a BusyBox initramfs (rdinit=/init) plus passwordless bench
+# Dropbear configuration and USB gadget identity file.
+version = 1
+name = "ramdisk-init"
+
+[[install]]
+from = { file = "files/init" }
+to = "/init"
+mode = "0755"
+
+[[install]]
+from = { file = "files/dropbear" }
+to = "/etc/default/dropbear"
+mode = "0644"
+
+[[install]]
+from = { file = "files/usb-gadget.family" }
+to = "/etc/usb-gadget.family"
+mode = "0644"

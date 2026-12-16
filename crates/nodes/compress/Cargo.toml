@@ -1,0 +1,31 @@
+[package]
+name = "gaia-compress"
+description = "Nodes: a stored tree as a reproducible tar, and xz, zstd or gzip of any artifact"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+daedalus = { workspace = true }
+daedalus-cpu-author = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-registry = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+daedalus-types = { git = "https://github.com/Prometheus-Dynamics/Daedalus.git", rev = "14ee61dfa46991e512530e35203a4d33e635b3e8" }
+flate2 = "=1.1.11"
+gaia-step = { path = "../../core/step" }
+gaia-store = { path = "../../core/store" }
+gaia-types = { path = "../../core/types" }
+lzma-sys = { version = "=0.1.20", features = ["static"] }
+miniz_oxide = "=0.9.1"
+tar = "=0.4.46"
+xz2 = "=0.1.7"
+zstd = { version = "0.14", features = ["zstdmt"] }
+
+[dev-dependencies]
+gaia-verdict = { path = "../../test/verdict" }
+tempfile = "3"
+
+[lints]
+workspace = true
